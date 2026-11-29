@@ -3,6 +3,7 @@ import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGri
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { FormattedCitation } from "@/components/FormattedCitation";
 import { useUserUsage } from "@/hooks/useUserUsage";
 import type { RangeKey, TopUser } from "@/hooks/useUsageStats";
 
@@ -172,21 +173,37 @@ const UserUsageDrilldown = ({ users, range }: Props) => {
 
               <div className="space-y-1.5 max-h-72 overflow-y-auto">
                 {usage.actions.map((a, i) => (
-                  <div key={i} className="flex items-start gap-2 text-xs bg-muted/30 rounded-md px-2.5 py-1.5">
-                    <span className="text-muted-foreground shrink-0">
-                      {new Date(a.at).toLocaleString("he-IL", { dateStyle: "short", timeStyle: "short" })}
-                    </span>
-                    <Badge variant="outline" className="shrink-0">
-                      {a.label}
-                    </Badge>
-                    <span className="text-foreground flex-1 truncate">{a.text}</span>
-                    <span
-                      className={`shrink-0 ${
-                        a.outcome === "answered" ? "text-muted-foreground" : "text-destructive"
-                      }`}
-                    >
-                      {OUTCOME_LABEL[a.outcome]}
-                    </span>
+                  <div key={`${selected}:${a.at}:${i}`} className="rounded-md bg-muted/30 px-2.5 py-1.5 text-xs">
+                    <div className="flex items-start gap-2">
+                      <span className="text-muted-foreground shrink-0">
+                        {new Date(a.at).toLocaleString("he-IL", { dateStyle: "short", timeStyle: "short" })}
+                      </span>
+                      <Badge variant="outline" className="shrink-0">
+                        {a.label}
+                      </Badge>
+                      <span className="text-foreground flex-1 truncate">{a.text}</span>
+                      <span
+                        className={`shrink-0 ${
+                          a.outcome === "answered" ? "text-muted-foreground" : "text-destructive"
+                        }`}
+                      >
+                        {OUTCOME_LABEL[a.outcome]}
+                      </span>
+                    </div>
+                    {a.feature === "citation" && (
+                      <details className="mt-1">
+                        <summary className="w-fit cursor-pointer rounded px-1 py-1.5 font-medium text-primary focus-visible:outline focus-visible:outline-2">
+                          פלט ReLex
+                        </summary>
+                        {a.citationOutput ? (
+                          <div dir="auto" className="mt-1 whitespace-pre-wrap break-words rounded-md border bg-background px-3 py-2 text-sm">
+                            <FormattedCitation text={a.citationOutput} highlightMissing />
+                          </div>
+                        ) : (
+                          <p className="px-1 pb-1 text-muted-foreground">לא נשמר פלט לפעולה הזו.</p>
+                        )}
+                      </details>
+                    )}
                   </div>
                 ))}
               </div>

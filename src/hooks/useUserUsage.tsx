@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { RANGE_OPTIONS, FEATURES, type RangeKey, type FeatureKey } from "@/hooks/useUsageStats";
 
@@ -9,6 +9,7 @@ export interface UserAction {
   feature: FeatureKey;
   label: string;
   text: string;
+  citationOutput?: string | null;
   outcome: Outcome;
   credits: number;
 }
@@ -86,17 +87,21 @@ function outcomeOf(answer: string | null): Outcome {
 
 /** Per-user usage breakdown for the admin statistics drill-down. */
 export function useUserUsage(userId: string | null, range: RangeKey) {
-  const [usage, setUsage] = useState<UserUsage>(EMPTY);
+  const [result, setResult] = useState<{ scope: string; usage: UserUsage } | null>(null);
   const [loading, setLoading] = useState(false);
+  const requestVersion = useRef(0);
 
   const since = useMemo(() => {
     const days = RANGE_OPTIONS.find((r) => r.id === range)?.days ?? null;
     return days === null ? null : new Date(Date.now() - days * 86400000).toISOString();
   }, [range]);
+  const scope = JSON.stringify([userId, since]);
 
   const fetchUsage = useCallback(async () => {
+    const version = ++requestVersion.current;
     if (!userId) {
-      setUsage(EMPTY);
+      setResult(null);
+      setLoading(false);
       return;
     }
     setLoading(true);
@@ -153,6 +158,7 @@ export function useUserUsage(userId: string | null, range: RangeKey) {
           feature: "citation",
           label: LABEL.citation,
           text: row.raw_input,
+          citationOutput: row.formatted_output?.trim() ? row.formatted_output : null,
           outcome: row.formatted_output ? "answered" : "refused",
           credits: 0,
         });
@@ -251,7 +257,8 @@ export function useUserUsage(userId: string | null, range: RangeKey) {
         topup_credits_remaining: number | null;
       } | null;
 
-      setUsage({
+      if (version !== requestVersion.current) return;
+      setResult({ scope, usage: {
         profile: p
           ? {
               id: p.id,
@@ -271,17 +278,20 @@ export function useUserUsage(userId: string | null, range: RangeKey) {
           .map(([date, count]) => ({ date, count }))
           .sort((a, b) => a.date.localeCompare(b.date)),
         actions: actions.slice(0, 50),
-      });
+      } });
     } catch (err) {
       console.error("[Admin] useUserUsage failed:", err);
+      if (version === requestVersion.current) setResult({ scope, usage: EMPTY });
     } finally {
-      setLoading(false);
+      if (version === requestVersion.current) setLoading(false);
     }
-  }, [userId, since]);
+  }, [userId, since, scope]);
 
   useEffect(() => {
     void fetchUsage();
+    return () => { requestVersion.current += 1; };
   }, [fetchUsage]);
 
-  return { usage, loading, refresh: fetchUsage };
+  const usage = result?.scope === scope ? result.usage : EMPTY;
+  return { usage, loading: !!userId && (loading || result?.scope !== scope), refresh: fetchUsage };
 }
