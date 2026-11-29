@@ -1,4 +1,4 @@
-import { bindUsReporterRecord, parseUsReporterLocator } from "../_shared/citationPure/usReporterLocator.ts";
+import { bindUsReporterRecord, govInfoUsReporterHeading, govInfoUsReporterUrl, parseUsReporterLocator } from "../_shared/citationPure/usReporterLocator.ts";
 import { publicBookText, projectBookEvidence, type BookEvidenceEvaluator, type BookModelEvidenceEnvelope } from "./bookEvidenceRoute.ts";
 import { bookCatalogueAuthorMatches, bookSourceHeadingMatches, extractBookPublicationEvidence } from "../_shared/citationPure/bookPublicationEvidence.ts";
 /**
@@ -657,6 +657,7 @@ async function fetchPageText(
   tier: CitationDiagnosticTier = "tier1",
   budget?: CitationBudget,
   accept?: string,
+  exactRecord = false,
 ): Promise<string | null> {
   let status: number | null = null;
   let reading = false;
@@ -674,7 +675,7 @@ async function fetchPageText(
     const ctrl = new AbortController();
     const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, 10_000);
     try {
-      const resp = await doFetch(url, { signal: ctrl.signal, ...(accept ? { headers: { Accept: accept } } : {}) });
+      const resp = await doFetch(url, { signal: ctrl.signal, ...(accept ? { headers: { Accept: accept } } : {}), ...(exactRecord ? { redirect: "manual" as const } : {}) });
       if (observer) status = resp.status;
       if (!resp.ok) {
         safeObserveCitationDiagnostic(observer, { type: "page", tier, status: "http_error", httpStatus: status });
@@ -1262,8 +1263,12 @@ export async function runForeignLookup(
   // Locator-only SCOTUS lookups bind the caption, citation and decision year
   // to a single trusted case-record heading; a passing reference is not proof.
   const bareLocator = input.kind === "case" && input.jurisdiction === "US" ? parseUsReporterLocator(input.rawInput) : null;
+  const officialLocatorUrl = bareLocator ? govInfoUsReporterUrl(input.rawInput) : null;
+  let officialLocatorRecord: LookupSource | null = null;
   const bareUsRecord = (source: LookupSource) =>
-    bareLocator && source.strong && source.title ? bindUsReporterRecord(input.rawInput, source.url, source.title) : null;
+    bareLocator && source.strong && source.title &&
+      (hostOf(source.url) !== "www.govinfo.gov" || source === officialLocatorRecord)
+      ? bindUsReporterRecord(input.rawInput, source.url, source.title) : null;
 
   // ── Identity predicates (used for the Tier-2 decision and acceptance) ──
   const partySource = input.kind === "case" && input.parsedFields?.caseName && /\sv(?:s)?\.?\s/i.test(input.parsedFields.caseName)
@@ -1367,7 +1372,14 @@ export async function runForeignLookup(
   // The second retrieval is a page fetch when an identity match has no fields,
   // and it is skipped entirely when the first outcome is unknown.
   let budgetPage: { url: string; text: string } | null = null;
-  if (!productive(toSources(results)) && canChargeSearch(budget)) {
+  if (officialLocatorUrl && !productive(toSources(results)) && canChargeSearch(budget)) {
+    const html = await fetchPageText(officialLocatorUrl, doFetch, undefined, "tier1", budget, "text/html", true);
+    const title = html ? govInfoUsReporterHeading(html) : null;
+    if (title && bindUsReporterRecord(input.rawInput, officialLocatorUrl, title)) {
+      officialLocatorRecord = { url: officialLocatorUrl, title, tier: "tier1", strong: true };
+    }
+  }
+  if (!productive(toSources(results)) && !officialLocatorRecord && canChargeSearch(budget)) {
     const identified = toSources(results).filter((source) => source.strong && matchesIdentity(source));
     // A Google Books catalogue hit may identify the work without exposing its
     // publication date in the snippet. For an unpinned book, spend the same
@@ -1400,6 +1412,7 @@ export async function runForeignLookup(
 
   // Record sources + strength.
   const sources = toSources(results);
+  if (officialLocatorRecord) sources.unshift(officialLocatorRecord);
   // Model interpretation is a separate, terminal, missing-year book route.
   // It sees only already retrieved public text; never broadens retrieval caps.
   if (deps?.evaluateBookEvidence && input.kind === "book" && !input.parsedFields?.year &&
@@ -1449,7 +1462,7 @@ export async function runForeignLookup(
     empty.fields = fields;
     for (const [key, value] of Object.entries(fields)) {
       empty.grounded[key] = true;
-      empty.provenance[key] = { value, sourceUrl: source.url, sourceTitle: source.title, basis: basisFor(classifySource(source.url), false) };
+      empty.provenance[key] = { value, sourceUrl: source.url, sourceTitle: source.title, basis: basisFor(classifySource(source.url), source === officialLocatorRecord) };
     }
     return empty;
   }
