@@ -1,3 +1,4 @@
+import { parseUsReporterLocator } from "../_shared/citationPure/usReporterLocator.ts";
 import { parseContinental } from "../_shared/citationPure/continentalEvidence.ts";
 import { buildGroundedHebrewJournalResultType, buildHebrewArticleValidation } from "../_shared/hebrewArticleValidation.ts";
 import { fetchHebrewArticleRecords } from "../_shared/hebrewArticleRecord.ts";
@@ -1015,7 +1016,7 @@ function isValidCitationInputServer(raw: string): boolean {
     .replace(/══[\s\S]*?══+\s*/g, "")
     .trim();
   if (!text) return false;
-  if (parseContinental(text) || parseSingapore(text) || parseNzscNumber(text) || parseIesc(text) || ONCA_ID.test(text)) return true;
+  if (parseUsReporterLocator(text) || parseContinental(text) || parseSingapore(text) || parseNzscNumber(text) || parseIesc(text) || ONCA_ID.test(text)) return true;
   const compact = text.replace(/\s+/g, "");
   if (SINGLE_CHAR_REPEAT_V.test(compact)) return false;
 

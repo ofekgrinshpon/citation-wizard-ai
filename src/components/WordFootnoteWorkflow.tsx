@@ -439,8 +439,10 @@ export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true 
   const knownOrder = session?.documentOrder ?? [];
   const knownIds = new Set(knownOrder.map(item=>item.id));
   const noteOrder = session ? [...knownOrder,...[...session.notes,...(session.skippedNotes??[])].filter(n=>!knownIds.has(n.id)).map(n=>({id:n.id,number:null}))] : [];
-  const readyRows = rows.filter(row => (!sourceQuota || (!sourceQuota.loading && selectedSourceIds.has(row.sourceId))) && row.input.trim()
+  const eligibleRows = rows.filter(row => row.input.trim()
     && !row.output && row.status !== "error" && !row.bookEditionChoice && !row.foreignChoice && !row.retryChoice && !blockedNotes.current.has(noteKey(row)));
+  const readyRows = eligibleRows.filter(row => !sourceQuota || (!sourceQuota.loading && selectedSourceIds.has(row.sourceId)));
+  const wordQuotaOverflow = !!sourceQuota && !sourceQuota.loading && eligibleRows.length > quotaLimit;
   const readyCount=readyRows.length;
   const goToStep = (next: number) => {
     if (lock.current) return;
@@ -513,10 +515,12 @@ export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true 
         {!session.notes.length && <p>לא נמצאו הערות שאפשר לערוך בבטחה. המסמך נשאר ללא שינוי. אפשר לבחור מסמך אחר.</p>}
         {step === 1 && <p className="text-sm leading-6">אין חובה לסמן דבר. <strong>בלי סימוני הסבר, כל תוכן ההערה נשלח למנוע האזכור.</strong> אם יש דברי הסבר, סמנו אותם כדי שלא יישלחו ולא ישתנו. הערות שדורשות פיצול בטוח יישארו ללא שינוי.</p>}
         {step === 2 && <div className="space-y-3 rounded-xl bg-primary/5 p-4">
-          {sourceQuota && <div role="status" className="space-y-1 text-sm">
-            <p className="font-semibold">{sourceQuota.loading ? "בודקים את המכסה הזמינה…" : `נותרו ${quotaLimit} מקורות בחינם · ${readyCount} נבחרו לבדיקה`}</p>
-            <p>המכסה משותפת לאזכור מהיר, להערות שוליים ולביבליוגרפיה. אפשר לבטל סימון ולבחור מקור אחר לפני הבדיקה. יתר המקורות לא נשלחים לבדיקה ונשארים ללא שינוי בקובץ Word.</p>
-            {!sourceQuota.loading && quotaLimit === 0 && <p>המכסה החינמית הסתיימה. התוצאות שכבר הופקו עדיין זמינות לאישור ולהורדה.</p>}
+          {sourceQuota && (sourceQuota.loading || quotaLimit <= 1 || wordQuotaOverflow) && <div role="status" className="space-y-1 text-sm">
+            <p className="font-semibold">{sourceQuota.loading ? "בודקים את המכסה הזמינה…"
+              : quotaLimit === 0 ? "המכסה החינמית הסתיימה. התוצאות שכבר הופקו זמינות לאישור ולהורדה."
+              : quotaLimit === 1 ? "נותר אזכור אחד בחינם."
+              : `נותרו ${quotaLimit} מקורות במכסה החינמית.`}</p>
+            {wordQuotaOverflow && quotaLimit > 0 && <p>יש במסמך יותר מקורות ממה שאפשר לבדוק עכשיו. תוכלו לבחור אילו מקורות לבדוק. השאר יישארו ללא שינוי בקובץ Word.</p>}
           </div>}
           <p className="text-sm">מתוכננות עד {readyCount} בקשות למקורות מתוך {new Set(readyRows.map(r=>r.noteId)).size} הערות. דברי הסבר מוגנים אינם נשלחים. {sourceQuota ? "כל מקור שנבחר נספר בנפרד, גם כשיש כמה מקורות באותה הערה." : "אין כאן הבטחה למספר חיובים: המנוע הקיים קובע את פעולות האיתור וההשלמה ואת השימוש במכסת החשבון."}</p>
           <button type="button" className={primaryButton} disabled={busy || !readyCount} onClick={() => void generate()}>{busy ? "הבדיקה מתבצעת…" : readyCount ? `בדוק ${readyCount} מקורות` : "אין הערות נוספות לבדיקה"}</button>
