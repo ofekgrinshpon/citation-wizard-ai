@@ -3924,7 +3924,7 @@ isCombinedVersion=true אם החוק הוא בנוסח משולב.`,
           const artRun = await perplexityWithFallback(PERPLEXITY_API_KEY, {
             model: "sonar-pro",
             messages: [
-              { role: "system", content: `אתה עוזר מחקר משפטי ישראלי. אתר את המאמר המבוקש, גם כשהבקשה מתארת אותו בשפה טבעית. החזר JSON בלבד:
+              { role: "system", content: `אתה עוזר מחקר משפטי ישראלי. אתר את המאמר המבוקש, גם כשהבקשה מתארת אותו בשפה טבעית.${articleRequest.kind === "journal" ? " בקלט ללא מירכאות, הצע הפרדה בין המחברים לכותרת לפי רשומת מקור; שמור שמות מרובי חלקים וכל המחברים. ההצעה היא רמז לחיפוש בלבד, לא ראיה. אין חובה לפתוח PDF: רשומת כתב עת, תוכן עניינים או קטע מקור אמין יכולים לתמוך בכל שדה בנפרד אם הם קושרים אותו למחברים ולכותרת המלאה. אין לקצר או לתקן כותרת. אם המקור מוכיח רק כתב עת, השאר עמוד ושנה חסרים. סיכום מחולל אינו מקור לפרטי פרסום." : ""} החזר JSON בלבד:
 {"found":true,"type":"journal"|"article_in_book","author":"שם המחבר/ים","articleTitle":"שם המאמר","journalName":"","bookTitle":"","bookAuthor":"","volume":"","notebook":"","firstPage":"","year":0,"hebrewYear":"","editor":""}
 ${articleRequest.kind === "journal" ? "העדף רשומת מאמר ייעודית בספרייה הלאומית (רמב״י, nli.org.il/he/articles) או רשומת כתב העת המקורי. החזר את כתובת הרשומה בין מקורות החיפוש. פסיקה היא גיבוי בלבד: נדרש אזכור יחיד הכולל מחבר, כותרת, כתב עת, כרך, עמוד פתיחה ושנה. אין לראות בהפניה בעמ׳ עמוד פתיחה. " : ""}הסתמך על רשומה ביבליוגרפית של אותו מאמר או על העמוד הראשון שלו. אל תשתמש בפרטי מאמר אחר שמצטט אותו. הפרד בין עמוד תחילת המאמר לבין העמודים שהמשתמש מבקש. שנה היא שנת הדפוס המופיעה במאמר; תאריך העלאה או עדכון של דף אינטרנט אינו שנת פרסום. אם מופיעה רק שנה עברית, שמור אותה ללא המרה. אל תנחש שדות חסרים. אם אין זיהוי, החזר {"found":false}.` },
               { role: "user", content: articleRequest.raw },
@@ -3953,7 +3953,7 @@ ${articleRequest.kind === "journal" ? "העדף רשומת מאמר ייעודי
           }
           if (!isCompleteHebrewArticle(initial)) {
             const missing = ["journalName", "volume", "firstPage", "year"].filter(field => !initial.fields[field as keyof typeof initial.fields]);
-            const focusedQuery = `${articleRequest.raw}\n${articleRequest.kind === "journal" ? "אתר תחילה רשומת מאמר ייעודית בספרייה הלאומית (רמב״י, nli.org.il/he/articles) או בכתב העת המקורי; החזר כתובת רשומה. פסיקה היא גיבוי רק באזכור מלא יחיד הכולל מחבר, כותרת, כתב עת, כרך, עמוד פתיחה ושנה. " : ""}אתר את רשומת הפרסום של אותו מאמר בלבד. פרטים שסופקו או אומתו: ${JSON.stringify(initial.fields)}. חפש רק את החסר: ${missing.join(", ")}. אין לתקן כותרת או מחבר ואין להחליף כתב עת שסופק.`;
+            const focusedQuery = `${articleRequest.raw}\n${articleRequest.kind === "journal" ? "אתר תחילה רשומת מאמר ייעודית בספרייה הלאומית (רמב״י, nli.org.il/he/articles) או בכתב העת המקורי; החזר כתובת רשומה. אין חובה לקרוא PDF; החזר גם רשומת פרסום חלקית שמוכיחה שדה מסוים עם המחברים והכותרת המלאה. קלט ללא מירכאות נשאר בקשה שלמה עד שרשומת מקור מוכיחה את ההפרדה. פסיקה היא גיבוי רק באזכור מלא יחיד הכולל מחבר, כותרת, כתב עת, כרך, עמוד פתיחה ושנה. " : ""}אתר את רשומת הפרסום של אותו מאמר בלבד. פרטים שסופקו או אומתו: ${JSON.stringify(initial.fields)}. חפש רק את החסר: ${missing.join(", ")}. אין לתקן כותרת או מחבר ואין להחליף כתב עת שסופק.`;
             let fallbackRows: unknown;
             let fallbackPayload = false;
             telemetry?.note("fallback_attempted");

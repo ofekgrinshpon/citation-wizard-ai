@@ -1153,6 +1153,22 @@ describe("grounded Hebrew journal result type after an initial book guess", () =
 
 
 describe("journal publication pages through the actual handler (offline)", () => {
+  it.each([
+    ["יורם רבין, יונתן לבני", "יורם רבין ויונתן לבני", "התסמונת הפוסט-טראומטית כטענת הגנה במשפט הפלילי", "דין ודברים"],
+    ["דניאל פרידמן", "דניאל פרידמן", "עוד לפרשנות החקיקה הישראלית החדשה", "עיוני משפט"],
+    ["עומר י' פלד ורונן אברהם", "עומר י׳ פלד ורונן אברהם", "צדק עיוור: על פסיקת פיצויים בתביעות נזקי גוף", "משפטים"],
+  ])("binds quoted and unquoted %s to partial source evidence without using model coordinates", async (inputAuthor, sourceAuthor, title, journal) => {
+    for (const quoted of [true, false]) {
+      const raw = `${inputAuthor} ${quoted ? `"${title}"` : title}`;
+      const r = await runHandler({ raw, records: [{ url: "https://lawjournal.huji.ac.il/article/fixture", title, snippet: `מחבר: ${sourceAuthor}; כתב עת: ${journal}; בעמ׳ 468` }],
+        candidate: { author: "מחבר שגוי", articleTitle: "כותרת שגויה", firstPage: "468", year: 2026 } });
+      expect(r.status).toBe(200);
+      expect(r.body.hebrewArticleValidation.fields).toMatchObject({ author: quoted ? inputAuthor : sourceAuthor, articleTitle: title, journalName: journal });
+      expect(r.body.hebrewArticleValidation.fields.firstPage).toBeUndefined();
+      expect(r.body.hebrewArticleValidation.fields.year).toBeUndefined();
+      expect(r.calls.map(call => call.stage)).toEqual(["article_retrieval_tier1", "biblio_fallback"]);
+    }
+  });
   it("formats a complete embedded judicial citation from one span without using the model's coordinates", async () => {
     const title = "עוד לפרשנות החקיקה הישראלית החדשה";
     const author = "דניאל פרידמן";
@@ -1181,7 +1197,7 @@ describe("journal publication pages through the actual handler (offline)", () =>
     expect(r.body.content).not.toMatch(/489|488|618|1975|1977/);
   });
 
-  it("delivers publication facts with an explicit unverified-name warning through citation-chat", async () => {
+  it("withholds publication facts from judicial initials without full-name source proof through citation-chat", async () => {
     const title = "עוד לפרשנות החקיקה הישראלית החדשה";
     const r = await runHandler({ raw: `דניאל פרידמן "${title}"`,
       records: [{ url: "https://supremedecisions.court.gov.il/example", title: "פסק דין",
@@ -1189,9 +1205,10 @@ describe("journal publication pages through the actual handler (offline)", () =>
       candidate: { author: "דניאל פרידמן", articleTitle: title, firstPage: "618", year: 1975 },
     });
     expect(r.status).toBe(200);
-    expect(r.body.hebrewArticleValidation.fields).toMatchObject({ author: "דניאל פרידמן", firstPage: "463" });
+    expect(r.body.hebrewArticleValidation.fields.author).toBe("דניאל פרידמן");
+    expect(r.body.hebrewArticleValidation.fields.firstPage).toBeUndefined();
     expect(r.body.hebrewArticleValidation.fields.year).toBeUndefined();
-    expect(r.body.content).toContain("לא אומת");
+    expect(r.body.content).toContain("[חסר: עמוד ראשון]");
     expect(r.body.content).toContain("[חסר: שנה]");
     expect(r.body.content).not.toMatch(/489|488|618|1975|1977/);
     expect(r.calls.map(call => call.stage)).toEqual(["article_retrieval_tier1", "biblio_fallback"]);

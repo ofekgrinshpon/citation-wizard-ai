@@ -42,19 +42,19 @@ describe("bounded journal citations in judicial prose", () => {
   });
 
   const abbreviated = `דיון אחר. וראו ד׳ פרידמן, "${title}" עיוני משפט ה 463 (1977).`;
-  it.each([author, "דור פרידמן"])("warns when publication fields come from an initial: %s", name => {
+  it.each([author, "דור פרידמן", "דוד פרידמן"])("withholds publication fields without full-name source proof: %s", name => {
     const { resolution } = run(abbreviated, `${name} "${title}"`);
-    expect(resolution.fields).toMatchObject({ author: name, firstPage: "463", year: "1977" });
+    expect(resolution.fields.author).toBe(name);
+    expect(resolution.fields.firstPage).toBeUndefined();
+    expect(resolution.fields.year).toBeUndefined();
     expect(resolution.provenance.author?.status).toBe("supplied");
-    expect(resolution.authorInitialOnly).toBe(true);
-    expect(renderHebrewArticle(resolution)).toContain("לא אומת");
+    expect(resolution.authorInitialOnly).toBeUndefined();
   });
 
   it("warns and withholds the fallback when a direct record names a different author", () => {
     const { resolution } = run(abbreviated, `דור פרידמן "${title}"`, [direct]);
     expect(resolution.fields.firstPage).toBeUndefined();
-    expect(resolution.conflicts).toContain("author");
-    expect(renderHebrewArticle(resolution)).toContain("סותרים");
+    expect(resolution.matched).toBe(false);
   });
 
   it("can bind a confirmed author the existing way with a matching direct record", () => {
@@ -64,7 +64,7 @@ describe("bounded journal citations in judicial prose", () => {
   });
 
   it("keeps the bounded opening page separate from the pinpoint and does not invent the year", () => {
-    const { resolution } = run(aloni.replace(author, "ד׳ פרידמן"));
+    const { resolution } = run(aloni.replace(author, "ד׳ פרידמן"), undefined, [direct]);
     expect(resolution.fields).toMatchObject({ firstPage: "463" });
     expect(resolution.fields).not.toHaveProperty("year");
     expect(resolution.fields).not.toHaveProperty("hebrewYear");

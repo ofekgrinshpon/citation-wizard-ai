@@ -1,5 +1,12 @@
 # Roadmap — research → memo → draft handoff (legal-research-v2)
 
+## Hebrew article field grounding (2026-11-29, local only)
+- [x] Bind quoted/unquoted multi-author input to exact source identity, preserving initials and full titles.
+- [x] Accept identity-bound academic record snippets field by field; never generated publication fields or unsupported initial-name inference.
+- [x] Rabin/Livni, Friedmann, Peled/Avraham and pinpoint/conflict regressions plus actual-handler fixture flows: 271 passed, 1 skipped in Node environment (default jsdom blocked by missing canvas binding); automatic build OK. No deployment or live citation.
+- [ ] Neighbor suites `israeliPartyOpenWeb`/`foreignFreeformHandler` — blocked before tests by missing mocks for the already-imported `usReporterLocator`; 82 skipped, no production repair attempted.
+- [ ] Verify actual live article retrieval — requires separately approved exact-revision deployment and live trial; synthetic records do not prove internet coverage.
+
 ## Hebrew article primary records and judicial backup (2026-11-27)
 - [x] Add dedicated NLI article URL reads and explicit ScholarlyArticle/Highwire/labelled-record parsing, not a broad domain expansion; actual NLI markup remains unverified.
 - [x] Accept only complete judicial publication tuples; bind abbreviated authors through direct records and prefer direct evidence; pinpoint 489–488 cannot donate opening page 489.
