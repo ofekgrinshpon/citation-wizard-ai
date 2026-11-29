@@ -243,6 +243,14 @@ textarea:focus { outline: none; }
 /* A wide web review uses two panes; narrow Office panes and phones retain a single column. */
 @container (min-width: 740px) {
   .word-compact-review { grid-template-columns: minmax(0, 1fr) minmax(240px, 32%); }
-  .word-compact-list { grid-column: 2; grid-row: 1; }
+  .word-compact-list {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: stretch;
+    max-height: none;
+    min-height: min(18rem, 50vh);
+    /* The detail sets the shared row height; long lists scroll inside it. */
+    contain: size;
+  }
   .word-compact-detail { grid-column: 1; grid-row: 1; }
 }
