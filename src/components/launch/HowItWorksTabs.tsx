@@ -1,5 +1,5 @@
 import { useState } from "react";
-import citationImg from "@/assets/guide/citation-example.png.asset.json";
+import citationImg from "@/assets/guide/citation-afropim-nachmani.jpg";
 import footnotesImg from "@/assets/guide/footnotes-approved.webp";
 import bibliographyImg from "@/assets/guide/bibliography-sorted.png.asset.json";
 
@@ -23,8 +23,8 @@ const TABS: Tab[] = [
     title: "מפרטי מקור לאזכור שאפשר להעתיק.",
     body: "מזינים מספר הליך, שם של חוק, ספר או מאמר. ReLex מנסה לזהות את המקור ולסדר את האזכור. כשיש כמה התאמות — בוחרים את הנכונה.",
     frame: "אזכור מהיר · מתוך ReLex",
-    image: citationImg.url,
-    alt: "צילום מסך: חיפוש נחמני נ' נחמני ושתי התאמות לבחירה",
+    image: citationImg,
+    alt: "צילום מסך: אזכור מלא של פסק דין אפרופים ושתי התאמות לבחירה עבור נחמני נ׳ נחמני",
   },
   {
     id: "footnotes",
@@ -63,14 +63,14 @@ export function HowItWorksTabs() {
         <p className="text-muted-foreground text-sm md:text-base">
           עובדים על אזכור בודד, בודקים מסמך קיים או מסדרים את המקורות להגשה. בחרו מה תרצו לראות.
         </p>
-        <div className="flex flex-wrap gap-2" role="tablist">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 md:flex md:flex-wrap" role="tablist" aria-label="הדגמות של ReLex">
           {TABS.map((t) => (
             <button
               key={t.id}
               role="tab"
               aria-selected={t.id === active}
               onClick={() => setActive(t.id)}
-              className={`px-4 py-2.5 rounded-xl text-sm font-semibold border transition-colors ${
+              className={`min-h-11 px-4 py-2.5 rounded-xl text-sm font-semibold border transition-colors ${
                 t.id === active
                   ? "bg-primary text-primary-foreground border-primary"
                   : "bg-card text-foreground border-border hover:border-primary/40"
