@@ -21,6 +21,17 @@ describe("automatic Word candidate planning",()=>{
    expect(planWordFootnote(note(text),[]).kind,text).toBe("unresolved");
   expect(hasMultipleSourceSignals("Author, Title (2020)")).toBe(false);
  });
+ it("does not count a corporate party's name as a second source",()=>{
+  const caption = 'ע"א 4628/93 מדינת ישראל נ׳ אפרופים שיכון ויזום (1991) בע"מ';
+  const published = caption + ', פ"ד מט(2) 265 (1995).';
+  expect(hasMultipleSourceSignals(published)).toBe(false);
+  expect(hasMultipleSourceSignals(caption + ' (נבו 6.4.1995).')).toBe(false);
+  expect(hasMultipleSourceSignals(published.replace('בע"מ',''))).toBe(true);
+  expect(hasMultipleSourceSignals(published + '; another source')).toBe(true);
+  expect(hasMultipleSourceSignals(published + ' ע"א 6821/93')).toBe(true);
+  expect(hasMultipleSourceSignals(published + ' (2020)')).toBe(true);
+  expect(hasMultipleSourceSignals('A (1991) בע"מ, B (1995)')).toBe(true);
+ });
  it("validates protection geometry and keeps formatting consent explicit",()=>{
   const n=note("A😀B");for(const spans of [[{start:2,end:3}],[{start:0,end:3},{start:2,end:4}],[{start:-1,end:2}]])expect(()=>planWordFootnote(n,spans)).toThrow();
   expect(planWordFootnote({...n,editableRanges:[{start:0,end:1},{start:1,end:4}]},[])).toMatchObject({kind:"candidate",crossesRuns:true});
