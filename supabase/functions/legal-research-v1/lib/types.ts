@@ -341,12 +341,6 @@ export interface CitationCleanupReport {
     punct_swaps: number;
     discarded_reason?: "marker_validation_failed";
   };
-  phase3?: {
-    applied: boolean;
-    discarded_reason?: string;
-    compound_group_count?: number;
-    ambiguous_run_samples?: unknown[];
-  };
   clusters: {
     count: number;
     examples: Array<{ run: string; index: number; context: string }>;

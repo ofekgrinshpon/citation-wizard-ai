@@ -71,7 +71,6 @@ import {
   applyClaimSourceMatch,
   type ClaimSourceMatchReport,
 } from "./claimSourceMatch.ts";
-import { emptyRebindingSummary } from "./claimSourceRebinding.ts";
 import { academicPackFit } from "./academicAuthorityAlignment.ts";
 import {
   assessResearchRichness,
@@ -212,7 +211,6 @@ function claimSourceMatchNotRun(branch: string): ClaimSourceMatchReport {
     authority_overstatements: [],
     secondary_supported_block_count: 0,
     primary_supported_block_count: 0,
-    rebinding: emptyRebindingSummary(),
   };
 }
 
@@ -2409,7 +2407,7 @@ export async function runDrafterV2(
       parsed = retryParsed;
       modelUsed = initialModel;
       maxTokensUsed = DRAFTER_V2_BUDGET_RETRY;
-      completeness = checkCompleteness(retryParsed.draft);
+      completeness = checkCompleteness(parsed.draft);
     }
 
     // Retry #2 (escalation) — only if same-model retry failed schema OR
@@ -2430,7 +2428,7 @@ export async function runDrafterV2(
         modelUsed = MODEL_FULL;
         escalated = true;
         maxTokensUsed = DRAFTER_V2_BUDGET_RETRY;
-        completeness = checkCompleteness(escParsed.draft);
+        completeness = checkCompleteness(parsed.draft);
       }
     }
 
@@ -2603,7 +2601,7 @@ export async function runDrafterV2(
   // and the body is normalized to prose without raw URLs.
   let academic_presentation_hygiene: AcademicHygieneReport | undefined;
   let academic_style_model: (AcademicStyleModelReport & { answer_words?: number }) | undefined;
-  let academic_prompt_cleanup: DrafterV2Result["academic_prompt_cleanup"];
+  let academic_prompt_cleanup: DrafterV2Report["academic_prompt_cleanup"];
   let answer_markdown: string;
   let non_academic_limitation_note: NonAcademicLimitationNote | undefined;
 
@@ -2698,7 +2696,7 @@ export async function runDrafterV2(
 
   const footnotes = built.footnotes.map((fn) => ({
     ...fn,
-    title: normalizeHebrewNumberRanges(fn.title),
+    text: normalizeHebrewNumberRanges(fn.text),
   }));
 
   // fix 5 — per-source last-mile funnel, and fix 4's final verification.

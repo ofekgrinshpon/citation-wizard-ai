@@ -738,7 +738,7 @@ export async function tryLocalDb(
     .eq("document_id", docs[0].id)
     .limit(6);
   if (cErr) throw new Error(`db_error:${cErr.message}`);
-  const text = normText((chunks ?? []).map((c: { content: string | null }) => String(c.content ?? "")).join("\n"));
+  const text = normText((chunks ?? []).map((c) => String(c.content ?? "")).join("\n"));
   if (!text) throw new Error("local_document_has_no_chunks");
   return text;
 }
@@ -774,7 +774,7 @@ export async function tryLocalDbByDockets(
   if (error) throw new Error(`db_error:${error.message}`);
   if (!docs || docs.length === 0) throw new Error("no_local_document_match");
 
-  const hit = docs.find((d: { case_number: string | null; citation: string | null; title: string | null }) =>
+  const hit = docs.find((d) =>
     dockets.some((dk) =>
       textContainsExactDocket(String(d.case_number ?? ""), dk) ||
       textContainsExactDocket(String(d.citation ?? ""), dk) ||
@@ -789,7 +789,7 @@ export async function tryLocalDbByDockets(
     .eq("document_id", hit.id)
     .order("chunk_index", { ascending: true })
     .limit(8);
-  const text = normText((chunks ?? []).map((c: { content: string | null }) => String(c.content ?? "")).join("\n"));
+  const text = normText((chunks ?? []).map((c) => String(c.content ?? "")).join("\n"));
   if (text.length < ACQUISITION_LIMITS.MIN_USABLE_TEXT) {
     throw new Error("local_document_text_below_threshold");
   }
@@ -814,7 +814,7 @@ export async function tryLocalDbByDocumentId(
     .order("chunk_index", { ascending: true })
     .limit(8);
   if (error) throw new Error(`db_error:${error.message}`);
-  const text = normText((chunks ?? []).map((c: { content: string | null }) => String(c.content ?? "")).join("\n"));
+  const text = normText((chunks ?? []).map((c) => String(c.content ?? "")).join("\n"));
   if (text.length < ACQUISITION_LIMITS.MIN_USABLE_TEXT) {
     throw new Error("local_document_text_below_threshold");
   }

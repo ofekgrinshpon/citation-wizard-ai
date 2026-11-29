@@ -45,7 +45,7 @@
     "@radix-ui/react-toggle-group": "^1.1.10",
     "@radix-ui/react-tooltip": "^1.2.7",
     "@react-email/components": "0.0.22",
-    "@supabase/supabase-js": "2.117.2",
+    "@supabase/supabase-js": "^2.100.1",
     "@tanstack/react-query": "^5.83.0",
     "@vitejs/plugin-basic-ssl": "^2.3.0",
     "buffer": "^6.0.3",

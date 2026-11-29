@@ -95,7 +95,7 @@ Deno.test("hierarchy: mixed compound footnote is split (secondary dropped)", () 
     [judgment, scholarship, commentary],
   );
   assertEquals(res.footnotes.length, 1);
-  assertEquals(res.footnotes[0]?.sources?.length, 1);
+  assertEquals(res.footnotes[0].sources.length, 1);
   assertEquals(res.used_sources.map((u) => u.candidate_id), ["J1"]);
   assertEquals(res.hierarchy_report.mixed_hierarchy_footnotes_count, 1);
 });
