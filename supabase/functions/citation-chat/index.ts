@@ -3974,7 +3974,7 @@ ${articleRequest.kind === "journal" ? "העדף רשומת מאמר ייעודי
         hebrewArticleValidation: buildHebrewArticleValidation(articleRequest.raw, content, hebrewArticlePresentationFields(articleResolution)),
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
-      }), isCompleteHebrewArticle(articleResolution) ? "article" : "never");
+      }), isCompleteHebrewArticle(articleResolution) && !articleResolution.authorInitialOnly ? "article" : "never");
     }
 
     // Non-journal article families retain the baseline orchestration below.

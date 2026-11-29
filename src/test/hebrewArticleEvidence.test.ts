@@ -1149,6 +1149,35 @@ describe("journal publication pages through the actual handler (offline)", () =>
     expect(r.body.content).not.toMatch(/489|488|618|1975|1977/);
   });
 
+  it("delivers publication facts with an explicit unverified-name warning through citation-chat", async () => {
+    const title = "עוד לפרשנות החקיקה הישראלית החדשה";
+    const r = await runHandler({ raw: `דניאל פרידמן "${title}"`,
+      records: [{ url: "https://supremedecisions.court.gov.il/example", title: "פסק דין",
+        snippet: `דיון אחר; וכן ד׳ פרידמן, "${title}" עיוני משפט ה (תשל"ו-תשל"ז) 463, בע' 489-488.` }],
+      candidate: { author: "דניאל פרידמן", articleTitle: title, firstPage: "618", year: 1975 },
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.hebrewArticleValidation.fields).toMatchObject({ author: "דניאל פרידמן", firstPage: "463" });
+    expect(r.body.hebrewArticleValidation.fields.year).toBeUndefined();
+    expect(r.body.content).toContain("לא אומת");
+    expect(r.body.content).toContain("[חסר: שנה]");
+    expect(r.body.content).not.toMatch(/489|488|618|1975|1977/);
+    expect(r.calls.map(call => call.stage)).toEqual(["article_retrieval_tier1", "biblio_fallback"]);
+  });
+
+  it("does not use an initial match when a fetched exact-title record contradicts the typed name", async () => {
+    const title = "עוד לפרשנות החקיקה הישראלית החדשה";
+    const pageHtml = `<meta name="citation_title" content="${title}"><meta name="citation_author" content="דניאל פרידמן"><meta name="citation_firstpage" content="463">`;
+    const r = await runHandler({ raw: `דור פרידמן "${title}"`, records: [
+      { url: "https://supremedecisions.court.gov.il/example", title: "פסק דין",
+        snippet: `וראו ד׳ פרידמן, "${title}" עיוני משפט ה 463 (1977).` },
+      { url: "https://law.tau.ac.il/publication/example", title, snippet: "רשומת פרסום" },
+    ], pageHtml });
+    expect(r.status).toBe(200);
+    expect(r.body.hebrewArticleValidation.fields.firstPage).toBeUndefined();
+    expect(r.body.content).toContain("סותרים");
+  });
+
   it("reads an academic record for unquoted input and returns the same facts to display validation", async () => {
     const title = "עוד לפרשנות החקיקה הישראלית החדשה";
     const pageHtml = `<meta name="citation_title" content="${title}"><meta name="citation_author" content="דניאל פרידמן"><meta name="citation_journal_title" content="עיוני משפט"><meta name="citation_volume" content="ה"><meta name="citation_firstpage" content="463"><meta name="citation_publication_date" content="1977/06">`;

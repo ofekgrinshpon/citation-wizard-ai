@@ -1,4 +1,4 @@
-import { articleIdentityMatches, type ArticleRequest, type ArticleEvidence, type ArticleFields } from "./hebrewArticleEvidence.ts";
+import { articleDirectRecordCandidate, type ArticleRequest, type ArticleEvidence, type ArticleFields } from "./hebrewArticleEvidence.ts";
 
 const decode = (text: string) => text.replace(/&(?:amp|quot|apos|lt|gt|nbsp);|&#(?:x[\da-f]+|\d+);/gi, value => {
   const named: Record<string, string> = { "&amp;": "&", "&quot;": '"', "&apos;": "'", "&lt;": "<", "&gt;": ">", "&nbsp;": " " };
@@ -35,7 +35,7 @@ export function readHebrewArticleRecord(request: ArticleRequest, html: string, s
   const date = one("citation_publication_date") || one("citation_date");
   if (date && /^(?:19|20)\d{2}(?:$|[-/])/.test(date)) fields.year = date.slice(0, 4);
   if (fields.firstPage && !/^\d{1,5}$/.test(fields.firstPage)) delete fields.firstPage;
-  const metaMatches = articleIdentityMatches(request, fields);
+  const metaMatches = articleDirectRecordCandidate(request, fields);
   const metaEvidence: ArticleEvidence[] = metaMatches ? [{ fields, sourceUrl, quote: JSON.stringify(Object.fromEntries(values)), origin: "direct_record" }] : [];
   if (metaMatches && fields.journalName && fields.volume && fields.firstPage && fields.year) return metaEvidence;
 
@@ -60,7 +60,7 @@ export function readHebrewArticleRecord(request: ArticleRequest, html: string, s
     if (tableFields[key] && tableFields[key] !== value) return [];
     tableFields[key] = value;
   }
-  return articleIdentityMatches(request, tableFields) ? [{ fields: tableFields, sourceUrl, quote: textOnly(source), origin: "direct_record" }] : metaEvidence;
+  return articleDirectRecordCandidate(request, tableFields) ? [{ fields: tableFields, sourceUrl, quote: textOnly(source), origin: "direct_record" }] : metaEvidence;
 }
 
 export function isNliArticleRecordUrl(value: string): boolean {
@@ -107,7 +107,7 @@ function readNliArticleMetadata(request: ArticleRequest, html: string, sourceUrl
       if (first && /^\d{1,5}$/.test(first)) fields.firstPage = first;
       const date = scalar(article.datePublished);
       if (date && /^(?:19|20)\d{2}(?:$|[-/])/.test(date)) fields.year = date.slice(0, 4);
-      if (articleIdentityMatches(request, fields)) records.push({ fields, sourceUrl, quote: JSON.stringify(article), origin: "direct_record" });
+      if (articleDirectRecordCandidate(request, fields)) records.push({ fields, sourceUrl, quote: JSON.stringify(article), origin: "direct_record" });
     }
   }
   return records;
