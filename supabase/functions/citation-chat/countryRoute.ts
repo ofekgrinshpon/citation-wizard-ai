@@ -132,7 +132,7 @@ export async function resolveCountryLookup(rawRequest: unknown, deps: CountryRou
       result.identity.anchors.push(id.key);
       const verified = await lookupContinental(id,budget,doFetch);
       if (!verified) return result;
-      const title = "sourceTitle" in verified ? verified.sourceTitle : undefined;
+      const title = "sourceTitle" in verified && typeof verified.sourceTitle === "string" ? verified.sourceTitle : undefined;
       result.sources = [{url:verified.url,...(title ? {title} : {}),tier:"tier1"}];
       return fill(result,request,{[verified.field]:verified.value},{url:verified.url,...(title ? {title} : {}),basis:"official_record"});
     }
