@@ -68,18 +68,23 @@ describe("choice buttons in the Word review", () => {
     const { plan, data } = await lookup(input, [DONOGHUE]);
     const resolution = terminal(resolveCitationResponse(plan, data, WORD_HOST)).resolution;
     mocks.run.mockResolvedValue({ ...resolution, sourceType: "foreign_case_other", sourceLabel: "x", fromVerifiedStore: false });
-    mocks.inspect.mockResolvedValue({ notes: [{ id: "1", text: input, editableRanges: [{ start: 0, end: input.length }], paragraphRanges: [{ start: 0, end: input.length }] }], skippedNotes: [] });
+    mocks.inspect.mockResolvedValue({ notes: [{ id: "1", text: input, editableRanges: [{ start: 0, end: input.length }], paragraphRanges: [{ start: 0, end: input.length }] }, { id: "2", text: input, editableRanges: [{ start: 0, end: input.length }], paragraphRanges: [{ start: 0, end: input.length }] }], skippedNotes: [] });
     render(<WordFootnoteWorkflow />);
     const f = new File(["x"], "paper.docx"); Object.defineProperty(f, "arrayBuffer", { value: async () => new ArrayBuffer(1) });
     fireEvent.change(screen.getByLabelText("מסמך DOCX"), { target: { files: [f] } });
     await screen.findByText("paper.docx");
     fireEvent.click(screen.getByRole("button", { name: "המשך לבדיקת ההערות" }));
-    fireEvent.click(screen.getByRole("button", { name: /^בדוק \d+ מקורות$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^הערה במיקום 1 ·/ }));
+    fireEvent.click(screen.getByRole("button", { name: "בדוק אזכור 1" }));
     await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(1));
     expect(mocks.run.mock.calls[0][0]).toMatchObject({ recordChoices: true });
+    await screen.findByRole("button", { name: "1. [1932] AC 562" });
+    fireEvent.click(screen.getByRole("button", { name: /^הערה במיקום 2 ·/ }));
+    expect(screen.queryByRole("button", { name: "1. [1932] AC 562" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^הערה במיקום 1 ·/ }));
     const option = await screen.findByRole("button", { name: "1. [1932] AC 562" });
     // A pending choice is not sent again by the batch button.
-    expect(screen.getByRole("button", { name: "אין הערות נוספות לבדיקה" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "בדוק 1 מקורות" })).toBeEnabled();
     fireEvent.click(option);
     await waitFor(() => expect(screen.getByLabelText("התיקון המוצע לאזכור 1")).toHaveValue("Donoghue v Stevenson [1932] AC 562."));
     expect(screen.queryByRole("button", { name: "2. 1932 SC (HL) 31" })).not.toBeInTheDocument();
