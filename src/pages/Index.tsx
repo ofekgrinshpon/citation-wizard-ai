@@ -1,3 +1,4 @@
+import { CITATION_EXAMPLES } from "@/data/citationExamples";
 import { needsNeutralDocketLookup } from "../../supabase/functions/_shared/pastedCitation";
 import { useState, useRef, useEffect } from "react";
 import { applyOverride, chatClassificationKey, planGeneration, reconcileRecord, type GenerationPlan } from "@/lib/foreignClassification";
@@ -120,15 +121,6 @@ function buildFullRawInput(currentInput: string, previousMessages: Message[]): s
 
   return currentInput;
 }
-
-const CITATION_EXAMPLES = [
-  "פסד עא 248/86 עזבון חננשוילי נ רותם חברה לביטוח",
-  "פסק דין קול העם נגד שר הפנים משנת 53",
-  "חוק העונשין סעיף 34כב",
-  'ע"א בנק המזרחי נגד מגדל בעניין חוק גל',
-  "המאמר של גביזון על פרטיות ומשפט בעיוני משפט",
-  "Atkins v. Virginia על עונש מוות",
-];
 
 
 
@@ -1332,14 +1324,14 @@ const Index = () => {
                     דוגמאות לניסיון:
                   </p>
                   <div className="flex flex-wrap gap-2 justify-center">
-                    {CITATION_EXAMPLES.map((ex, i) => (
+                    {CITATION_EXAMPLES.map(({ label, input: exampleInput }) => (
                       <button
-                        key={i}
-                        onClick={() => setInput(ex)}
+                        key={exampleInput}
+                        onClick={() => setInput(exampleInput)}
                         className="example-chip"
                         style={{ direction: "rtl" }}
                       >
-                        {ex}
+                        {label}
                       </button>
                     ))}
                   </div>
