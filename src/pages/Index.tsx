@@ -274,7 +274,9 @@ const Index = () => {
     setPacksOpen(true);
   };
   const paidPasses = useCitationPasses(user?.id);
-  const { sourceQuota, quotaError, referralPending, refreshQuota, freeRemaining } = useCitationSourceQuota(user?.id);
+  const { sourceQuota: meteredSourceQuota, quotaError: meteredQuotaError, referralPending, refreshQuota, freeRemaining } = useCitationSourceQuota(user?.id);
+  const sourceQuota = isAdmin ? undefined : meteredSourceQuota;
+  const quotaError = !isAdmin && meteredQuotaError;
   const paidPass = paidPasses.resolved && !paidPasses.error ? activePassSummary(paidPasses.passes, Date.now(), freeRemaining) : null;
   const paidPassPending = !!user && !paidPasses.resolved;
   const sidebarPassLabel = !user || isOfficeAddin ? null
@@ -609,7 +611,7 @@ const Index = () => {
             ...newMessages,
             { role: "assistant", content: `✓ מקור מאומת\n🏷️ ${verifiedCategory}\n${verifiedReply}` },
           ]);
-          if (!sourceQuota) await subscription.incrementCount();
+          if (!isAdmin && !sourceQuota) await subscription.incrementCount();
           setLoading(false);
           return;
         }
@@ -748,7 +750,7 @@ const Index = () => {
       ...prev,
       { role: "assistant", content: `✓ מקור מאומת\n🏷️ ${verifiedCategory}\n${verifiedReply}` },
     ]);
-    if (!sourceQuota) void subscription.incrementCount();
+    if (!isAdmin && !sourceQuota) void subscription.incrementCount();
     supabase.from("citation_history").insert([{
       raw_input: rawInput,
       formatted_output: verifiedReply,
@@ -826,7 +828,7 @@ const Index = () => {
     }
 
     const PINPOINT_RE = /(?:סעיף|ס['׳']|פסקה|פס['׳']|עמ['׳']|לפסק\s+דינ[וה]\s+של|בעמ['׳']|שם,|פיסקה|השופט[ת]?\s|הנשיא[ה]?\s)/;
-    if (!sourceQuota && !subscription.loading && subscription.isLimitReached) return;
+    if (!isAdmin && !sourceQuota && !subscription.loading && subscription.isLimitReached) return;
 
     // Step 1: Normalize abbreviations (sync)
     const normalized = normalizeAbbreviations(rawText);
@@ -928,7 +930,7 @@ const Index = () => {
             { role: "assistant", content: `✓ מקור מאומת\n🏷️ ${verifiedCategory}\n${verifiedReply}` },
           ]);
           reportZeroWork(tel, "client_verified_store");
-          if (!sourceQuota) await subscription.incrementCount();
+          if (!isAdmin && !sourceQuota) await subscription.incrementCount();
 
           supabase.from("citation_history").insert([{
             raw_input: fullRawInput,
@@ -1172,7 +1174,7 @@ const Index = () => {
         </DialogContent>
       </Dialog>
       {/* Guest Limit Modal */}
-      {!sourceQuota && !subscription.loading && subscription.isLimitReached && (
+      {!isAdmin && !sourceQuota && !subscription.loading && subscription.isLimitReached && (
         <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ direction: "rtl" }}>
           <div className="absolute inset-0 bg-foreground/40 backdrop-blur-sm" />
           <div className="relative bg-card border border-border rounded-2xl p-6 max-w-sm mx-4 shadow-lg text-center animate-fade-in">

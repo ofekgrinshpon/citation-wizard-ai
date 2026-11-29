@@ -265,7 +265,7 @@ export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true 
         setRows(old => old.map(r => r.id === row.id ? { ...r, output: result.citation, fullOutput:result.citation, repeatProposal:false,needsStyleRevalidation:false,manualDraft:undefined,styleIssue,
           completion: result.completion, pastedCitation: result.pastedCitation, bookEditionChoice: result.bookEditionChoice, foreignChoice: result.foreignChoice, retryChoice: result.retryChoice, status: row.classification?.warning ? "warning" : result.status, detectedType: result.sourceType, warningMsg: [result.warningMsg, row.classification?.warning].filter(Boolean).join(" · ") || undefined, errorMsg: undefined, approved: false } : r));
       } catch (e) {
-        const failure = e && typeof e === "object" ? e as { code?: string; requestId?: string; userMessage?: string } : {};
+        const failure = e && typeof e === "object" ? e as { code?: string; requestId?: string; userMessage?: string; localPreflightRejection?: boolean } : {};
         if (failure.code === TRIAL_SOURCE_LIMIT) {
           if (owner === currentScope.current) blockedNotes.current.delete(noteKey(row));
           if (isCurrent()) {
@@ -274,6 +274,13 @@ export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true 
           }
           exhaustedDuringRun = true;
           break;
+        }
+        if (failure.code === "INVALID_INPUT" && failure.localPreflightRejection === true) {
+          if (owner === currentScope.current) blockedNotes.current.delete(noteKey(row));
+          if (!isCurrent()) break;
+          setRows(old => old.map(r => r.id === row.id ? { ...r, status: "error", output: null, approved: false,
+            errorMsg: failure.userMessage || "יש לערוך את האזכור לפני בדיקה נוספת." } : r));
+          continue;
         }
         const requestId = failure.requestId;
         const message = failure.userMessage || "ההפקה לא הושלמה. לא ננסה שוב אוטומטית.";

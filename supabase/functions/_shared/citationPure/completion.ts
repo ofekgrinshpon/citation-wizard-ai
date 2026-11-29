@@ -1,3 +1,4 @@
+import { bindUsReporterRecord, parseUsReporterLocator } from "./usReporterLocator.ts";
 /** Pure acceptance boundary for the existing server extraction envelope. No IO. */
 import { buildPastedCitation, citationBindingText } from "../pastedCitation.ts";
 import { extractBookIsbn } from "./bookIsbn.ts";
@@ -68,6 +69,8 @@ export function acceptCitationCompletion(request: Record<string, unknown>, raw: 
   const identifierArticle = request.kind === "journal_article" && (supplied.doi || supplied.sourceUrl) ? parseForeignArticleInput(raw) : null;
   const expected = request.kind === "case" && caseParties ? [`parties:${party(caseParties[1])} v ${party(caseParties[2])}`]
     : ["articleTitle", "chapterTitle", "bookTitle", "statuteName", "doi", "sourceUrl"].filter(k => (identifierArticle ?? supplied)[k]).map(k => `${k === "doi" || k === "sourceUrl" ? k : "title"}:${text((identifierArticle ?? supplied)[k])}`);
+  const locator = request.kind === "case" && jur === "US" ? parseUsReporterLocator(raw) : null;
+  if (locator) expected.push(`reporter:${locator.volume} U.S. ${locator.firstPage}`);
   const isbn = request.kind === "book" ? extractBookIsbn(raw)?.isbn : undefined;
   if (isbn) {
     if (!anchors.includes(`isbn:${isbn}`)) return fail("identity");
@@ -106,11 +109,13 @@ export function acceptCitationCompletion(request: Record<string, unknown>, raw: 
        record(provenance.articleTitle).sourceUrl === p.sourceUrl && confirmedTitle.length >= 6 && norm(title).includes(norm(confirmedTitle)));
     // The existing structured/document extraction basis is retained when its
     // result heading differs from the cited title; bare discovery titles are not enough.
-    const recordEvidence = titleRelated || ["structured_metadata", "document_inspection", "publisher_metadata", "repository_metadata"].includes(text(p.basis));
+    const boundLocator = locator && source ? bindUsReporterRecord(raw, text(source.url), title) : null;
+    const locatorEvidence = !locator || (!!boundLocator && boundLocator[key] === value);
+    const recordEvidence = (locator && locatorEvidence) || titleRelated || ["structured_metadata", "document_inspection", "publisher_metadata", "repository_metadata"].includes(text(p.basis));
     if (!fieldsByKind[text(request.kind)].includes(key) || typeof value !== "string" || !value.trim() ||
       fieldConflicts.some(c => c === `conflicting_statute_${key}` || c.startsWith(`${key}:`)) ||
       (supplied[key] !== undefined && citationBindingText(text(supplied[key])) !== citationBindingText(value)) ||
-      grounded[key] !== true || p.value !== value || !bases.has(text(p.basis)) || !urlValid || !source || !meaningful || !recordEvidence || norm(title) !== norm(donorTitle) ||
+      grounded[key] !== true || p.value !== value || !bases.has(text(p.basis)) || !urlValid || !source || !meaningful || !recordEvidence || !locatorEvidence || norm(title) !== norm(donorTitle) ||
       (isbn && (p.basis !== "structured_metadata" || p.sourceUrl !== `https://openlibrary.org/isbn/${isbn}` ||
         !text(source.snippet).startsWith(`ISBN: ${isbn}`))) ||
       (request.kind === "book_chapter" && !chapterSourceMatches(source))) {

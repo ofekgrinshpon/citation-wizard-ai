@@ -1,3 +1,4 @@
+import { parseUsReporterLocator } from "../../supabase/functions/_shared/citationPure/usReporterLocator.ts";
 import { buildPastedCitation, pastedCitationWarning, citationSourceKind, citationBindingText, type CitationManualChoice, type PastedCitationContract } from "../../supabase/functions/_shared/pastedCitation";
 import { detectForeignSource, renderForeignDetection } from "@/data/bluebook";
 import { escapeCitationLiteral } from "@/lib/citationSegments";
@@ -53,7 +54,7 @@ export function pastedCaseRequest(raw: string, contract: PastedCitationContract)
     !rulepackLookupEligible("case", contract.jurisdiction === "US" || contract.jurisdiction === "UK" ? contract.jurisdiction : "UNKNOWN") ||
     (citationSourceKind(contract.manualChoice?.sourceType) && citationSourceKind(contract.manualChoice?.sourceType) !== "case")) return null;
   const detection = detectForeignSource(raw);
-  const parsedFields: Record<string, string> = {};
+  const parsedFields: Record<string, string> = contract.jurisdiction === "US" ? { ...parseUsReporterLocator(raw) } : {};
   if (detection?.kind === "case") for (const [k,v] of Object.entries(detection.fields)) if (typeof v === "string" && v) parsedFields[k] = v;
   if (!parsedFields.caseName) {
     const name = raw.match(/^\s*(.+?\s+v(?:s)?\.?\s+.+?)(?:\s*[,([]\s*(?:\d|\[)|\s*\(|\s*\[|$)/);
