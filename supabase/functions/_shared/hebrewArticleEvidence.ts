@@ -189,20 +189,21 @@ export function articleDirectRecordCandidate(request: ArticleRequest, fields: Ar
      !/^[א-ת][׳'’]\s+/.test(clean(fields.author)));
 }
 
-function contextualJudicialArticleRecords(text: string, request: ArticleRequest, directEvidence: ArticleEvidence[], trustedJudicialHost: boolean): ArticleEvidence[] {
+function contextualJudicialArticleRecords(text: string, request: ArticleRequest, directEvidence: ArticleEvidence[], trustedJudicialHost: boolean, trace?: ArticleTrace): ArticleEvidence[] {
   const records: ArticleEvidence[] = [];
   for (const cue of text.matchAll(JUDICIAL_ARTICLE_CUE)) {
+    trace?.("judicial_cues");
     // Bounded text after the cue; do not consume another reference or a line.
     const span = text.slice(cue.index! + cue[0].length, cue.index! + cue[0].length + 660);
     const identity = span.match(/^([^"“״.;:\n]{1,120}?)\s*,?\s*["“״]([^"”״;\n]{3,250})["”״]\s*/);
-    if (!identity) continue;
+    if (!identity) { trace?.("judicial_identity_shape"); continue; }
     const author = identity[1].trim().replace(/,\s*$/, "");
     const articleTitle = identity[2].trim();
     const tail = span.slice(identity[0].length).split(/[;\n]|\.\s+(?=\S)/, 1)[0];
     // Do not trust a span cut by the length limit as a complete record.
-    if (span.length === 660 && identity[0].length + tail.length === span.length) continue;
+    if (span.length === 660 && identity[0].length + tail.length === span.length) { trace?.("judicial_tail_rejected"); continue; }
     const record = tail.match(JUDICIAL_ARTICLE_TAIL);
-    if (!record || !plausibleVolume(record[2]) || /(?:מצטט|מזכיר|לפי המאמר|על פי)/.test(author)) continue;
+    if (!record || !plausibleVolume(record[2]) || /(?:מצטט|מזכיר|לפי המאמר|על פי)/.test(author)) { trace?.("judicial_tail_rejected"); continue; }
     const [, journalName, volume, rangeStart, , firstPage, year] = record;
     const fields: ArticleFields = { author, articleTitle, journalName, volume, firstPage };
     const suppliedAuthorInitial = trustedJudicialHost && initialIdentifiesPublication(request, fields) &&
@@ -217,9 +218,9 @@ function contextualJudicialArticleRecords(text: string, request: ArticleRequest,
           same(author, e.fields.author || "") && same(articleTitle, e.fields.articleTitle || "") ||
           referenceIdentityFromDirect(request, fields, e)) &&
         same(journalName, e.fields.journalName || "") && same(volume, e.fields.volume || "") &&
-        same(firstPage, e.fields.firstPage || "")))) continue;
+        same(firstPage, e.fields.firstPage || "")))) { trace?.("judicial_year_rejected"); continue; }
     } else {
-      if (!year || !trustedJudicialHost) continue;
+      if (!year || !trustedJudicialHost) { trace?.(!trustedJudicialHost ? "judicial_host_rejected" : "judicial_year_rejected"); continue; }
       fields[/^\d{4}$/.test(year) ? "year" : "hebrewYear"] = year;
     }
     records.push({ fields, sourceUrl: "", quote: `${identity[0]}${tail}`.trim(), origin: "reference", ...(suppliedAuthorInitial ? { suppliedAuthorInitial: true as const } : {}) });
@@ -292,7 +293,7 @@ export function articleIdentityMatches(request: ArticleRequest, fields: ArticleF
 
 /** Accept full reference records, or metadata on the target article's own
  * heading. Mere title/author mentions in another work are insufficient. */
-export function collectHebrewArticleEvidence(request: ArticleRequest, proposed: Record<string, unknown>, results: unknown, directEvidence: ArticleEvidence[] = []): ArticleEvidence[] {
+export function collectHebrewArticleEvidence(request: ArticleRequest, proposed: Record<string, unknown>, results: unknown, directEvidence: ArticleEvidence[] = [], trace?: ArticleTrace): ArticleEvidence[] {
   if (!Array.isArray(results)) return [];
   const candidate: ArticleFields = {
     articleTitle: clean(proposed.articleTitle || proposed.title) || request.supplied.articleTitle,
@@ -326,16 +327,18 @@ export function collectHebrewArticleEvidence(request: ArticleRequest, proposed: 
       const abbreviated = request.kind === "journal" && /^[א-ת][׳']\s+/.test(clean(f.author));
       if ((!abbreviated && articleIdentityMatches(request, f)) || directEvidence.some(e => referenceIdentityFromDirect(request, f, e))) {
         records.push({ ...record, sourceUrl, origin: "reference" });
-      }
+      } else trace?.("reference_identity_rejected");
     }
     if (request.kind === "journal" && judicial) {
-      for (const record of contextualJudicialArticleRecords(snippet, request, directEvidence, trustedJudicialHost)) {
+      trace?.("judicial_rows");
+      for (const record of contextualJudicialArticleRecords(snippet, request, directEvidence, trustedJudicialHost, trace)) {
         const f = record.fields;
         const abbreviated = /^[א-ת][׳'’]\s+/.test(clean(f.author));
         if (record.suppliedAuthorInitial || (!abbreviated && articleIdentityMatches(request, f)) ||
             directEvidence.some(e => referenceIdentityFromDirect(request, f, e))) {
           records.push({ ...record, sourceUrl });
-        }
+          trace?.("judicial_accepted");
+        } else trace?.("judicial_identity_rejected");
       }
     }
     if (references.length || (request.kind === "journal" && judicial) || !articleIdentityMatches(request, candidate)) continue;
@@ -365,6 +368,7 @@ export function collectHebrewArticleEvidence(request: ArticleRequest, proposed: 
     }
     if (articleIdentityMatches(request, fields)) records.push({ fields, sourceUrl, quote: snippet, origin: "reference" });
   }
+  trace?.("references_accepted", records.length);
   return records;
 }
 
@@ -520,4 +524,45 @@ export function renderHebrewArticle(result: ArticleResolution): string {
   return citation +
     (result.conflicts.length ? "\n⚠️ נמצאו פרטים ביבליוגרפיים סותרים; פרטים שנמסרו בקלט נשמרו." : "") +
     (result.authorInitialOnly ? "\n⚠️ פרטי הפרסום הושלמו לפי אזכור שבו שם המחבר מקוצר. השם המלא נשמר כפי שהוזן ולא אומת." : "");
+}
+
+// Structural telemetry only. The log schema cannot carry source content,
+// query text, identity, URLs, exception strings, or account identifiers.
+
+export const ARTICLE_COUNTERS = [
+  "primary_rows", "primary_links", "fallback_rows", "fallback_links",
+  "primary_no_payload", "fallback_attempted", "fallback_no_payload",
+  "direct_attempts", "direct_http_error", "direct_unreadable", "direct_no_match", "direct_accepted",
+  "judicial_rows", "judicial_cues", "judicial_identity_shape", "judicial_tail_rejected",
+  "judicial_year_rejected", "judicial_host_rejected", "judicial_identity_rejected", "judicial_accepted",
+  "reference_identity_rejected", "references_accepted", "retrieval_exception",
+] as const;
+type Counter = typeof ARTICLE_COUNTERS[number];
+export type ArticleTrace = (counter: Counter, count?: number) => void;
+
+export function newHebrewArticleTelemetry() {
+  const counters: Partial<Record<Counter, number>> = {};
+  const note: ArticleTrace = (key, count = 1) => {
+    if (Number.isSafeInteger(count) && count > 0) counters[key] = Math.min(999, (counters[key] ?? 0) + count);
+  };
+  function retrieval(pass: "primary" | "fallback", rows: unknown, links: unknown) {
+    note(pass === "primary" ? "primary_rows" : "fallback_rows", Array.isArray(rows) ? rows.length : 0);
+    note(pass === "primary" ? "primary_links" : "fallback_links", Array.isArray(links) ? links.length : 0);
+  }
+  return {
+    note, retrieval,
+    emitIfIncomplete(resolution: ArticleResolution, emit: (line: string) => void) {
+      if (resolution.request.kind !== "journal" || isCompleteHebrewArticle(resolution)) return;
+      const f = resolution.fields;
+      const missing = [
+        !f.author && "author", !f.articleTitle && "title", !f.journalName && "journal",
+        !f.firstPage && "first_page", !(f.year || f.hebrewYear || new RegExp(`^${YEAR}$`).test(f.volume ?? "")) && "year",
+      ].filter(Boolean);
+      // A returned link (especially a citation-only URL) does not establish
+      // that the requested article was or was not among the returned sources.
+      const identity = resolution.matched ? "matched" : "unconfirmed";
+      const out = Object.fromEntries(ARTICLE_COUNTERS.filter(key => counters[key]).map(key => [key, counters[key]]));
+      emit("[hebrew-article-incomplete:v1] " + JSON.stringify({ identity, missing, conflict_count: Math.min(999, resolution.conflicts.length), ...out }));
+    },
+  };
 }
