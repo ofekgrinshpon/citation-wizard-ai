@@ -103,7 +103,7 @@ import { authorizeCitationDiagnostic, isCitationDiagnosticPreflight, CITATION_DI
 import { normalizeEditorPlacement } from "../_shared/articleCitationValidator.ts";
 import {
   articleRawInput, createHebrewArticleRequest, collectHebrewArticleEvidence, groundedHebrewJournalFallback,
-  resolveHebrewArticle, renderHebrewArticle, isCompleteHebrewArticle,
+  resolveHebrewArticle, renderHebrewArticle, isCompleteHebrewArticle, newHebrewArticleTelemetry,
   cachedHebrewArticleEvidence, hebrewArticlePresentationFields,
   type ArticleEvidence,
 } from "../_shared/hebrewArticleEvidence.ts";
@@ -900,7 +900,7 @@ async function fallbackBiblioSearch(
   apiKey: string,
   query: string,
   preferKind: "book" | "article",
-  onSearchResults?: (rows: unknown) => void,
+  onSearchResults?: (rows: unknown, citations: unknown) => void,
 ): Promise<{ hint: string; kind: string; proposed: Record<string, unknown>; searchResults: unknown } | null> {
   try {
     const resp = await trackedFetch("https://api.perplexity.ai/chat/completions", {
@@ -928,7 +928,7 @@ async function fallbackBiblioSearch(
     if (!resp.ok) return null;
     const data = await resp.json();
     // Keep search evidence separate from the generated summary.
-    onSearchResults?.(data?.search_results);
+    onSearchResults?.(data?.search_results, data?.citations);
     const text = data.choices?.[0]?.message?.content || "";
     const jm = text.match(/\{[\s\S]*\}/);
     if (!jm) return null;
@@ -3916,6 +3916,7 @@ isCombinedVersion=true אם החוק הוא בנוסח משולב.`,
     // Article facts are resolved before formatting. Neither cache hints nor
     // the generic free-form formatter may supply or overwrite these fields.
     if (articleRequest) {
+      const telemetry = articleRequest.kind === "journal" ? newHebrewArticleTelemetry() : undefined;
       const PERPLEXITY_API_KEY = Deno.env.get("PERPLEXITY_API_KEY");
       if (!hasVerifiedCandidates && PERPLEXITY_API_KEY) {
         try {
@@ -3929,6 +3930,8 @@ ${articleRequest.kind === "journal" ? "העדף רשומת מאמר ייעודי
             ],
           }, "article");
           const artData = artRun.resp?.ok ? await artRun.resp.json() : null;
+          if (!artData) telemetry?.note("primary_no_payload");
+          telemetry?.retrieval("primary", artData?.search_results, artData?.citations);
           const json = artData?.choices?.[0]?.message?.content?.match(/\{[\s\S]*\}/)?.[0];
           let proposed: Record<string, unknown> = {};
           if (json) {
@@ -3936,8 +3939,8 @@ ${articleRequest.kind === "journal" ? "העדף רשומת מאמר ייעודי
           }
           // Read direct records before deciding whether snippets suffice.
           // A complete but wrong secondary reference cannot suppress this read.
-          articleEvidence.push(...await fetchHebrewArticleRecords(articleRequest, artData?.search_results, fetch));
-          articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, proposed, artData?.search_results, articleEvidence));
+          articleEvidence.push(...await fetchHebrewArticleRecords(articleRequest, artData?.search_results, fetch, telemetry?.note));
+          articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, proposed, artData?.search_results, articleEvidence, telemetry?.note));
           const initial = resolveHebrewArticle(articleRequest, articleEvidence);
           if (initial.matched && isCompleteHebrewArticle(initial) && proposed.author && proposed.articleTitle) {
             // Reuse the existing author-check call; its source records are
@@ -3945,31 +3948,36 @@ ${articleRequest.kind === "journal" ? "העדף רשומת מאמר ייעודי
             const verify = await verifyBiblioAuthor(PERPLEXITY_API_KEY, "article", String(proposed.articleTitle));
             if (verify) articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, {
               articleTitle: proposed.articleTitle, author: verify.author,
-            }, verify.search_results, articleEvidence));
+            }, verify.search_results, articleEvidence, telemetry?.note));
           }
           if (!isCompleteHebrewArticle(initial)) {
             const missing = ["journalName", "volume", "firstPage", "year"].filter(field => !initial.fields[field as keyof typeof initial.fields]);
             const focusedQuery = `${articleRequest.raw}\n${articleRequest.kind === "journal" ? "אתר תחילה רשומת מאמר ייעודית בספרייה הלאומית (רמב״י, nli.org.il/he/articles) או בכתב העת המקורי; החזר כתובת רשומה. פסיקה היא גיבוי רק באזכור מלא יחיד הכולל מחבר, כותרת, כתב עת, כרך, עמוד פתיחה ושנה. " : ""}אתר את רשומת הפרסום של אותו מאמר בלבד. פרטים שסופקו או אומתו: ${JSON.stringify(initial.fields)}. חפש רק את החסר: ${missing.join(", ")}. אין לתקן כותרת או מחבר ואין להחליף כתב עת שסופק.`;
             let fallbackRows: unknown;
+            let fallbackPayload = false;
+            telemetry?.note("fallback_attempted");
             const fallback = await fallbackBiblioSearch(PERPLEXITY_API_KEY, focusedQuery, "article",
-              articleRequest.kind === "journal" ? rows => { fallbackRows = rows; } : undefined);
+              articleRequest.kind === "journal" ? (rows, links) => { fallbackRows = rows; fallbackPayload = true; telemetry?.retrieval("fallback", rows, links); } : undefined);
+            if (!fallbackPayload) telemetry?.note("fallback_no_payload");
             const articleFallback = fallback && fallback.kind !== "book" ? fallback : null;
             const rows = articleRequest.kind === "journal" ? fallbackRows : articleFallback?.searchResults;
             if (articleFallback || (Array.isArray(rows) && rows.length > 0)) {
-              articleEvidence.push(...await fetchHebrewArticleRecords(articleRequest, rows, fetch));
-              articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, articleFallback?.proposed ?? {}, rows, articleEvidence));
+              articleEvidence.push(...await fetchHebrewArticleRecords(articleRequest, rows, fetch, telemetry?.note));
+              articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, articleFallback?.proposed ?? {}, rows, articleEvidence, telemetry?.note));
               // A later direct record may now bind initials in the first pass.
-              articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, proposed, artData?.search_results, articleEvidence));
+              articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, proposed, artData?.search_results, articleEvidence, telemetry?.note));
             }
           }
         } catch (e) {
-          console.error("[article] grounded retrieval failed:", e);
+          if (telemetry) telemetry.note("retrieval_exception");
+          else console.error("[article] grounded retrieval failed:", e);
         }
       }
       // Same Rule 24 template and shared normalizers; zero formatter provider
       // calls on this path. The existing usage reservation above is unchanged.
       const articleResolution = resolveHebrewArticle(articleRequest, articleEvidence);
       const content = articleContent();
+      try { telemetry?.emitIfIncomplete(articleResolution, console.info); } catch { /* Logging must not block the response. */ }
       return completeResponse(new Response(JSON.stringify({ content,
         hebrewArticleValidation: buildHebrewArticleValidation(articleRequest.raw, content, hebrewArticlePresentationFields(articleResolution)),
       }), {
