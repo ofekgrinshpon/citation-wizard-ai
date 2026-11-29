@@ -61,3 +61,48 @@ describe("bare U.S. Reports locator in Word review", () => {
     expect(response.fields.caseName).toBeUndefined();
   });
 });
+
+describe("bounded official fallback for U.S. Reports", () => {
+  const official = "https://www.govinfo.gov/app/details/USREPORTS-347/USREPORTS-347-483";
+  const title = "Brown v. Board of Education, 347 U.S. 483 (1954)";
+  const heading = (value: string) => '<h2 class="article-title">' + value + '</h2>';
+  async function fallback(html: string, status = 200, input = raw, recordUrl = official) {
+    const plan = planFor(input);
+    const seen: string[] = [];
+    const fetchImpl = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      seen.push(String(url));
+      if (String(url) === recordUrl) {
+        expect(init?.redirect).toBe("manual");
+        return new Response(html, { status, headers: { "Content-Type": "text/html" } });
+      }
+      return new Response(JSON.stringify({ results: [{ ...hit, title: "Brown v. Board of Education" }] }));
+    }) as unknown as typeof fetch;
+    const response = await runForeignLookup(plan.foreignLookup as unknown as ForeignLookupInput, { fetchImpl, apiKey: "offline-only" });
+    return { response, result: resolveCitationResponse(plan, { foreignLookup: response }, WORD_HOST), seen };
+  }
+  it("recovers from a shortened search title with just one exact official page", async () => {
+    const { response, result, seen } = await fallback(heading(title));
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toBe(official);
+    expect(response.provenance.caseName).toMatchObject({ sourceUrl: official, basis: "document_inspection" });
+    expect(result.kind === "terminal" && citationTextOnly(result.resolution.citation)).toBe(title + ".");
+  });
+  it("derives a different case URL rather than hardcoding Brown", async () => {
+    const other = "https://www.govinfo.gov/app/details/USREPORTS-384/USREPORTS-384-436";
+    const label = "Miranda v. Arizona, 384 U.S. 436 (1966)";
+    const { result, seen } = await fallback(heading(label), 200, "384 U.S. 436", other);
+    expect(seen[1]).toBe(other);
+    expect(result.kind === "terminal" && citationTextOnly(result.resolution.citation)).toBe(label + ".");
+  });
+  it.each([
+    ["wrong page", heading(title.replace("483", "484")), 200],
+    ["citation in the body only", "<p>" + title + "</p>", 200],
+    ["multiple record headings", heading(title) + heading(title), 200],
+    ["redirect", heading(title), 302],
+    ["not found", heading(title), 404],
+  ])("refuses an unverified record: %s", async (_name, html, status) => {
+    const { response, seen } = await fallback(html, status);
+    expect(seen).toHaveLength(2);
+    expect(response.fields.caseName).toBeUndefined();
+  });
+});
