@@ -41,10 +41,45 @@ describe("bounded journal citations in judicial prose", () => {
     expect(resolution.request.pinpoint).toBe("");
   });
 
-  it("does not transfer any fields from an abbreviated name with only a supplied full name", () => {
-    const snippet = `דיון אחר. וראו ד׳ פרידמן, "${title}" עיוני משפט ה 463 (1977).`;
-    expect(run(snippet).references).toEqual([]);
-    expect(run(snippet, undefined, [direct]).resolution.fields).toMatchObject({ author, year: "1977" });
+  const abbreviated = `דיון אחר. וראו ד׳ פרידמן, "${title}" עיוני משפט ה 463 (1977).`;
+  it.each([author, "דור פרידמן"])("warns when publication fields come from an initial: %s", name => {
+    const { resolution } = run(abbreviated, `${name} "${title}"`);
+    expect(resolution.fields).toMatchObject({ author: name, firstPage: "463", year: "1977" });
+    expect(resolution.provenance.author?.status).toBe("supplied");
+    expect(resolution.authorInitialOnly).toBe(true);
+    expect(renderHebrewArticle(resolution)).toContain("לא אומת");
+  });
+
+  it("warns and withholds the fallback when a direct record names a different author", () => {
+    const { resolution } = run(abbreviated, `דור פרידמן "${title}"`, [direct]);
+    expect(resolution.fields.firstPage).toBeUndefined();
+    expect(resolution.conflicts).toContain("author");
+    expect(renderHebrewArticle(resolution)).toContain("סותרים");
+  });
+
+  it("can bind a confirmed author the existing way with a matching direct record", () => {
+    const { resolution } = run(abbreviated, undefined, [direct]);
+    expect(resolution.fields).toMatchObject({ author, year: "1977" });
+    expect(resolution.authorInitialOnly).toBeUndefined();
+  });
+
+  it("keeps the bounded opening page separate from the pinpoint and does not invent the year", () => {
+    const { resolution } = run(aloni.replace(author, "ד׳ פרידמן"));
+    expect(resolution.fields).toMatchObject({ firstPage: "463" });
+    expect(resolution.fields).not.toHaveProperty("year");
+    expect(resolution.fields).not.toHaveProperty("hebrewYear");
+    expect(resolution.request.pinpoint).toBe("");
+    expect(renderHebrewArticle(resolution)).toContain("[חסר: שנה]");
+  });
+
+  it.each([
+    [abbreviated, `משה פרידמן "${title}"`, sourceUrl],
+    [abbreviated, `${author} "עוד לפרשנות החקיקה"`, sourceUrl],
+    [abbreviated, `${author} "${title}"`, "https://example.com/aloni"],
+    [abbreviated.replace("463", "בעמ׳ 489–488"), `${author} "${title}"`, sourceUrl],
+    [abbreviated.replace("(1977)", ". משפט אחר (1977)"), `${author} "${title}"`, sourceUrl],
+  ])("does not relax title, name, host or span checks: %s", (snippet, raw, url) => {
+    expect(run(snippet, raw, [], "פסק דין", url).references).toEqual([]);
   });
 
   it.each([

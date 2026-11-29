@@ -17,6 +17,8 @@ export interface ArticleEvidence {
   fields: ArticleFields;
   sourceUrl: string;
   quote: string;
+  /** Conditional publication evidence, not a witness for the supplied full name. */
+  suppliedAuthorInitial?: true;
   pagination?: "continuous" | "restarted";
   /** Set only by the fetched, identity-bound article record reader. */
   origin?: "direct_record" | "reference";
@@ -27,6 +29,7 @@ export interface ArticleResolution {
   provenance: Partial<Record<ArticleField, { status: "supplied" | "evidence" | "conflict"; sources: string[] }>>;
   conflicts: ArticleField[];
   matched: boolean;
+  authorInitialOnly?: boolean;
   renderNotebook?: boolean;
 }
 
@@ -160,6 +163,32 @@ const JUDICIAL_ARTICLE_TAIL = new RegExp(
   `(?:\\s*\\(\\s*(${YEAR})\\s*\\))?\\s*[.,]?\\s*$`,
 );
 
+// Keep the relaxation to explicit title + simple full-name requests. Complex
+// names and freeform input continue through the existing identity rules.
+function simpleHebrewFullName(value?: string): RegExpMatchArray | null {
+  return clean(value).match(/^([א-ת]{2,})\s+([א-ת]{2,}(?:[-־][א-ת]{2,})*)$/);
+}
+
+function initialIdentifiesPublication(request: ArticleRequest, fields: ArticleFields): boolean {
+  if (request.kind !== "journal" || request.freeformIdentity || request.topic ||
+      !request.supplied.articleTitle || !fields.articleTitle ||
+      !same(request.supplied.articleTitle, fields.articleTitle)) return false;
+  const full = simpleHebrewFullName(request.supplied.author);
+  const short = clean(fields.author).match(/^([א-ת])[׳'’]\s+(.+)$/);
+  return !!full && !!short && full[1][0] === short[1] && same(full[2], short[2]);
+}
+
+/** Retain exact-title conflicting page metadata only as a veto on the new
+ * fallback. The normal resolver still requires a matching full identity. */
+export function articleDirectRecordCandidate(request: ArticleRequest, fields: ArticleFields): boolean {
+  return articleIdentityMatches(request, fields) ||
+    (request.kind === "journal" && !request.freeformIdentity && !request.topic &&
+     !!simpleHebrewFullName(request.supplied.author) &&
+     !!request.supplied.articleTitle && !!fields.articleTitle &&
+     same(request.supplied.articleTitle, fields.articleTitle) && !!fields.author &&
+     !/^[א-ת][׳'’]\s+/.test(clean(fields.author)));
+}
+
 function contextualJudicialArticleRecords(text: string, request: ArticleRequest, directEvidence: ArticleEvidence[], trustedJudicialHost: boolean): ArticleEvidence[] {
   const records: ArticleEvidence[] = [];
   for (const cue of text.matchAll(JUDICIAL_ARTICLE_CUE)) {
@@ -176,22 +205,24 @@ function contextualJudicialArticleRecords(text: string, request: ArticleRequest,
     if (!record || !plausibleVolume(record[2]) || /(?:מצטט|מזכיר|לפי המאמר|על פי)/.test(author)) continue;
     const [, journalName, volume, rangeStart, , firstPage, year] = record;
     const fields: ArticleFields = { author, articleTitle, journalName, volume, firstPage };
+    const suppliedAuthorInitial = trustedJudicialHost && initialIdentifiesPublication(request, fields) &&
+      !new RegExp(`^${YEAR}$`).test(volume);
     if (rangeStart) {
       // A volume's year span is not the article's publication year. Use this
-      // partial citation only when the exact publication tuple already has
-      // direct corroboration; it may never donate an unverified field.
-      if (year || !directEvidence.some(e =>
+      // partial citation only with direct corroboration, or for the narrow
+      // initial-backed fallback where the date explicitly stays unresolved.
+      if (year || (!suppliedAuthorInitial && !directEvidence.some(e =>
         e.origin === "direct_record" &&
         (articleIdentityMatches(request, fields) && articleIdentityMatches(request, e.fields) &&
           same(author, e.fields.author || "") && same(articleTitle, e.fields.articleTitle || "") ||
           referenceIdentityFromDirect(request, fields, e)) &&
         same(journalName, e.fields.journalName || "") && same(volume, e.fields.volume || "") &&
-        same(firstPage, e.fields.firstPage || ""))) continue;
+        same(firstPage, e.fields.firstPage || "")))) continue;
     } else {
       if (!year || !trustedJudicialHost) continue;
       fields[/^\d{4}$/.test(year) ? "year" : "hebrewYear"] = year;
     }
-    records.push({ fields, sourceUrl: "", quote: `${identity[0]}${tail}`.trim(), origin: "reference" });
+    records.push({ fields, sourceUrl: "", quote: `${identity[0]}${tail}`.trim(), origin: "reference", ...(suppliedAuthorInitial ? { suppliedAuthorInitial: true as const } : {}) });
   }
   return records;
 }
@@ -300,8 +331,8 @@ export function collectHebrewArticleEvidence(request: ArticleRequest, proposed: 
     if (request.kind === "journal" && judicial) {
       for (const record of contextualJudicialArticleRecords(snippet, request, directEvidence, trustedJudicialHost)) {
         const f = record.fields;
-        const abbreviated = /^[א-ת][׳']\s+/.test(clean(f.author));
-        if ((!abbreviated && articleIdentityMatches(request, f)) ||
+        const abbreviated = /^[א-ת][׳'’]\s+/.test(clean(f.author));
+        if (record.suppliedAuthorInitial || (!abbreviated && articleIdentityMatches(request, f)) ||
             directEvidence.some(e => referenceIdentityFromDirect(request, f, e))) {
           records.push({ ...record, sourceUrl });
         }
@@ -350,7 +381,17 @@ function referenceIdentityFromDirect(request: ArticleRequest, fields: ArticleFie
 
 export function resolveHebrewArticle(request: ArticleRequest, evidence: ArticleEvidence[]): ArticleResolution {
   const direct = evidence.filter(e => e.origin === "direct_record" && articleIdentityMatches(request, e.fields));
+  const initials = evidence.filter(e => e.origin === "reference" && e.suppliedAuthorInitial &&
+    initialIdentifiesPublication(request, e.fields));
+  const authorVeto = initials.length > 0 && evidence.some(e => e.origin === "direct_record" &&
+    articleDirectRecordCandidate(request, e.fields) && !articleIdentityMatches(request, e.fields));
   const identityMatches = evidence.flatMap(e => {
+    if (e.suppliedAuthorInitial) {
+      if (authorVeto || !initials.includes(e)) return [];
+      const witness = direct.find(d => referenceIdentityFromDirect(request, e.fields, d));
+      return [{ ...e, suppliedAuthorInitial: witness ? undefined : true as const,
+        fields: { ...e.fields, author: request.supplied.author } }];
+    }
     if (!(request.kind === "journal" && e.origin === "reference" && /^[א-ת][׳']\s+/.test(clean(e.fields.author))) && articleIdentityMatches(request, e.fields)) return [e];
     const witnesses = direct.filter(d => referenceIdentityFromDirect(request, e.fields, d));
     const authors = new Set(witnesses.map(d => normalizeArticleText(d.fields.author || "")));
@@ -375,7 +416,7 @@ export function resolveHebrewArticle(request: ArticleRequest, evidence: ArticleE
   }));
   const fields: ArticleFields = { ...request.supplied };
   const provenance: ArticleResolution["provenance"] = {};
-  const conflicts: ArticleField[] = [];
+  const conflicts: ArticleField[] = authorVeto ? ["author"] : [];
   // A topic can resolve to multiple works. Do not assemble a hybrid citation.
   const identities = new Set(matching.map(e => normalizeArticleText(`${e.fields.author}|${e.fields.articleTitle}`)));
   const ambiguous = identities.size > 1;
@@ -406,7 +447,11 @@ export function resolveHebrewArticle(request: ArticleRequest, evidence: ArticleE
   const renderNotebook = request.kind !== "journal" || !!request.supplied.notebook ||
     issueRows.some(e => e.sourceUrl.startsWith("verified-store:")) ||
     (!continuous39 && issueRows.some(e => e.pagination === "restarted") && !issueRows.some(e => e.pagination === "continuous"));
-  return { request, fields, provenance, conflicts, matched: matching.length > 0 && !ambiguous, renderNotebook };
+  const authorInitialOnly = publicationFields.some(field => provenance[field]?.status === "evidence" &&
+    matching.some(e => !!e.fields[field] && e.suppliedAuthorInitial) &&
+    !matching.some(e => !!e.fields[field] && !e.suppliedAuthorInitial));
+  return { request, fields, provenance, conflicts, matched: matching.length > 0 && !ambiguous,
+    renderNotebook, ...(authorInitialOnly ? { authorInitialOnly: true } : {}) };
 }
 
 /** Presentation projection only; the evidence ledger keeps its issue facts. */
@@ -472,5 +517,7 @@ export function renderHebrewArticle(result: ArticleResolution): string {
       return `${result.request.raw}\n⚠️ חלק מפרטי האזכור שסופקו לא זוהו לעיצוב; הטקסט המקורי נשמר.`;
     }
   }
-  return citation + (result.conflicts.length ? "\n⚠️ נמצאו פרטים ביבליוגרפיים סותרים; פרטים שנמסרו בקלט נשמרו." : "");
+  return citation +
+    (result.conflicts.length ? "\n⚠️ נמצאו פרטים ביבליוגרפיים סותרים; פרטים שנמסרו בקלט נשמרו." : "") +
+    (result.authorInitialOnly ? "\n⚠️ פרטי הפרסום הושלמו לפי אזכור שבו שם המחבר מקוצר. השם המלא נשמר כפי שהוזן ולא אומת." : "");
 }
