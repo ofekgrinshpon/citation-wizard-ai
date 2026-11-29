@@ -8,7 +8,7 @@ import { ReLexLogo } from "@/components/ReLexLogo";
 import { GeometricBackground } from "@/components/GeometricBackground";
 import { ContactSection } from "@/components/ContactSection";
 
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Menu, X } from "lucide-react";
 import { HomeCitationDemo } from "@/components/launch/HomeCitationDemo";
 import { LaunchPricing } from "@/components/launch/LaunchPricing";
 import { HowItWorksTabs } from "@/components/launch/HowItWorksTabs";
@@ -102,6 +102,8 @@ const Landing = () => {
   const checkoutReady = useCitationCheckoutReady(user?.id);
   const { isOfficeAddin } = useOffice();
   const navigate = useNavigate();
+  const mobileNavRef = useRef<HTMLDetailsElement>(null);
+  const mobileNavToggleRef = useRef<HTMLElement>(null);
   const howRef = useRef<HTMLDivElement>(null);
   const pricingRef = useRef<HTMLDivElement>(null);
   const contactRef = useRef<HTMLDivElement>(null);
@@ -134,6 +136,10 @@ const Landing = () => {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  const closeMobileNav = () => {
+    if (mobileNavRef.current) mobileNavRef.current.open = false;
+  };
+
   return (
     <div className="min-h-screen bg-background relative" style={{ direction: "rtl" }}>
       <GeometricBackground />
@@ -145,18 +151,18 @@ const Landing = () => {
           background: "var(--gradient-primary)",
         }}
       >
-        <nav className="w-full min-h-14 md:h-16 flex-wrap py-2 md:py-0 pr-1 md:pr-2 pl-3 md:pl-4 flex items-center gap-2 md:gap-3">
+        <nav className="w-full min-h-14 md:h-16 py-2 md:py-0 pr-1 md:pr-2 pl-3 md:pl-4 flex items-center gap-2 md:gap-3">
           {/* Logo (RTL start, hugs the right edge) */}
           <button
-            onClick={scrollToTop}
-            className="flex items-center transition-opacity hover:opacity-80"
+            onClick={() => { closeMobileNav(); scrollToTop(); }}
+            className="flex shrink-0 items-center transition-opacity hover:opacity-80"
             aria-label="ReLex - חזרה לראש העמוד"
           >
             <ReLexLogo size={36} className="brightness-0 invert -translate-y-0.5 md:-translate-y-1" />
           </button>
 
           {/* Nav buttons next to logo (RTL: appear right after logo) */}
-          <div className="flex items-center gap-1 md:gap-2">
+          <div className="hidden md:flex items-center gap-2">
             <button
               onClick={scrollToHow}
               className="px-2 md:px-4 py-2 rounded-lg text-xs md:text-sm font-medium text-white/90 hover:text-white hover:bg-white/15 transition-colors"
@@ -178,18 +184,45 @@ const Landing = () => {
           </div>
 
 
-          <a href="/about" className="px-2 py-2 text-xs md:text-sm font-medium text-white/90 hover:text-white">אודות</a>
+          <a href="/about" className="hidden md:block px-2 py-2 text-sm font-medium text-white/90 hover:text-white">אודות</a>
 
           {/* Spacer pushes the login button to the far left edge */}
           <div className="flex-1" />
 
-          {/* Login button (RTL end / left side) */}
+          {/* Login button (next to the mobile menu) */}
           <button
             onClick={() => navigate("/auth?mode=login")}
-            className="px-4 md:px-5 py-2 rounded-lg text-xs md:text-sm font-bold bg-white text-primary shadow-md hover:shadow-lg hover:bg-white/95 transition-all hover:-translate-y-0.5"
+            className="min-h-11 md:min-h-0 shrink-0 whitespace-nowrap px-4 md:px-5 py-2 rounded-lg text-xs md:text-sm font-bold bg-white text-primary shadow-md hover:shadow-lg hover:bg-white/95 transition-all hover:-translate-y-0.5"
           >
             התחברות
           </button>
+
+          <details
+            ref={mobileNavRef}
+            className="group shrink-0 md:hidden"
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && mobileNavRef.current?.open) {
+                closeMobileNav();
+                mobileNavToggleRef.current?.focus();
+              }
+            }}
+          >
+            <summary
+              ref={(element) => { mobileNavToggleRef.current = element; }}
+              aria-label="תפריט ניווט"
+              className="flex h-11 w-11 cursor-pointer list-none items-center justify-center rounded-lg border border-white/50 text-white hover:bg-white/15 group-open:bg-white/15 [&::-webkit-details-marker]:hidden"
+            >
+              <Menu className="h-5 w-5 group-open:hidden" aria-hidden="true" />
+              <X className="hidden h-5 w-5 group-open:block" aria-hidden="true" />
+            </summary>
+            <div className="absolute inset-x-0 top-full max-h-[calc(100dvh-4rem)] overflow-y-auto divide-y divide-border border-b border-border bg-card px-4 py-2 text-right text-base font-semibold text-foreground shadow-lg">
+              <a href="#how-it-works" onClick={closeMobileNav} className="flex min-h-14 items-center px-2 hover:bg-muted">איך זה עובד</a>
+              <a href="#pricing" onClick={closeMobileNav} className="flex min-h-14 items-center px-2 hover:bg-muted">כמה זה עולה</a>
+              <a href="/contact" className="flex min-h-14 items-center px-2 hover:bg-muted">יצירת קשר</a>
+              <a href="/about" className="flex min-h-14 items-center px-2 hover:bg-muted">אודות</a>
+            </div>
+          </details>
+
         </nav>
       </header>
 
@@ -257,7 +290,7 @@ const Landing = () => {
       </section>
 
       {/* Capabilities Section */}
-      <section ref={howRef} className="py-16 px-4 max-w-6xl mx-auto relative z-10">
+      <section id="how-it-works" ref={howRef} className="scroll-mt-16 py-16 px-4 max-w-6xl mx-auto relative z-10">
         <HowItWorksTabs />
 
         <div className="mt-8"><CitationCounter /></div>
@@ -275,7 +308,7 @@ const Landing = () => {
       </section>
 
       {/* Pricing Section */}
-      <section ref={pricingRef} className="py-16 px-4 max-w-6xl mx-auto relative z-10">
+      <section id="pricing" ref={pricingRef} className="scroll-mt-16 py-16 px-4 max-w-6xl mx-auto relative z-10">
         <div className="text-center mb-12 space-y-3">
           <h2 className="text-2xl md:text-3xl font-bold text-foreground">
             תוכנית שמתאימה לקצב הכתיבה שלך
