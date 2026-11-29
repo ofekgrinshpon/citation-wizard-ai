@@ -1,3 +1,4 @@
+import * as continentalEvidence from "../../supabase/functions/_shared/citationPure/continentalEvidence";
 import * as referralQualificationModule from "../../supabase/functions/citation-chat/referralQualification";
 import * as citationRenderModule from "../../supabase/functions/_shared/citationPure/render";
 import * as countryLookupModule from "../../supabase/functions/_shared/citationPure/countryLookup";
@@ -263,6 +264,7 @@ async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNu
     return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(candidate) } }], citations: [result().url], search_results: options.fallback && !isFallback ? [] : options.records || [result()] }));
   };
   const modules: Record<string, unknown> = {
+    "../_shared/citationPure/continentalEvidence.ts": continentalEvidence,
     "./referralQualification.ts": referralQualificationModule,
     "../_shared/citationPure/render.ts": citationRenderModule,
     "../_shared/citationPure/countryLookup.ts": countryLookupModule,
@@ -1119,6 +1121,34 @@ describe("grounded Hebrew journal result type after an initial book guess", () =
 
 
 describe("journal publication pages through the actual handler (offline)", () => {
+  it("formats a complete embedded judicial citation from one span without using the model's coordinates", async () => {
+    const title = "עוד לפרשנות החקיקה הישראלית החדשה";
+    const author = "דניאל פרידמן";
+    const r = await runHandler({ raw: `${author} ${title}`,
+      candidate: { author, articleTitle: title, firstPage: "618", year: 1975 },
+      records: [{ url: "https://supremedecisions.court.gov.il/example", title: "פסק דין",
+        snippet: `דיון קודם, עמ' 94. וראו לעניין זה ${author}, "${title}" עיוני משפט ה 463 (1977). דיון נוסף.` }],
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.hebrewArticleValidation.fields).toMatchObject({ author, articleTitle: title, firstPage: "463", year: "1977" });
+    expect(r.body.content).not.toContain("[חסר");
+    expect(r.calls.some(call => call.stage === "formatter")).toBe(false);
+  });
+
+  it("does not complete Aloni's volume year range or substitute a pinpoint through the handler", async () => {
+    const title = "עוד לפרשנות החקיקה הישראלית החדשה";
+    const author = "דניאל פרידמן";
+    const r = await runHandler({ raw: `${author} "${title}"`,
+      candidate: { author, articleTitle: title, firstPage: "618", year: 1975 },
+      records: [{ url: "https://supremedecisions.court.gov.il/example", title: "פסק דין",
+        snippet: `ראו רע"א 4928/00 עזרא נ' המועצה המקומית תל-מונד, פ"ד מז(5) 94, בע' 101-100; וכן ${author}, "${title}" עיוני משפט ה (תשל"ו-תשל"ז) 463, בע' 489-488.` }],
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.content).toContain("[חסר: עמוד ראשון]");
+    expect(r.body.content).toContain("[חסר: שנה]");
+    expect(r.body.content).not.toMatch(/489|488|618|1975|1977/);
+  });
+
   it("reads an academic record for unquoted input and returns the same facts to display validation", async () => {
     const title = "עוד לפרשנות החקיקה הישראלית החדשה";
     const pageHtml = `<meta name="citation_title" content="${title}"><meta name="citation_author" content="דניאל פרידמן"><meta name="citation_journal_title" content="עיוני משפט"><meta name="citation_volume" content="ה"><meta name="citation_firstpage" content="463"><meta name="citation_publication_date" content="1977/06">`;
@@ -1138,5 +1168,86 @@ describe("journal publication pages through the actual handler (offline)", () =>
     expect(messages).toContain('volume, firstPage, year');
     expect(r.body.hebrewArticleValidation.fields.journalName).toBe("עיוני משפט");
     expect(r.body.hebrewArticleValidation.fields.firstPage).toBeUndefined();
+  });
+});
+
+it("discovery replay: identical readable fallback source disappears if provider's summary says found false", async () => {
+ const title = "עוד לפרשנות החקיקה הישראלית החדשה";
+ const author = "דניאל פרידמן";
+ const url = "https://law.tau.ac.il/publication/example";
+ const pageHtml = `<meta name="citation_title" content="${title}"><meta name="citation_author" content="${author}"><meta name="citation_journal_title" content="עיוני משפט"><meta name="citation_volume" content="ה"><meta name="citation_firstpage" content="463"><meta name="citation_publication_date" content="1977">`;
+ const replay = (proposal: unknown) => runHandler({raw:`${author} "${title}"`,records:[],pageHtml,providerJsonStage:"biblio_fallback",
+   stageJson:{choices:[{message:{content:JSON.stringify(proposal)}}], citations:[url], search_results:[{url,title,snippet:`${author} "${title}" עיוני משפט ה 463 (1977).`}]}});
+ const found = await replay({found:true,kind:"journal",author,title});
+ const missed = await replay({found:false});
+ expect(found.body.hebrewArticleValidation.fields.firstPage).toBe("463");
+ expect(missed.body.hebrewArticleValidation.fields.firstPage).toBe("463");
+ expect(missed.calls.map(c=>c.stage)).toEqual(["article_retrieval_tier1", "biblio_fallback"]);
+});
+
+describe("fallback source rows independent of the search summary", () => {
+  const friedTitle = "עוד לפרשנות החקיקה הישראלית החדשה";
+  const friedAuthor = "דניאל פרידמן";
+  const friedRaw = `${friedAuthor} "${friedTitle}"`;
+  const pelledTitle = "צדק עיוור - מתי על בתי-המשפט להתעלם ממה שרואות עיניהם בחישוב הפיצוי בגין נזק גוף?";
+  const pelledAuthor = "עומר י פלד ורונן אברהם";
+  const pelledRaw = `${pelledAuthor} "${pelledTitle}"`;
+  const cohenTitle = "הצעה שאי-אפשר לסרב לה? על היכולת לפרוש ממשא ומתן בחוסר תום לב";
+  const page = (title: string, authors: string[], journal: string, volume: string, first: string, year: string) =>
+    Object.entries({citation_title:title,citation_journal_title:journal,citation_volume:volume,citation_firstpage:first,citation_publication_date:year})
+      .map(([key,value]) => `<meta name="${key}" content="${value}">`).join("") +
+    authors.map(author => `<meta name="citation_author" content="${author}">`).join("");
+  const row = (title: string, snippet: string, url = "https://law.biu.ac.il/node/527") => ({url,title,snippet});
+  const replay = (raw: string, rows: unknown[], text = '{"found":false}', pageHtml?: string) => runHandler({
+    raw,records:[],pageHtml,providerJsonStage:"biblio_fallback",
+    stageJson:{choices:[{message:{content:text}}],citations:[],search_results:rows},
+  });
+  const fields = (r: Awaited<ReturnType<typeof replay>>) => {
+    expect(r.status).toBe(200);
+    expect(r.calls.map(c=>c.stage)).toEqual(["article_retrieval_tier1","biblio_fallback"]);
+    return r.body.hebrewArticleValidation.fields;
+  };
+  it.each(['{"found":false}', 'not JSON', '{"found":true,"kind":"journal","title":"wrong identity"}'])("keeps Friedman source rows despite %s", async (summary) => {
+    const hit = row(friedTitle,`${friedRaw} עיוני משפט ה 463 (תשל״ז).`,"https://law.tau.ac.il/publication/fixture");
+    const out = fields(await replay(friedRaw,[hit],summary));
+    expect(out).toMatchObject({journalName:"עיוני משפט",volume:"ה",firstPage:"463"});
+  });
+  it("binds both Pelled and Avraham to the opening page, not a note number", async () => {
+    const exact = row(pelledTitle,`${pelledRaw} משפטים נג 781 (2025).`,"https://cris.biu.ac.il/en/publications/fixture/");
+    const note = row("מאמר אחר",`${pelledAuthor}, ${pelledTitle}, לעיל ה״ש 93.`,"https://www.runi.ac.il/paper");
+    const out = fields(await replay(pelledRaw,[note,exact],undefined,page(pelledTitle,["עומר י פלד","רונן אברהם"],"משפטים","נג","781","2025")));
+    expect(out).toMatchObject({journalName:"משפטים",firstPage:"781",year:"2025"});
+  });
+  it("extracts Pelled and Avraham directly from bibliographic tags captured from the public university page", async () => {
+    const html = readFileSync(resolve(__dirname, "./fixtures/pelled-public-citation-metadata.html"), "utf8");
+    const hit = row(pelledTitle, "רשומת פרסום", "https://cris.biu.ac.il/en/publications/fixture/");
+    const out = fields(await replay(pelledRaw, [hit], undefined, html));
+    expect(out).toMatchObject({journalName:"משפטים",firstPage:"781",year:"2025"});
+    const incompleteAuthor = fields(await replay(pelledRaw.replace("עומר י פלד", "עומר פלד"), [hit], undefined, html));
+    expect(incompleteAuthor.firstPage ?? "").toBe("");
+  });
+  it("does not promote an author-hosted PDF link with no grounded coordinates in the result", async () => {
+    const hit = row(friedTitle, friedRaw, "https://danielfriedmann.com/wp-content/uploads/2010/11/iyunei-mishpat-05-3-463.pdf");
+    const out = fields(await replay(friedRaw, [hit]));
+    expect(out.firstPage ?? "").toBe("");
+    expect(out.year ?? "").toBe("");
+  });
+  it("keeps Cohen's journal listing even when the model claims a book", async () => {
+    const raw = `מיכאל כהן "${cohenTitle}"`;
+    const out = fields(await replay(raw,[row(cohenTitle,`${raw} מחקרי משפט לה 187 (2024).`)],JSON.stringify({found:true,kind:"book",author:"מיכאל כהן",title:cohenTitle})));
+    expect(out).toMatchObject({journalName:"מחקרי משפט",volume:"לה",firstPage:"187",year:"2024"});
+  });
+  it("rejects wrong authors, unbound pinpoint and dates", async () => {
+    const bad = row(friedTitle,`משה פרידמן "${friedTitle}" עיוני משפט ט 618 (1975).`);
+    const pinpoint = row("פסק דין",`ראו ${friedRaw}, בעמ׳ 489. ניתן בשנת 2024.`,"https://supremedecisions.court.gov.il/fixture");
+    const out = fields(await replay(friedRaw,[bad,pinpoint], JSON.stringify({found:false,firstPage:"489",year:2024})));
+    expect(out.firstPage ?? "").toBe("");
+    expect(out.year ?? "").toBe("");
+  });
+  it("does not guess the year from a secondary year span", async () => {
+    const hit = row("פסק דין",`ראו ${friedRaw} עיוני משפט ה 463 (תשל״ו–תשל״ז).`,"https://supremedecisions.court.gov.il/fixture");
+    const out = fields(await replay(friedRaw,[hit]));
+    expect(out.year ?? "").toBe("");
+    expect(out.hebrewYear ?? "").toBe("");
   });
 });

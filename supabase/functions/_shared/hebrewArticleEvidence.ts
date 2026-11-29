@@ -82,8 +82,11 @@ function publicationTail(raw: string, kind: ArticleRequest["kind"]): { fields: A
   const year = tail.match(new RegExp(`(?:\\(\\s*([^()]*?)\\s*(${YEAR})\\s*\\)|\\s+(${YEAR}))\\s*[.,]?\\s*$`));
   if (year) {
     const value = year[2] || year[3];
-    fields[/^\d{4}$/.test(value) ? "year" : "hebrewYear"] = value;
     const extras = year[1]?.trim();
+    // A volume date range is not the publication date of this article.
+    const volumeYearSpan = kind === "journal" && !!extras &&
+      new RegExp(`^${YEAR}\\s*[–—־-]$`).test(extras);
+    if (!volumeYearSpan) fields[/^\d{4}$/.test(value) ? "year" : "hebrewYear"] = value;
     if (extras && kind === "article_in_book") {
       if (/עורכ|עורך/.test(extras)) fields.editor = extras;
       else if (/מהדורה/.test(extras)) fields.edition = extras;
@@ -141,6 +144,54 @@ function citationRecords(text: string, kind: ArticleRequest["kind"]): Array<Arti
     if (!author || author.length > 140 || /(?:מצטט|מזכיר|לפי המאמר|על פי)/.test(author)) continue;
     const tail = publicationTail(match[3], kind);
     records.push({ fields: { author, articleTitle: match[2].trim(), ...tail.fields }, pinpoint: tail.pinpoint, sourceUrl: "", quote: line.trim() });
+  }
+  return records;
+}
+
+// Secondary judicial prose is not user input. Only read an explicitly
+// introduced, contiguous citation; never scan past a sentence to fill slots.
+const JUDICIAL_CITATION_HOST = /(?:^|\.)(?:court\.gov\.il|nevo\.co\.il|takdin\.co\.il|psakdin\.co\.il)$/;
+const JUDICIAL_ARTICLE_CUE = /(?:^|[.;\n])\s*(?:וראו(?:\s+לעניין\s+זה|\s+גם)?|ראו(?:\s+לעניין\s+זה|\s+גם)?|השוו|וכן|במאמרו\s+של|במאמרה\s+של)[:\s]+/g;
+const JUDICIAL_HEBREW_YEAR = "ה?ת[א-ת\"״׳']{2,7}";
+const JUDICIAL_ARTICLE_TAIL = new RegExp(
+  `^(${JOURNALS.map(escape).join("|")})\\s+([א-ת][א-ת"״׳']{0,5}|\\d{1,4})` +
+  `(?:\\s*\\(\\s*(${JUDICIAL_HEBREW_YEAR})\\s*[-–—־]\\s*(${JUDICIAL_HEBREW_YEAR})\\s*\\))?` +
+  `\\s+(\\d{1,5})(?:\\s*[,،]\\s*(?:בעמ[׳']|בע[׳']|בעמוד(?:ים)?)\\s*\\d{1,5}(?:\\s*[-–—]\\s*\\d{1,5})?)?` +
+  `(?:\\s*\\(\\s*(${YEAR})\\s*\\))?\\s*[.,]?\\s*$`,
+);
+
+function contextualJudicialArticleRecords(text: string, request: ArticleRequest, directEvidence: ArticleEvidence[], trustedJudicialHost: boolean): ArticleEvidence[] {
+  const records: ArticleEvidence[] = [];
+  for (const cue of text.matchAll(JUDICIAL_ARTICLE_CUE)) {
+    // Bounded text after the cue; do not consume another reference or a line.
+    const span = text.slice(cue.index! + cue[0].length, cue.index! + cue[0].length + 660);
+    const identity = span.match(/^([^"“״.;:\n]{1,120}?)\s*,?\s*["“״]([^"”״;\n]{3,250})["”״]\s*/);
+    if (!identity) continue;
+    const author = identity[1].trim().replace(/,\s*$/, "");
+    const articleTitle = identity[2].trim();
+    const tail = span.slice(identity[0].length).split(/[;\n]|\.\s+(?=\S)/, 1)[0];
+    // Do not trust a span cut by the length limit as a complete record.
+    if (span.length === 660 && identity[0].length + tail.length === span.length) continue;
+    const record = tail.match(JUDICIAL_ARTICLE_TAIL);
+    if (!record || !plausibleVolume(record[2]) || /(?:מצטט|מזכיר|לפי המאמר|על פי)/.test(author)) continue;
+    const [, journalName, volume, rangeStart, , firstPage, year] = record;
+    const fields: ArticleFields = { author, articleTitle, journalName, volume, firstPage };
+    if (rangeStart) {
+      // A volume's year span is not the article's publication year. Use this
+      // partial citation only when the exact publication tuple already has
+      // direct corroboration; it may never donate an unverified field.
+      if (year || !directEvidence.some(e =>
+        e.origin === "direct_record" &&
+        (articleIdentityMatches(request, fields) && articleIdentityMatches(request, e.fields) &&
+          same(author, e.fields.author || "") && same(articleTitle, e.fields.articleTitle || "") ||
+          referenceIdentityFromDirect(request, fields, e)) &&
+        same(journalName, e.fields.journalName || "") && same(volume, e.fields.volume || "") &&
+        same(firstPage, e.fields.firstPage || ""))) continue;
+    } else {
+      if (!year || !trustedJudicialHost) continue;
+      fields[/^\d{4}$/.test(year) ? "year" : "hebrewYear"] = year;
+    }
+    records.push({ fields, sourceUrl: "", quote: `${identity[0]}${tail}`.trim(), origin: "reference" });
   }
   return records;
 }
@@ -223,10 +274,11 @@ export function collectHebrewArticleEvidence(request: ArticleRequest, proposed: 
     const sourceUrl = clean(r.url);
     if (!/^https?:\/\//.test(sourceUrl)) continue;
     const snippet = clean(r.snippet);
-    let judicial = /פסק[־ -]?דין|פסיקה/.test(clean(r.title));
+    let trustedJudicialHost: boolean;
     try {
-      judicial ||= /(?:^|\.)(?:court\.gov\.il|nevo\.co\.il|takdin\.co\.il|psakdin\.co\.il)$/.test(new URL(sourceUrl).hostname);
+      trustedJudicialHost = JUDICIAL_CITATION_HOST.test(new URL(sourceUrl).hostname);
     } catch { continue; }
+    const judicial = trustedJudicialHost || /פסק[־ -]?דין|פסיקה/.test(clean(r.title));
     // Separated labels are acceptable only inside this article's own record,
     // with both title and author attested. They do not come from proposed JSON.
     const ownFields = labeledFields(snippet);
@@ -243,6 +295,16 @@ export function collectHebrewArticleEvidence(request: ArticleRequest, proposed: 
       const abbreviated = request.kind === "journal" && /^[א-ת][׳']\s+/.test(clean(f.author));
       if ((!abbreviated && articleIdentityMatches(request, f)) || directEvidence.some(e => referenceIdentityFromDirect(request, f, e))) {
         records.push({ ...record, sourceUrl, origin: "reference" });
+      }
+    }
+    if (request.kind === "journal" && judicial) {
+      for (const record of contextualJudicialArticleRecords(snippet, request, directEvidence, trustedJudicialHost)) {
+        const f = record.fields;
+        const abbreviated = /^[א-ת][׳']\s+/.test(clean(f.author));
+        if ((!abbreviated && articleIdentityMatches(request, f)) ||
+            directEvidence.some(e => referenceIdentityFromDirect(request, f, e))) {
+          records.push({ ...record, sourceUrl });
+        }
       }
     }
     if (references.length || (request.kind === "journal" && judicial) || !articleIdentityMatches(request, candidate)) continue;
