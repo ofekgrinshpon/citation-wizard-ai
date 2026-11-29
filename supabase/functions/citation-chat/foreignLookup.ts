@@ -1,3 +1,4 @@
+import { bindUsReporterRecord, parseUsReporterLocator } from "../_shared/citationPure/usReporterLocator.ts";
 import { publicBookText, projectBookEvidence, type BookEvidenceEvaluator, type BookModelEvidenceEnvelope } from "./bookEvidenceRoute.ts";
 import { bookCatalogueAuthorMatches, bookSourceHeadingMatches, extractBookPublicationEvidence } from "../_shared/citationPure/bookPublicationEvidence.ts";
 /**
@@ -1258,6 +1259,12 @@ export async function runForeignLookup(
   if (input.kind === "statute") return lookupStatute(input, empty, doFetch, apiKey, budget);
   const query = buildQuery(input);
 
+  // Locator-only SCOTUS lookups bind the caption, citation and decision year
+  // to a single trusted case-record heading; a passing reference is not proof.
+  const bareLocator = input.kind === "case" && input.jurisdiction === "US" ? parseUsReporterLocator(input.rawInput) : null;
+  const bareUsRecord = (source: LookupSource) =>
+    bareLocator && source.strong && source.title ? bindUsReporterRecord(input.rawInput, source.url, source.title) : null;
+
   // ── Identity predicates (used for the Tier-2 decision and acceptance) ──
   const partySource = input.kind === "case" && input.parsedFields?.caseName && /\sv(?:s)?\.?\s/i.test(input.parsedFields.caseName)
     ? input.parsedFields.caseName : input.rawInput;
@@ -1325,6 +1332,7 @@ export async function runForeignLookup(
   const sourceText = (s: LookupSource) => [s.title ?? "", s.snippet ?? ""].join(input.kind === "book" ? "\n" : " ");
   /** A search round is productive when an identity-matched strong source carries usable evidence. */
   const productive = (list: LookupSource[]): boolean => list.some((s) => {
+    if (bareLocator) return !!bareUsRecord(s);
     if (!s.strong || !matchesIdentity(s)) return false;
     if (input.kind === "case") {
       const jurs: Array<"US" | "UK"> = input.jurisdiction === "US" || input.jurisdiction === "UK" ? [input.jurisdiction] : ["US", "UK"];
@@ -1348,7 +1356,8 @@ export async function runForeignLookup(
 
   // Tier 1 — preferred-domain discovery hints.
   empty.diagnostics.tier1Queried = true;
-  const hints = tier1Hints(input.kind, input.jurisdiction);
+  const baseHints = tier1Hints(input.kind, input.jurisdiction);
+  const hints = bareLocator ? ["loc.gov", ...baseHints] : baseHints;
   let results: Array<{ title?: string; url?: string; snippet?: string; tier: "tier1" | "tier2" }> = (await searchOnce(query, hints, doFetch, apiKey, "foreign_search_tier1", undefined, "tier1", budget)).map((r) => ({
     ...r,
     tier: "tier1" as const,
@@ -1418,6 +1427,31 @@ export async function runForeignLookup(
 
   for (const s of sources) {
     empty.sources.push({ url: s.url, title: s.title, tier: s.tier, snippet: s.snippet, ...(input.kind === "book" ? { strong: s.strong && matchesIdentity(s) } : {}) } as LookupSource & { tier: "tier1" | "tier2" });
+  }
+
+  if (bareLocator) {
+    const records = sources.flatMap(source => {
+      const fields = bareUsRecord(source);
+      return fields ? [{ source, fields }] : [];
+    });
+    // The official record can use a shorter caption than a repository. Select
+    // that record intact, while still refusing conflicting publication years.
+    const official = records.filter(r => classifySource(r.source.url) === "official");
+    const candidates = official.length ? official : records;
+    const identities = new Set(candidates.map(r => `${normalizeTitle(r.fields.caseName)}|${r.fields.year}`));
+    const yearConflict = new Set(records.map(r => r.fields.year)).size > 1;
+    if (identities.size !== 1 || yearConflict) {
+      empty.identity.conflicts.push(identities.size > 1 || yearConflict ? "ambiguous_record" : "no_identity_matched_source");
+      return empty;
+    }
+    const [{ source, fields }] = candidates;
+    empty.identity = { matched: true, jurisdiction: "US", year: fields.year, anchors: [`reporter:${bareLocator.volume} U.S. ${bareLocator.firstPage}`], conflicts: [] };
+    empty.fields = fields;
+    for (const [key, value] of Object.entries(fields)) {
+      empty.grounded[key] = true;
+      empty.provenance[key] = { value, sourceUrl: source.url, sourceTitle: source.title, basis: basisFor(classifySource(source.url), false) };
+    }
+    return empty;
   }
 
   // ── Identity matching ──

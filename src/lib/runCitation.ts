@@ -62,6 +62,7 @@ export class CitationRunError extends Error {
   code: string;
   userMessage: string;
   isInvalidInput: boolean;
+  localPreflightRejection: boolean;
   isInsufficientCredits: boolean;
   /** Existing request identity for read-only status navigation. */
   requestId?: string;
@@ -72,6 +73,7 @@ export class CitationRunError extends Error {
     code: string;
     userMessage: string;
     isInvalidInput?: boolean;
+    localPreflightRejection?: boolean;
     isInsufficientCredits?: boolean;
     requestId?: string;
     citationRetry?: CitationRunRetry;
@@ -82,6 +84,7 @@ export class CitationRunError extends Error {
     this.code = opts.code;
     this.userMessage = opts.userMessage;
     this.isInvalidInput = !!opts.isInvalidInput;
+    this.localPreflightRejection = opts.localPreflightRejection === true;
     this.isInsufficientCredits = !!opts.isInsufficientCredits;
     this.requestId = opts.requestId;
     this.citationRetry = opts.citationRetry;
@@ -218,6 +221,7 @@ export async function runCitation(opts: RunCitationOptions): Promise<RunCitation
       userMessage:
         inputCheck.messageHe || "לא זוהה טקסט משפטי ברור לאזכור.",
       isInvalidInput: true,
+      localPreflightRejection: true,
     });
   }
 

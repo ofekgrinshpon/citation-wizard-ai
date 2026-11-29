@@ -60,6 +60,21 @@ describe('Word default engine flow',()=>{
  it('blocks repeated clicks, reset prevents stale delivery and pending note cannot be resent',async()=>{
   let resolve!:(v:any)=>void;mocks.run.mockImplementation(()=>new Promise(r=>resolve=r));render(<WordFootnoteWorkflow/>);await upload();review();generate();await waitFor(()=>expect(mocks.run).toHaveBeenCalledTimes(1));fireEvent.click(screen.getByRole('button',{name:'הבדיקה מתבצעת…'}));expect(screen.getByRole('button',{name:'חזרה לטקסט הסבר שלא לשנות'})).toBeDisabled();resetDocument();expect(mocks.run.mock.calls[0][0].isResultCurrent()).toBe(false);await upload();review();expect(screen.getByRole('button',{name:'אין הערות נוספות לבדיקה'})).toBeDisabled();await act(async()=>resolve({citation:'Late',status:'valid',sourceType:'book'}));expect(screen.queryByDisplayValue('Late')).not.toBeInTheDocument();
  });
+ it('allows editing a known local rejection without automatically running the note again',async()=>{
+  mocks.run.mockRejectedValueOnce({code:'INVALID_INPUT',localPreflightRejection:true,userMessage:'invalid before dispatch'});
+  render(<WordFootnoteWorkflow/>);await upload();review();generate();await screen.findByText('invalid before dispatch');
+  back();openCard(/^הערה במיקום 1 ·/);
+  expect(screen.getByRole('button',{name:/עריכת קלט/})).toBeEnabled();
+  expect(screen.queryByText(/יש בקשה שטרם הושלמה/)).not.toBeInTheDocument();
+  expect(mocks.run).toHaveBeenCalledTimes(1);
+ });
+ it('does not infer that a request was never sent from a missing request ID',async()=>{
+  mocks.run.mockRejectedValueOnce({code:'INVALID_INPUT',userMessage:'unconfirmed dispatch'});
+  render(<WordFootnoteWorkflow/>);await upload();review();generate();await screen.findAllByText('unconfirmed dispatch');
+  back();openCard(/^הערה במיקום 1 ·/);
+  expect(screen.getByRole('button',{name:/עריכת קלט/})).toBeDisabled();
+  expect(mocks.run).toHaveBeenCalledTimes(1);
+ });
  it('keeps uncertain request locked after changing protection and reimport',async()=>{
   mocks.run.mockRejectedValue({requestId:'pending-123',userMessage:'uncertain'});render(<WordFootnoteWorkflow/>);await upload();review();generate();await screen.findAllByText('pending-123');back();protect(0,7);review();expect(screen.getByRole('button',{name:'אין הערות נוספות לבדיקה'})).toBeDisabled();resetDocument();await upload();review();expect(screen.getByRole('button',{name:'אין הערות נוספות לבדיקה'})).toBeDisabled();expect(mocks.run).toHaveBeenCalledTimes(1);
  });

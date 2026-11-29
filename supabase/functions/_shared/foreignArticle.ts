@@ -230,9 +230,13 @@ function bibtexAuthors(value: string): string | null {
   const normalized: string[] = [];
   for (const name of names) {
     const parts = name.split(",").map((part) => part.trim());
+    const suffix = /^(?:Jr\.?|Sr\.?|II|III|IV)$/i;
     const direct = parts.length === 1 ? parts[0]
+      // Some publishers export a literal natural-order byline, including the
+      // comma directly before a generational suffix. Do not make it a given name.
+      : parts.length === 2 && suffix.test(parts[1]) ? (parts[0].includes(" ") ? `${parts[0]} ${parts[1]}` : "")
       : parts.length === 2 ? `${parts[1]} ${parts[0]}`
-      : parts.length === 3 && /^(?:Jr\.?|Sr\.?|II|III|IV)$/.test(parts[1]) ? `${parts[2]} ${parts[0]} ${parts[1]}` : "";
+      : parts.length === 3 && suffix.test(parts[1]) ? `${parts[2]} ${parts[0]} ${parts[1]}` : "";
     if (!direct || !NAME.test(direct) || /\bet al\b|[;&]/i.test(direct)) return null;
     normalized.push(direct);
   }
