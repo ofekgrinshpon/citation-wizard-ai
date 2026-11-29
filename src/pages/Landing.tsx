@@ -259,7 +259,7 @@ const Landing = () => {
               className="landing-cta-btn w-full max-w-xs mx-auto block py-3 rounded-xl font-bold text-sm text-primary-foreground"
               style={{ background: "var(--gradient-primary)" }}
             >
-              ליצירת חשבון
+              התחילו בחינם
             </button>
             <div className="flex items-center justify-center gap-3 text-sm">
               <button
