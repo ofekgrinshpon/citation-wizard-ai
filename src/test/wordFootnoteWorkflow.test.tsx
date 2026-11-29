@@ -20,7 +20,7 @@ function generate(){fireEvent.click(screen.getByRole('button',{name:/^בדוק \
 async function result(){await waitFor(()=>expect(screen.getByLabelText('התיקון המוצע לאזכור 1')).toHaveValue('Corrected'));}
 function approve(){fireEvent.click(screen.getByRole('button',{name:'אשר תיקון לאזכור 1'}));}
 function openCard(name:RegExp){const b=screen.getByRole('button',{name});if(b.getAttribute('aria-expanded')!=='true')fireEvent.click(b);}
-function back(){fireEvent.click(screen.getByRole('button',{name:'חזרה לטקסט הסבר שלא לשנות'}));}
+function back(){fireEvent.click(screen.getByRole('button',{name:'חזרה לסימון דברי הסבר'}));}
 function resetDocument(trigger='ביטול עבודה והתחלה מחדש'){
   fireEvent.click(screen.getByRole('button',{name:trigger}));
   fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button',{name:'אפס מסמך'}));
@@ -28,11 +28,32 @@ function resetDocument(trigger='ביטול עבודה והתחלה מחדש'){
 beforeEach(()=>{vi.clearAllMocks();localStorage.clear();mocks.account='a';mocks.project='p';mocks.inspect.mockResolvedValue({notes:[note('Author, Title (2020)')],skippedNotes:[]});mocks.run.mockResolvedValue({citation:'Corrected',status:'valid',sourceType:'book'});mocks.embed.mockResolvedValue(new Uint8Array([1]));mocks.checkGroup.mockResolvedValue(null);mocks.check.mockResolvedValue(null);URL.createObjectURL=vi.fn(()=>'blob:test');URL.revokeObjectURL=vi.fn();vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{});});
 describe('Word default engine flow',()=>{
  it('makes no automatic calls and sends a full unmarked note to the SAME engine contract',async()=>{
-  render(<WordFootnoteWorkflow/>);await upload();expect(mocks.run).not.toHaveBeenCalled();review();generate();await result();
+  render(<WordFootnoteWorkflow/>);await upload();expect(screen.getByRole('heading',{name:'סימון דברי הסבר'})).toBeVisible();expect(screen.getByRole('button',{name:/סימון דברי הסבר/})).toBeVisible();expect(mocks.run).not.toHaveBeenCalled();review();generate();await result();
   expect(mocks.run).toHaveBeenCalledTimes(1);expect(mocks.run.mock.calls[0][0]).toMatchObject({rawInput:'Author, Title (2020)',projectId:'p',useVerifiedStore:true});expect(localStorage.length).toBe(0);
  });
+ it('offers review in the top document actions without bypassing the input edit guard or starting a request',async()=>{
+  render(<WordFootnoteWorkflow/>);await upload();
+  const top=screen.getByRole('button',{name:'המשך לבדיקה'});
+  expect(top).toBeEnabled();
+  expect(screen.queryByRole('button',{name:'החלפת מסמך'})).not.toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'ביטול עבודה והתחלה מחדש'})).toBeEnabled();
+  fireEvent.click(screen.getByRole('button',{name:/עריכת קלט ·/}));
+  fireEvent.click(top);
+  expect(screen.getByRole('alert')).toHaveTextContent('שמרו או בטלו את עריכת הקלט');
+  fireEvent.click(screen.getByRole('button',{name:'ביטול עריכת קלט'}));
+  fireEvent.click(top);
+  expect(screen.getByRole('heading',{name:'בדיקת תיקונים'})).toHaveFocus();
+  expect(screen.getByRole('button',{name:'החלפת מסמך'})).toBeEnabled();
+  expect(mocks.run).not.toHaveBeenCalled();
+ });
+ it('disables the top review action if the document has no editable notes',async()=>{
+  mocks.inspect.mockResolvedValue({notes:[],skippedNotes:[]});
+  render(<WordFootnoteWorkflow/>);await upload();
+  expect(screen.getByRole('button',{name:'המשך לבדיקה'})).toBeDisabled();
+  expect(screen.getByRole('button',{name:'ביטול עבודה והתחלה מחדש'})).toBeEnabled();
+ });
  it('excludes two protected spans, preserves offsets on approved export and invalidates edits',async()=>{
-  mocks.inspect.mockResolvedValue({notes:[note(text)],skippedNotes:[]});render(<WordFootnoteWorkflow/>);await upload();protect(0,7);protect(30,text.length);review();generate();await result();
+  mocks.inspect.mockResolvedValue({notes:[note(text)],skippedNotes:[]});render(<WordFootnoteWorkflow/>);await upload();protect(0,7);protect(30,text.length);fireEvent.click(screen.getByRole('button',{name:'המשך לבדיקה'}));generate();await result();
   expect(mocks.run.mock.calls[0][0].rawInput).toBe('; Author, Title (2020);');approve();
   expect(screen.getByLabelText('תצוגת הערה במיקום 1')).toHaveTextContent('explain; Corrected; ending');
   fireEvent.change(screen.getByLabelText('התיקון המוצע לאזכור 1'),{target:{value:'Edited'}});expect(screen.getByRole('button',{name:/המשך להורדה/})).toBeDisabled();expect(screen.getByRole('button',{name:'אשר תיקון לאזכור 1'})).toBeDisabled();mocks.run.mockResolvedValueOnce({citation:'Edited',status:'valid',sourceType:'book'});fireEvent.click(screen.getByRole('button',{name:'בדוק שוב אזכור 1'}));await screen.findByLabelText('תצוגה מעוצבת לאזכור 1');expect(mocks.run.mock.calls[1][0].rawInput).toBe('Edited');approve();
@@ -68,7 +89,7 @@ describe('Word default engine flow',()=>{
   mocks.checkGroup.mockImplementation(async(_s:any,patches:any[])=>patches[0].id==='42'?'unsafe':null);fireEvent.click(screen.getByRole('button',{name:/המשך להורדה/}));fireEvent.click(screen.getByRole('button',{name:/הורדת עותק מתוקן/}));await waitFor(()=>expect(mocks.embed).toHaveBeenCalledTimes(1));expect(mocks.embed.mock.calls[0][1].map((p:any)=>p.id)).toEqual(['7']);expect(await screen.findByText(/נשארו ללא שינוי כי לא ניתן היה לשמר/)).toBeInTheDocument();
  });
  it('blocks repeated clicks, reset prevents stale delivery and pending note cannot be resent',async()=>{
-  let resolve!:(v:any)=>void;mocks.run.mockImplementation(()=>new Promise(r=>resolve=r));render(<WordFootnoteWorkflow/>);await upload();review();generate();await waitFor(()=>expect(mocks.run).toHaveBeenCalledTimes(1));fireEvent.click(screen.getByRole('button',{name:'הבדיקה מתבצעת…'}));expect(screen.getByRole('button',{name:'חזרה לטקסט הסבר שלא לשנות'})).toBeDisabled();resetDocument();expect(mocks.run.mock.calls[0][0].isResultCurrent()).toBe(false);await upload();review();expect(screen.getByRole('button',{name:'אין הערות נוספות לבדיקה'})).toBeDisabled();await act(async()=>resolve({citation:'Late',status:'valid',sourceType:'book'}));expect(screen.queryByDisplayValue('Late')).not.toBeInTheDocument();
+  let resolve!:(v:any)=>void;mocks.run.mockImplementation(()=>new Promise(r=>resolve=r));render(<WordFootnoteWorkflow/>);await upload();review();generate();await waitFor(()=>expect(mocks.run).toHaveBeenCalledTimes(1));fireEvent.click(screen.getByRole('button',{name:'הבדיקה מתבצעת…'}));expect(screen.getByRole('button',{name:'חזרה לסימון דברי הסבר'})).toBeDisabled();resetDocument();expect(mocks.run.mock.calls[0][0].isResultCurrent()).toBe(false);await upload();review();expect(screen.getByRole('button',{name:'אין הערות נוספות לבדיקה'})).toBeDisabled();await act(async()=>resolve({citation:'Late',status:'valid',sourceType:'book'}));expect(screen.queryByDisplayValue('Late')).not.toBeInTheDocument();
  });
  it('allows editing a known local rejection without automatically running the note again',async()=>{
   mocks.run.mockRejectedValueOnce({code:'INVALID_INPUT',localPreflightRejection:true,userMessage:'invalid before dispatch'});
@@ -149,7 +170,7 @@ describe('Word default engine flow',()=>{
   let resolve!:(v:any)=>void;mocks.run.mockImplementation(()=>new Promise(r=>resolve=r));mocks.inspect.mockResolvedValue({notes:[{...note('First (2020)'),id:'70'},{...note('Second (2021)'),id:'3'}],skippedNotes:[]});render(<WordFootnoteWorkflow/>);await upload();review();generate();await waitFor(()=>expect(mocks.run).toHaveBeenCalledTimes(1));expect(screen.getByText(/בודקים מקור 1 מתוך 2/)).toBeInTheDocument();fireEvent.click(screen.getByRole('button',{name:'עצור שליחת בקשות נוספות'}));expect(screen.getByText(/העצירה מתבצעת/)).toBeInTheDocument();await act(async()=>resolve({citation:'First',status:'valid',sourceType:'book'}));await screen.findByText(/הבדיקה נעצרה; בקשות נוספות/);expect(mocks.run).toHaveBeenCalledTimes(1);
  });
  it('does not call the provider for a refused link crossing and keeps the session usable',async()=>{
-  mocks.check.mockResolvedValueOnce('האזכור חוצה בין קישורים');render(<WordFootnoteWorkflow/>);await upload();review();generate();await screen.findByText(/לא ניתן לשמור את עיצוב האזכור בבטחה/);expect(screen.getByText('הסיבה: האזכור חוצה בין קישורים.')).toBeInTheDocument();expect(mocks.run).not.toHaveBeenCalled();expect(screen.getByRole('button',{name:'חזרה לטקסט הסבר שלא לשנות'})).toBeEnabled();back();expect(screen.getByLabelText('טקסט לסימון של הערה במיקום 1')).toHaveValue('Author, Title (2020)');
+  mocks.check.mockResolvedValueOnce('האזכור חוצה בין קישורים');render(<WordFootnoteWorkflow/>);await upload();review();generate();await screen.findByText(/לא ניתן לשמור את עיצוב האזכור בבטחה/);expect(screen.getByText('הסיבה: האזכור חוצה בין קישורים.')).toBeInTheDocument();expect(mocks.run).not.toHaveBeenCalled();expect(screen.getByRole('button',{name:'חזרה לסימון דברי הסבר'})).toBeEnabled();back();expect(screen.getByLabelText('טקסט לסימון של הערה במיקום 1')).toHaveValue('Author, Title (2020)');
  });
  it('stops while a local preflight is pending before sending any request',async()=>{
   let resolve!:(v:any)=>void;mocks.check.mockImplementation(()=>new Promise(r=>resolve=r));render(<WordFootnoteWorkflow/>);await upload();review();generate();await waitFor(()=>expect(mocks.check).toHaveBeenCalledTimes(1));fireEvent.click(screen.getByRole('button',{name:'עצור שליחת בקשות נוספות'}));await act(async()=>resolve(null));await screen.findByText(/הבדיקה נעצרה; בקשות נוספות/);expect(mocks.run).not.toHaveBeenCalled();
