@@ -438,7 +438,7 @@ export async function runWebJudgmentBodyAcquisition(
       if (text.length < WEB_JUDGMENT_BODY_LIMITS.MIN_BODY_CHARS) {
         row.failure_reason = "body_below_min_chars";
         per.push(row);
-        onStage("web_judgment_body_fetch_done", { candidate_id: c.candidate_id, ...row });
+        onStage("web_judgment_body_fetch_done", { ...row });
         continue;
       }
 
@@ -455,7 +455,7 @@ export async function runWebJudgmentBodyAcquisition(
       if (!row.identity_confirmed) {
         row.failure_reason = `identity_not_confirmed:${identity.reason}`;
         per.push(row);
-        onStage("web_judgment_body_fetch_done", { candidate_id: c.candidate_id, ...row });
+        onStage("web_judgment_body_fetch_done", { ...row });
         continue;
       }
 
@@ -489,7 +489,7 @@ export async function runWebJudgmentBodyAcquisition(
     }
     row.ms = Date.now() - c0;
     per.push(row);
-    onStage("web_judgment_body_fetch_done", { candidate_id: c.candidate_id, ...row });
+    onStage("web_judgment_body_fetch_done", { ...row });
   }
 
   const report = done("completed", stop, true, considered);

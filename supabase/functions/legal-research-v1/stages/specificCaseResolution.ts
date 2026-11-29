@@ -327,7 +327,7 @@ async function lookupLocalJudgment(
   if (error || !docs || docs.length === 0) return null;
 
   // Keep only rows that really carry the exact docket.
-  const hit = docs.find((d) =>
+  const hit = docs.find((d: { case_number: string | null; citation: string | null; title: string | null }) =>
     dockets.some((dk) =>
       textContainsExactDocket(String(d.case_number ?? ""), dk) ||
       textContainsExactDocket(String(d.citation ?? ""), dk) ||
@@ -342,7 +342,7 @@ async function lookupLocalJudgment(
     .eq("document_id", hit.id)
     .order("chunk_index", { ascending: true })
     .limit(8);
-  const text = normText((chunks ?? []).map((c) => String(c.content ?? "")).join("\n"));
+  const text = normText((chunks ?? []).map((c: { content: string | null }) => String(c.content ?? "")).join("\n"));
   if (text.length < SPECIFIC_CASE_LIMITS.MIN_USABLE_TEXT) return null;
   return { title: String(hit.title ?? ""), url: (hit.source_url as string | null) ?? null, text };
 }
@@ -577,7 +577,7 @@ export async function runSpecificCaseResolution(
    */
   const injectFromText = (
     title: string,
-    url: string,
+    url: string | null,
     text: string,
     method: SpecificCaseAcquisitionMethod,
   ) => {

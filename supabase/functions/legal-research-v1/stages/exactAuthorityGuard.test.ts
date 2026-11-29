@@ -81,7 +81,7 @@ function mkExact(i: number): Candidate {
     snippet: null,
     query_he: "q",
     score: 0.9,
-  } as Candidate;
+  } as unknown as Candidate;
 }
 
 function mkPplx(i: number, opts: { trusted: boolean }): Candidate {

@@ -174,7 +174,7 @@ export async function sendUserMessage(
     .select("*")
     .single();
   if (error || !data) throw new Error(error?.message || "לא הצלחנו לשמור את ההודעה");
-  const patch: Record<string, unknown> = { last_message_at: new Date().toISOString() };
+  const patch: { last_message_at: string; title?: string } = { last_message_at: new Date().toISOString() };
   if (!conversation.title) patch.title = deriveConversationTitle(content);
   await supabase.from("research_conversations").update(patch).eq("id", conversation.id);
   notifyConversationsChanged();
