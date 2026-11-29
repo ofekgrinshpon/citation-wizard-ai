@@ -40,7 +40,7 @@ function StyleIssueNotice({ issue }: { issue: string }) {
 type Row = ReviewCardCell & WordMappedSource & { fullOutput?: string | null; repeatProposal?: boolean; classification?: GenerationPlan | null; classificationRecord?: ClassificationRecord; noteId: string; originalText: string; start: number; end: number; crossesRuns?: boolean; needsStyleRevalidation?: boolean; manualDraft?: string; styleIssue?: string | null };
 const button = "min-h-11 rounded-lg border border-border bg-background px-4 py-2 text-sm font-medium transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
 const primaryButton = `${button} border-primary bg-primary text-primary-foreground hover:bg-primary/90`;
-const steps = ["בחירת מסמך", "טקסט הסבר שלא לשנות", "בדיקת תיקונים", "הורדת עותק"];
+const steps = ["בחירת מסמך", "סימון דברי הסבר", "בדיקת תיקונים", "הורדת עותק"];
 
 /** Files and extracted text live only in this mounted panel, never localStorage.
  * Generation uses the existing server protocol. Import/export never call providers.
@@ -487,13 +487,15 @@ export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true 
     <div className="space-y-5 p-4 sm:p-6">
       <input ref={inputRef} aria-label="מסמך DOCX" type="file" accept=".docx" disabled={busy} tabIndex={-1}
         onChange={event => void importFile(event.target.files?.[0])} className="hidden" />
-      {(session || busy) && <div className="flex flex-col gap-3 rounded-xl border border-border bg-muted/20 p-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+      {(session || busy) && <div className={`flex flex-col gap-3 rounded-xl border p-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between ${step === 1 ? "border-primary/30 bg-primary/5" : "border-border bg-muted/20"}`}>
         <div className="min-w-0 w-full sm:w-auto sm:flex-1"><p className="text-xs text-muted-foreground">{filename ? "המסמך שנבחר" : "קוראים את המסמך…"}</p><p dir="auto" className="break-all text-sm font-semibold">{filename}</p></div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className={button} disabled={busy} onClick={() => inputRef.current?.click()}>החלפת מסמך</button>
+          {step === 1
+            ? <button type="button" className={primaryButton} disabled={busy || !session?.notes.length} onClick={() => goToStep(2)}>המשך לבדיקה</button>
+            : <button type="button" className={button} disabled={busy} onClick={() => inputRef.current?.click()}>החלפת מסמך</button>}
           <button type="button" className={button} onClick={() => setResetOpen(true)}>ביטול עבודה והתחלה מחדש</button>
         </div>
-        <p className="w-full text-xs text-muted-foreground">החלפה או סגירה ימחקו את הסימונים והתיקונים מהמסך. הקובץ המקורי לא ישתנה.</p>
+        <p className="w-full text-xs text-muted-foreground">{step === 1 ? "ביטול העבודה ימחק את הסימונים והתיקונים מהמסך." : "החלפה או סגירה ימחקו את הסימונים והתיקונים מהמסך."} הקובץ המקורי לא ישתנה.</p>
       </div>}
       {error && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
       {notice && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">{notice}</p>}
