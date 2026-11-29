@@ -31,6 +31,8 @@ describe('Word source-level shared trial selection', () => {
   it('preselects one source, never processes or exports the unselected span in the same note', async () => {
     render(<WordFootnoteWorkflow sourceQuota={{ remaining: 1 }} />); await upload();
     expect(checkbox(1)).toBeChecked(); expect(checkbox(2)).not.toBeChecked();
+    expect(screen.getByText('נותר אזכור אחד בחינם.')).toBeVisible();
+    expect(screen.getByText(/יש במסמך יותר מקורות/)).toBeVisible();
     expect(screen.getByText('לא נבדק במסגרת המכסה')).toBeVisible();
     expect(screen.getByText(second, { selector: 'p' })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'בדוק 1 מקורות' }));
@@ -56,7 +58,7 @@ describe('Word source-level shared trial selection', () => {
       skippedNotes: [],
     });
     render(<WordFootnoteWorkflow sourceQuota={{ remaining: 14 }} />); await upload();
-    expect(screen.getByText('נותרו 14 מקורות בחינם · 6 נבחרו לבדיקה')).toBeVisible();
+    expect(screen.queryByText(/נותרו 14 מקורות/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'בדוק 6 מקורות' }));
     await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(6));
   });

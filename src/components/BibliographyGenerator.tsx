@@ -727,10 +727,14 @@ export function BibliographyGenerator({ sourceQuota = null }: { sourceQuota?: Bi
         />
         {sourceQuota && (
           <div className="mt-3 space-y-2" aria-label="בחירת מקורות במסגרת המכסה">
-            <p className="text-xs text-muted-foreground" role="status">
-              {sourceQuota.loading ? "בודק את המכסה שנותרה…" : `נותרו ${trialLimit} מקורות במכסה החינמית המשותפת. נבחרו ${selectedIndexes.length}.`}
-              {" "}אפשר לבטל סימון ולבחור מקור אחר לפני הבדיקה.
-            </p>
+            {(sourceQuota.loading || trialLimit === 0 || trialLimit === 1 || rawLines.length > (trialLimit ?? 0)) && (
+              <p className="text-xs text-muted-foreground" role="status">
+                {sourceQuota.loading ? "בודקים את המכסה שנותרה…" : trialLimit === 0 ? "המכסה החינמית הסתיימה."
+                  : trialLimit === 1 ? "נותר אזכור אחד בחינם." : `נותרו ${trialLimit} מקורות במכסה החינמית.`}
+                {!sourceQuota.loading && (trialLimit ?? 0) > 0 && rawLines.length > (trialLimit ?? 0)
+                  ? " יש ברשימה יותר מקורות ממה שאפשר לבדוק עכשיו. תוכלו לבחור אילו מקורות לבדוק." : ""}
+              </p>
+            )}
             {rawLines.map((line, index) => {
               const selected = selectedIndexes.includes(index);
               return <div key={`${index}:${line}`} className="rounded-lg border border-border p-3">

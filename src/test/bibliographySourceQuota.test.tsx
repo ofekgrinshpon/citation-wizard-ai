@@ -26,6 +26,7 @@ describe("bibliography source quota selection", () => {
     expect(screen.getByRole("checkbox", { name: "בחר מקור 1: First" })).toBeChecked();
     expect(screen.getByText("Second")).toBeVisible();
     expect(screen.getAllByText("לא נבדק במסגרת המכסה")).toHaveLength(2);
+    expect(screen.getByText(/יש ברשימה יותר מקורות/)).toBeVisible();
     fireEvent.click(screen.getByRole("checkbox", { name: "בחר מקור 1: First" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "בחר מקור 3: Third" }));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /שלח לבדיקה/ })));
@@ -39,6 +40,7 @@ describe("bibliography source quota selection", () => {
     render(<App remaining={14} />);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: Array.from({ length: 6 }, (_, i) => `Source ${i + 1}`).join("\n") } });
     expect(screen.getAllByRole("checkbox").every(box => (box as HTMLInputElement).checked)).toBe(true);
+    expect(screen.queryByText(/נותרו 14 מקורות/)).not.toBeInTheDocument();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /שלח לבדיקה/ })));
     expect(b.runCitation).toHaveBeenCalledTimes(6);
   });

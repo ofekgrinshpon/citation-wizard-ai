@@ -1220,15 +1220,11 @@ const Index = () => {
               <span className="text-[9px] sm:text-xs text-muted-foreground bg-muted px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-md" dir="rtl">
                 נותרו {paidPass.remaining} אזכורים בחבילה
               </span>
-            ) : paidPassPending ? null : sourceQuota && !sourceQuota.loading ? (
-              <span className="text-xs text-muted-foreground bg-muted px-2 py-1 rounded-md" dir="rtl">
-                נותרו {sourceQuota.remaining} מתוך {sourceQuota.limit} אזכורים בחינם
+            ) : !paidPassPending && mode === "freetext" && sourceQuota?.remaining === 1 && !sourceQuota.loading ? (
+              <span role="status" className="text-xs text-muted-foreground" dir="rtl">
+                נותר אזכור אחד בחינם
               </span>
-            ) : !sourceQuota && !subscription.isSubscribed && (
-              <span className="text-[9px] sm:text-[10px] text-muted-foreground bg-muted px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-md">
-                {subscription.remaining}/{subscription.limit} אזכורים
-              </span>
-            )}
+            ) : null}
             {canChoosePack && (
               <button type="button" onClick={showPacks} aria-haspopup="dialog"
                 className="shrink-0 rounded px-1.5 py-1 text-[10px] font-medium text-primary hover:underline focus-visible:outline focus-visible:outline-primary sm:text-xs">

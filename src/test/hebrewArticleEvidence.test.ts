@@ -1,3 +1,4 @@
+import * as usReporterLocator from "../../supabase/functions/_shared/citationPure/usReporterLocator";
 import * as continentalEvidence from "../../supabase/functions/_shared/citationPure/continentalEvidence";
 import * as referralQualificationModule from "../../supabase/functions/citation-chat/referralQualification";
 import * as citationRenderModule from "../../supabase/functions/_shared/citationPure/render";
@@ -223,7 +224,7 @@ runInContext(compileEntrypoint(readFileSync(resolve(__dirname, "../../supabase/f
 const guardModule = guardContext.exports;
 type RpcResult = { data: Record<string, unknown> | null; error: { message: string } | null };
 type TestRpc = (name: string, args: Record<string, unknown>) => Promise<RpcResult>;
-async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNull?: boolean; records?: unknown[]; candidate?: Record<string, unknown>; cached?: Array<Record<string, unknown>>; fail?: boolean; fallback?: boolean; label?: string; noPplx?: boolean; foreign?: Record<string, unknown>; foreignResult?: Record<string, unknown>; foreignThrows?: boolean; formatterReply?: string; compiledEntrypoint?: string; baselineGuard?: unknown; diagnostic?: unknown; admin?: boolean; roleFails?: boolean; preflightOnly?: boolean; realForeign?: boolean; requestId?: string | null; retryOfRequestId?: unknown; batchId?: string | null; rpcImpl?: TestRpc; providerStatus?: number; providerThrows?: boolean; failStage?: string; malformedStage?: string; providerJson?: unknown; onProvider?: () => void; providerGate?: Promise<void>; serviceUnavailable?: boolean; version?: number | null; providerJsonStage?: string; stageJson?: unknown; statusStage?: { stage: string; status: number } } = {}) {
+async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNull?: boolean; records?: unknown[]; candidate?: Record<string, unknown>; cached?: Array<Record<string, unknown>>; fail?: boolean; fallback?: boolean; label?: string; noPplx?: boolean; foreign?: Record<string, unknown>; foreignResult?: Record<string, unknown>; foreignThrows?: boolean; formatterReply?: string; compiledEntrypoint?: string; baselineGuard?: unknown; diagnostic?: unknown; admin?: boolean; roleFails?: boolean; preflightOnly?: boolean; realForeign?: boolean; foreignProviderRows?: unknown[]; requestId?: string | null; retryOfRequestId?: unknown; batchId?: string | null; rpcImpl?: TestRpc; providerStatus?: number; providerThrows?: boolean; failStage?: string; malformedStage?: string; providerJson?: unknown; onProvider?: () => void; providerGate?: Promise<void>; serviceUnavailable?: boolean; version?: number | null; providerJsonStage?: string; stageJson?: unknown; statusStage?: { stage: string; status: number } } = {}) {
   const calls: Array<{ stage: string; body: Record<string, unknown> }> = [];
   const info = vi.fn();
   const claimClients: Array<{ key: string; options?: unknown }> = [];
@@ -265,6 +266,7 @@ async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNu
     return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(candidate) } }], citations: [result().url], search_results: options.fallback && !isFallback ? [] : options.records || [result()] }));
   };
   const modules: Record<string, unknown> = {
+    "../_shared/citationPure/usReporterLocator.ts": usReporterLocator,
     "../_shared/citationPure/continentalEvidence.ts": continentalEvidence,
     "./referralQualification.ts": referralQualificationModule,
     "../_shared/citationPure/render.ts": citationRenderModule,
@@ -304,7 +306,7 @@ async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNu
       if (!options.realForeign) return options.foreignResult;
       return actualForeignLookup(input, { ...deps, fetchImpl: (async (_url: unknown, init?: RequestInit, meta?: { stage?: string }) => {
         calls.push({ stage: meta?.stage || "foreign_page", body: init?.body ? JSON.parse(String(init.body)) : {} });
-        return new Response(JSON.stringify({ results: [] }), { status: 200 });
+        return new Response(JSON.stringify({ results: options.foreignProviderRows ?? [] }), { status: 200 });
       }) as typeof fetch });
     }, articleLookupFallback },
     "./statuteRoute.ts": statuteRoute,
@@ -1308,5 +1310,30 @@ describe("fallback source rows independent of the search summary", () => {
     const out = fields(await replay(friedRaw,[hit]));
     expect(out.year ?? "").toBe("");
     expect(out.hebrewYear ?? "").toBe("");
+  });
+});
+
+describe("bare U.S. Reports locators through the real Edge entry point", () => {
+  const raw = "347 U.S. 483";
+  it("accepts the Word prompt, reserves once and returns source-bound Brown metadata", async () => {
+    const request = {raw, label:"פסיקה אמריקנית (36.4)", admin:true,
+      foreign:{enabled:true,kind:"case",jurisdiction:"US",rawInput:raw,parsedFields:{volume:"347",reporter:"U.S.",firstPage:"483"}},
+      realForeign:true,foreignProviderRows:[{url:"https://www.loc.gov/item/usrep347483/",title:"U.S. Reports: Brown v. Board of Education, 347 U.S. 483 (1954). | Library of Congress"}]};
+    const baseline = await runHandler({...request, compiledEntrypoint:compileEntrypoint(source.replace("parseUsReporterLocator(text) || ", ""))});
+    expect(baseline.status).toBe(400);
+    expect(baseline.body.error).toBe("INVALID_INPUT");
+    expect(baseline.lookupSpy).not.toHaveBeenCalled();
+    const r = await runHandler(request);
+    expect(r.status).toBe(200);
+    expect(r.body.foreignLookup?.fields).toMatchObject({caseName:"Brown v. Board of Education",volume:"347",reporter:"U.S.",firstPage:"483",year:"1954"});
+    expect(r.lookupSpy).toHaveBeenCalledTimes(1);
+    expect(r.rpc.mock.calls.filter(([name])=>name==="begin_citation_request")).toHaveLength(1);
+  });
+  it("still rejects a made-up short reporter before reserving or searching", async () => {
+    const r=await runHandler({raw:"10 XYZ 42",label:"פסיקה אמריקנית (36.4)"});
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe("INVALID_INPUT");
+    expect(r.rpc.mock.calls.filter(([name])=>name==="begin_citation_request")).toHaveLength(0);
+    expect(r.lookupSpy).not.toHaveBeenCalled();
   });
 });
