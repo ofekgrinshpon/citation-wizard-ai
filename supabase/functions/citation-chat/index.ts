@@ -900,6 +900,7 @@ async function fallbackBiblioSearch(
   apiKey: string,
   query: string,
   preferKind: "book" | "article",
+  onSearchResults?: (rows: unknown) => void,
 ): Promise<{ hint: string; kind: string; proposed: Record<string, unknown>; searchResults: unknown } | null> {
   try {
     const resp = await trackedFetch("https://api.perplexity.ai/chat/completions", {
@@ -926,6 +927,8 @@ async function fallbackBiblioSearch(
     }, { stage: "biblio_fallback" });
     if (!resp.ok) return null;
     const data = await resp.json();
+    // Keep search evidence separate from the generated summary.
+    onSearchResults?.(data?.search_results);
     const text = data.choices?.[0]?.message?.content || "";
     const jm = text.match(/\{[\s\S]*\}/);
     if (!jm) return null;
@@ -3947,10 +3950,14 @@ ${articleRequest.kind === "journal" ? "העדף רשומת מאמר ייעודי
           if (!isCompleteHebrewArticle(initial)) {
             const missing = ["journalName", "volume", "firstPage", "year"].filter(field => !initial.fields[field as keyof typeof initial.fields]);
             const focusedQuery = `${articleRequest.raw}\n${articleRequest.kind === "journal" ? "אתר תחילה רשומת מאמר ייעודית בספרייה הלאומית (רמב״י, nli.org.il/he/articles) או בכתב העת המקורי; החזר כתובת רשומה. פסיקה היא גיבוי רק באזכור מלא יחיד הכולל מחבר, כותרת, כתב עת, כרך, עמוד פתיחה ושנה. " : ""}אתר את רשומת הפרסום של אותו מאמר בלבד. פרטים שסופקו או אומתו: ${JSON.stringify(initial.fields)}. חפש רק את החסר: ${missing.join(", ")}. אין לתקן כותרת או מחבר ואין להחליף כתב עת שסופק.`;
-            const fallback = await fallbackBiblioSearch(PERPLEXITY_API_KEY, focusedQuery, "article");
-            if (fallback && fallback.kind !== "book") {
-              articleEvidence.push(...await fetchHebrewArticleRecords(articleRequest, fallback.searchResults, fetch));
-              articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, fallback.proposed, fallback.searchResults, articleEvidence));
+            let fallbackRows: unknown;
+            const fallback = await fallbackBiblioSearch(PERPLEXITY_API_KEY, focusedQuery, "article",
+              articleRequest.kind === "journal" ? rows => { fallbackRows = rows; } : undefined);
+            const articleFallback = fallback && fallback.kind !== "book" ? fallback : null;
+            const rows = articleRequest.kind === "journal" ? fallbackRows : articleFallback?.searchResults;
+            if (articleFallback || (Array.isArray(rows) && rows.length > 0)) {
+              articleEvidence.push(...await fetchHebrewArticleRecords(articleRequest, rows, fetch));
+              articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, articleFallback?.proposed ?? {}, rows, articleEvidence));
               // A later direct record may now bind initials in the first pass.
               articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, proposed, artData?.search_results, articleEvidence));
             }
