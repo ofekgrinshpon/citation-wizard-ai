@@ -123,7 +123,9 @@ export function isHebrewArticleRecordUrl(value: string): boolean {
   } catch { return false; }
 }
 
-export async function fetchHebrewArticleRecords(request: ArticleRequest, results: unknown, fetchImpl: typeof fetch): Promise<ArticleEvidence[]> {
+export type ArticleReadOutcome = "http_error" | "non_html" | "empty_body" | "too_large" | "timeout" | "fetch_error" | "no_record" | "record";
+
+export async function fetchHebrewArticleRecords(request: ArticleRequest, results: unknown, fetchImpl: typeof fetch, observe?: (url: string, outcome: ArticleReadOutcome) => void): Promise<ArticleEvidence[]> {
   if (request.kind !== "journal" || !Array.isArray(results)) return [];
   const urls = [...new Set(results.flatMap(r => r && typeof r === "object" && typeof r.url === "string" && isHebrewArticleRecordUrl(r.url) ? [r.url] : []))]
     .sort((a, b) => Number(isNliArticleRecordUrl(b)) - Number(isNliArticleRecordUrl(a))).slice(0, 2);
@@ -131,12 +133,14 @@ export async function fetchHebrewArticleRecords(request: ArticleRequest, results
   for (const url of urls) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
+    let outcome: ArticleReadOutcome = "fetch_error";
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       const response = await fetchImpl(url, { redirect: "manual", signal: controller.signal, headers: { Accept: "text/html" } });
-      if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) continue;
+      if (!response.ok) { outcome = "http_error"; continue; }
+      if (!response.headers.get("content-type")?.includes("text/html")) { outcome = "non_html"; continue; }
       reader = response.body?.getReader();
-      if (!reader) continue;
+      if (!reader) { outcome = "empty_body"; continue; }
       const chunks: Uint8Array[] = [];
       let size = 0;
       while (true) {
@@ -146,13 +150,18 @@ export async function fetchHebrewArticleRecords(request: ArticleRequest, results
         if (size > 1024 * 1024) { controller.abort(); break; }
         chunks.push(part.value);
       }
-      if (controller.signal.aborted) continue;
+      if (controller.signal.aborted) { outcome = size > 1024 * 1024 ? "too_large" : "timeout"; continue; }
       const bytes = new Uint8Array(size);
       let offset = 0;
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-      evidence.push(...readHebrewArticleRecord(request, new TextDecoder().decode(bytes), url));
-    } catch { /* No guessed replacement on unavailable or unreadable pages. */ }
-    finally { await reader?.cancel().catch(() => {}); clearTimeout(timer); }
+      const records = readHebrewArticleRecord(request, new TextDecoder().decode(bytes), url);
+      outcome = records.length ? "record" : "no_record";
+      evidence.push(...records);
+    } catch { if (controller.signal.aborted) outcome = "timeout"; }
+    finally {
+      await reader?.cancel().catch(() => {}); clearTimeout(timer);
+      observe?.(url, outcome);
+    }
   }
   return evidence;
 }

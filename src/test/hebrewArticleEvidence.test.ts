@@ -19,6 +19,7 @@ import { createContext, runInContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import * as articles from "../../supabase/functions/_shared/hebrewArticleEvidence";
+import * as articleDiagnostic from "../../supabase/functions/_shared/hebrewArticleDiagnostic";
 import * as articleRecords from "../../supabase/functions/_shared/hebrewArticleRecord";
 import * as partyRoleWords from "../../supabase/functions/_shared/partyRoleWords";
 import * as dockets from "../../supabase/functions/_shared/caseTypePrefixes";
@@ -223,7 +224,8 @@ runInContext(compileEntrypoint(readFileSync(resolve(__dirname, "../../supabase/f
 const guardModule = guardContext.exports;
 type RpcResult = { data: Record<string, unknown> | null; error: { message: string } | null };
 type TestRpc = (name: string, args: Record<string, unknown>) => Promise<RpcResult>;
-async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNull?: boolean; records?: unknown[]; candidate?: Record<string, unknown>; cached?: Array<Record<string, unknown>>; fail?: boolean; fallback?: boolean; label?: string; noPplx?: boolean; foreign?: Record<string, unknown>; foreignResult?: Record<string, unknown>; foreignThrows?: boolean; formatterReply?: string; compiledEntrypoint?: string; baselineGuard?: unknown; diagnostic?: unknown; admin?: boolean; roleFails?: boolean; preflightOnly?: boolean; realForeign?: boolean; requestId?: string | null; retryOfRequestId?: unknown; batchId?: string | null; rpcImpl?: TestRpc; providerStatus?: number; providerThrows?: boolean; failStage?: string; malformedStage?: string; providerJson?: unknown; onProvider?: () => void; providerGate?: Promise<void>; serviceUnavailable?: boolean; version?: number | null; providerJsonStage?: string; stageJson?: unknown; statusStage?: { stage: string; status: number } } = {}) {
+async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNull?: boolean; records?: unknown[]; candidate?: Record<string, unknown>; cached?: Array<Record<string, unknown>>; fail?: boolean; fallback?: boolean; label?: string; noPplx?: boolean; foreign?: Record<string, unknown>; foreignResult?: Record<string, unknown>; foreignThrows?: boolean; formatterReply?: string; compiledEntrypoint?: string; baselineGuard?: unknown; diagnostic?: unknown; admin?: boolean; roleFails?: boolean; preflightOnly?: boolean; realForeign?: boolean; requestId?: string | null; retryOfRequestId?: unknown; batchId?: string | null; rpcImpl?: TestRpc; providerStatus?: number; providerThrows?: boolean; failStage?: string; malformedStage?: string; providerJson?: unknown; onProvider?: () => void; providerGate?: Promise<void>; serviceUnavailable?: boolean; version?: number | null; providerJsonStage?: string; stageJson?: unknown; statusStage?: { stage: string; status: number }; articleTraceSetting?: string; traceUserId?: string } = {}) {
+  const diagnosticLogs: unknown[][] = [];
   const calls: Array<{ stage: string; body: Record<string, unknown> }> = [];
   const claimClients: Array<{ key: string; options?: unknown }> = [];
   const rpc = vi.fn(options.rpcImpl || (async (name: string, args: Record<string, unknown>) => ({ data: name === "begin_citation_request"
@@ -235,7 +237,7 @@ async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNu
   const cacheSpy = vi.fn();
   const roleRead = vi.fn(async () => options.roleFails ? { data: null, error: { message: "fixture-only" } } : { data: options.admin ? { role: "admin" } : null, error: null });
   const client = {
-    auth: { getClaims: async () => ({ data: { claims: { sub: "test-user" } }, error: null }) },
+    auth: { getClaims: async () => ({ data: { claims: { sub: options.traceUserId ?? "test-user" } }, error: null }) },
     rpc,
     from: () => {
       cacheSpy();
@@ -284,6 +286,7 @@ async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNu
     "../_shared/costTelemetry.ts": { trackedFetch: fetchProvider, withCostTelemetry: (_name: string, fn: () => unknown) => fn(), setTelemetryFromBody: () => {}, recordZeroWork: zero },
     "../_shared/hebrewArticleEvidence.ts": articles,
     "../_shared/hebrewArticleRecord.ts": articleRecords,
+    "../_shared/hebrewArticleDiagnostic.ts": articleDiagnostic,
     "../_shared/partyRoleWords.ts": partyRoleWords,
     "../_shared/caseTypePrefixes.ts": dockets,
     "../_shared/pastedCitation.ts": pastedCitation,
@@ -317,8 +320,8 @@ async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNu
   runInContext(options.compiledEntrypoint || compiled, createContext({ exports: {}, require: (name: string) => {
     if (!(name in modules)) throw new Error(`Unexpected real module boundary: ${name}`);
     return modules[name];
-  }, console: { log: () => {}, error: () => {}, warn: () => {} }, URL, Request, Response, Headers, crypto, TextEncoder,
-  Deno: { env: { get: (name: string) => name === "SUPABASE_SERVICE_ROLE_KEY" && options.serviceUnavailable ? undefined : name === "SUPABASE_SERVICE_ROLE_KEY" ? "fixture-service" : name === "SUPABASE_ANON_KEY" ? "fixture-anon" : name === "CITATION_CHAT_OPENWEB_FALLBACK" ? "off" : name === "PERPLEXITY_API_KEY" && options.noPplx ? undefined : "mock-only" } },
+  }, console: { log: () => {}, error: () => {}, warn: () => {}, info: (...args: unknown[]) => { diagnosticLogs.push(args); } }, URL, Request, Response, Headers, crypto, TextEncoder,
+  Deno: { env: { get: (name: string) => name === "HEBREW_ARTICLE_DIAGNOSTIC_WINDOW" ? options.articleTraceSetting : name === "SUPABASE_SERVICE_ROLE_KEY" && options.serviceUnavailable ? undefined : name === "SUPABASE_SERVICE_ROLE_KEY" ? "fixture-service" : name === "SUPABASE_ANON_KEY" ? "fixture-anon" : name === "CITATION_CHAT_OPENWEB_FALLBACK" ? "off" : name === "PERPLEXITY_API_KEY" && options.noPplx ? undefined : "mock-only" } },
   fetch: async () => { if (options.pageHtml) return new Response(options.pageHtml, { headers: { "Content-Type": "text/html" } }); throw new Error("Unmocked network is prohibited"); },
   AbortController, setTimeout, clearTimeout,
   }));
@@ -326,7 +329,7 @@ async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNu
   const label = options.label || "מאמר";
   const message = `[סיווג אוטומטי: ${label}]\n${label === "מאמר" ? buildEnginePromptHint("article") : ""}${raw}`;
   const response = await handler!(new Request("https://local.test/citation-chat", { method: "POST", headers: { Authorization: "Bearer mock-token", "Content-Type": "application/json" }, body: JSON.stringify({ citationRequestVersion: options.version === null ? undefined : options.version ?? 3, requestId: options.requestId === null ? undefined : options.requestId ?? "fixture-request-0001", ...(options.batchId !== undefined ? { batchId: options.batchId } : {}), ...(options.retryOfRequestId !== undefined ? { retryOfRequestId: options.retryOfRequestId } : {}), ...(options.preflightOnly ? {} : { messages: [{ role: "user", content: message }], rawInput: options.rawInputNull ? null : raw }), ...(options.foreign ? { foreignLookup: options.foreign } : {}), ...(options.diagnostic ? { citationDiagnostic: options.diagnostic } : {}) }) }));
-  return { body: await response.json(), status: response.status, usageStatus: response.headers.get("X-Usage-Status"), calls, rpc, zero, roleRead, claimClients, lookupSpy, cacheSpy };
+  return { body: await response.json(), status: response.status, usageStatus: response.headers.get("X-Usage-Status"), calls, rpc, zero, roleRead, claimClients, lookupSpy, cacheSpy, diagnosticLogs };
 }
 
 describe("article boundary through the real edge handler", () => {
@@ -1225,6 +1228,31 @@ describe("fallback source rows independent of the search summary", () => {
     expect(out).toMatchObject({journalName:"משפטים",firstPage:"781",year:"2025"});
     const incompleteAuthor = fields(await replay(pelledRaw.replace("עומר י פלד", "עומר פלד"), [hit], undefined, html));
     expect(incompleteAuthor.firstPage ?? "").toBe("");
+  });
+  it("reproduces the short Pelled title failing even when the correct full records are present", async () => {
+    const html = readFileSync(resolve(__dirname, "./fixtures/pelled-public-citation-metadata.html"), "utf8");
+    const hit = row(pelledTitle, "רשומת פרסום", "https://cris.biu.ac.il/en/publications/fixture/");
+    const short = await replay('עומר י׳ פלד ורונן אברהם "צדק עיוור"', [hit], undefined, html);
+    expect(fields(short).firstPage ?? "").toBe("");
+    expect(fields(await replay(pelledRaw, [hit], undefined, html)).firstPage).toBe("781");
+  });
+  it("records two provider envelopes without changing the real handler output, provider calls or credit calls", async () => {
+    const traceUserId = "00000000-0000-0000-0000-000000000001";
+    const known = "https://danielfriedmann.com/wp-content/uploads/2010/11/iyunei-mishpat-05-3-463.pdf";
+    const opts = { traceUserId, raw: friedRaw, records: [], providerJsonStage: "biblio_fallback",
+      stageJson: { choices: [{ message: { content: '{"found":false}' } }], citations: [known], search_results: [] } };
+    const off = await runHandler(opts);
+    const expiry = new Date(Date.now() + 300000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const on = await runHandler({ ...opts, articleTraceSetting: traceUserId + "|" + expiry });
+    expect(on.calls).toEqual(off.calls);
+    expect(on.rpc.mock.calls.map(([name]) => name)).toEqual(off.rpc.mock.calls.map(([name]) => name));
+    expect(on.body).toEqual(off.body);
+    expect(off.diagnosticLogs).toEqual([]);
+    expect(on.diagnosticLogs).toHaveLength(1);
+    expect(JSON.parse(String(on.diagnosticLogs[0][1]))).toMatchObject({
+      fixture: "friedmann", search: { initial: { results: 0 }, fallback: { knownCitationRank: 1, knownResultRank: 0 } },
+      reads: [], fields: { firstPage: "missing" },
+    });
   });
   it("does not promote an author-hosted PDF link with no grounded coordinates in the result", async () => {
     const hit = row(friedTitle, friedRaw, "https://danielfriedmann.com/wp-content/uploads/2010/11/iyunei-mishpat-05-3-463.pdf");
