@@ -1,4 +1,4 @@
-import { articleDirectRecordCandidate, type ArticleRequest, type ArticleEvidence, type ArticleFields } from "./hebrewArticleEvidence.ts";
+import { articleDirectRecordCandidate, type ArticleRequest, type ArticleEvidence, type ArticleFields, type ArticleTrace } from "./hebrewArticleEvidence.ts";
 
 const decode = (text: string) => text.replace(/&(?:amp|quot|apos|lt|gt|nbsp);|&#(?:x[\da-f]+|\d+);/gi, value => {
   const named: Record<string, string> = { "&amp;": "&", "&quot;": '"', "&apos;": "'", "&lt;": "<", "&gt;": ">", "&nbsp;": " " };
@@ -123,20 +123,22 @@ export function isHebrewArticleRecordUrl(value: string): boolean {
   } catch { return false; }
 }
 
-export async function fetchHebrewArticleRecords(request: ArticleRequest, results: unknown, fetchImpl: typeof fetch): Promise<ArticleEvidence[]> {
+export async function fetchHebrewArticleRecords(request: ArticleRequest, results: unknown, fetchImpl: typeof fetch, trace?: ArticleTrace): Promise<ArticleEvidence[]> {
   if (request.kind !== "journal" || !Array.isArray(results)) return [];
   const urls = [...new Set(results.flatMap(r => r && typeof r === "object" && typeof r.url === "string" && isHebrewArticleRecordUrl(r.url) ? [r.url] : []))]
     .sort((a, b) => Number(isNliArticleRecordUrl(b)) - Number(isNliArticleRecordUrl(a))).slice(0, 2);
   const evidence: ArticleEvidence[] = [];
   for (const url of urls) {
+    trace?.("direct_attempts");
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       const response = await fetchImpl(url, { redirect: "manual", signal: controller.signal, headers: { Accept: "text/html" } });
-      if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) continue;
+      if (!response.ok) { trace?.("direct_http_error"); continue; }
+      if (!response.headers.get("content-type")?.includes("text/html")) { trace?.("direct_unreadable"); continue; }
       reader = response.body?.getReader();
-      if (!reader) continue;
+      if (!reader) { trace?.("direct_unreadable"); continue; }
       const chunks: Uint8Array[] = [];
       let size = 0;
       while (true) {
@@ -146,12 +148,14 @@ export async function fetchHebrewArticleRecords(request: ArticleRequest, results
         if (size > 1024 * 1024) { controller.abort(); break; }
         chunks.push(part.value);
       }
-      if (controller.signal.aborted) continue;
+      if (controller.signal.aborted) { trace?.("direct_unreadable"); continue; }
       const bytes = new Uint8Array(size);
       let offset = 0;
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-      evidence.push(...readHebrewArticleRecord(request, new TextDecoder().decode(bytes), url));
-    } catch { /* No guessed replacement on unavailable or unreadable pages. */ }
+      const records = readHebrewArticleRecord(request, new TextDecoder().decode(bytes), url);
+      trace?.(records.length ? "direct_accepted" : "direct_no_match");
+      evidence.push(...records);
+    } catch { trace?.("direct_unreadable"); /* No guessed replacement. */ }
     finally { await reader?.cancel().catch(() => {}); clearTimeout(timer); }
   }
   return evidence;
