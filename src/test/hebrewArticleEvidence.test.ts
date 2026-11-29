@@ -225,6 +225,7 @@ type RpcResult = { data: Record<string, unknown> | null; error: { message: strin
 type TestRpc = (name: string, args: Record<string, unknown>) => Promise<RpcResult>;
 async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNull?: boolean; records?: unknown[]; candidate?: Record<string, unknown>; cached?: Array<Record<string, unknown>>; fail?: boolean; fallback?: boolean; label?: string; noPplx?: boolean; foreign?: Record<string, unknown>; foreignResult?: Record<string, unknown>; foreignThrows?: boolean; formatterReply?: string; compiledEntrypoint?: string; baselineGuard?: unknown; diagnostic?: unknown; admin?: boolean; roleFails?: boolean; preflightOnly?: boolean; realForeign?: boolean; requestId?: string | null; retryOfRequestId?: unknown; batchId?: string | null; rpcImpl?: TestRpc; providerStatus?: number; providerThrows?: boolean; failStage?: string; malformedStage?: string; providerJson?: unknown; onProvider?: () => void; providerGate?: Promise<void>; serviceUnavailable?: boolean; version?: number | null; providerJsonStage?: string; stageJson?: unknown; statusStage?: { stage: string; status: number } } = {}) {
   const calls: Array<{ stage: string; body: Record<string, unknown> }> = [];
+  const info = vi.fn();
   const claimClients: Array<{ key: string; options?: unknown }> = [];
   const rpc = vi.fn(options.rpcImpl || (async (name: string, args: Record<string, unknown>) => ({ data: name === "begin_citation_request"
     ? { ok: true, execute: true, status: "in_progress", request_id: args._request_id, retry_of_request_id: args._retry_of_request_id, attempt_token: "fixture-attempt-token" }
@@ -317,7 +318,7 @@ async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNu
   runInContext(options.compiledEntrypoint || compiled, createContext({ exports: {}, require: (name: string) => {
     if (!(name in modules)) throw new Error(`Unexpected real module boundary: ${name}`);
     return modules[name];
-  }, console: { log: () => {}, error: () => {}, warn: () => {} }, URL, Request, Response, Headers, crypto, TextEncoder,
+  }, console: { info, log: () => {}, error: () => {}, warn: () => {} }, URL, Request, Response, Headers, crypto, TextEncoder,
   Deno: { env: { get: (name: string) => name === "SUPABASE_SERVICE_ROLE_KEY" && options.serviceUnavailable ? undefined : name === "SUPABASE_SERVICE_ROLE_KEY" ? "fixture-service" : name === "SUPABASE_ANON_KEY" ? "fixture-anon" : name === "CITATION_CHAT_OPENWEB_FALLBACK" ? "off" : name === "PERPLEXITY_API_KEY" && options.noPplx ? undefined : "mock-only" } },
   fetch: async () => { if (options.pageHtml) return new Response(options.pageHtml, { headers: { "Content-Type": "text/html" } }); throw new Error("Unmocked network is prohibited"); },
   AbortController, setTimeout, clearTimeout,
@@ -326,7 +327,7 @@ async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNu
   const label = options.label || "מאמר";
   const message = `[סיווג אוטומטי: ${label}]\n${label === "מאמר" ? buildEnginePromptHint("article") : ""}${raw}`;
   const response = await handler!(new Request("https://local.test/citation-chat", { method: "POST", headers: { Authorization: "Bearer mock-token", "Content-Type": "application/json" }, body: JSON.stringify({ citationRequestVersion: options.version === null ? undefined : options.version ?? 3, requestId: options.requestId === null ? undefined : options.requestId ?? "fixture-request-0001", ...(options.batchId !== undefined ? { batchId: options.batchId } : {}), ...(options.retryOfRequestId !== undefined ? { retryOfRequestId: options.retryOfRequestId } : {}), ...(options.preflightOnly ? {} : { messages: [{ role: "user", content: message }], rawInput: options.rawInputNull ? null : raw }), ...(options.foreign ? { foreignLookup: options.foreign } : {}), ...(options.diagnostic ? { citationDiagnostic: options.diagnostic } : {}) }) }));
-  return { body: await response.json(), status: response.status, usageStatus: response.headers.get("X-Usage-Status"), calls, rpc, zero, roleRead, claimClients, lookupSpy, cacheSpy };
+  return { body: await response.json(), status: response.status, usageStatus: response.headers.get("X-Usage-Status"), calls, rpc, zero, info, roleRead, claimClients, lookupSpy, cacheSpy };
 }
 
 describe("article boundary through the real edge handler", () => {
@@ -342,6 +343,7 @@ describe("article boundary through the real edge handler", () => {
     expect(r.body.hebrewArticleValidation.fields.firstPage).toBe("463");
     expect(r.body.hebrewArticleValidation.fields.year).toBe("1977");
     expect(r.calls.map(c => c.stage)).toEqual(["article_retrieval_tier1", "author_check"]);
+    expect(r.info).not.toHaveBeenCalled();
   });
   it("passes authorized observation through the real handler and lookup without changing requests, output or credit calls", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-11T10:00:00Z"));
@@ -479,6 +481,34 @@ describe("article boundary through the real edge handler", () => {
     expect(r.body.content).toContain("293–291");
     expect(r.body.content).not.toContain("2018");
     expect(r.calls.map(c => c.stage)).toEqual(["article_retrieval_tier1", "biblio_fallback"]);
+  });
+
+  it("logs one bounded event with reference outcomes and no private fields through the real handler", async () => {
+    const raw = 'דניאל פרידמן "עוד לפרשנות החקיקה הישראלית החדשה"';
+    const link = "https://supremedecisions.court.gov.il/PRIVATE-REFERENCE";
+    const r = await runHandler({ raw, records: [
+      { url: link, title: "פסק דין", snippet: `וראו ${raw} קטע-פרטי-לבדיקה` },
+      { url: "https://law.tau.ac.il/private-record", title: "רשומה פרטית" },
+    ] });
+    expect(r.calls.map(c => c.stage)).toEqual(["article_retrieval_tier1", "biblio_fallback"]);
+    expect(r.body.content).toContain("[חסר: עמוד ראשון]");
+    expect(r.info).toHaveBeenCalledTimes(1);
+    const line = r.info.mock.calls[0][0];
+    expect(line).not.toMatch(/פרידמן|חקיקה|פרטי|PRIVATE|http|test-user|fixture-request/i);
+    expect(JSON.parse(line.slice(line.indexOf(" ") + 1))).toMatchObject({
+      identity: "unconfirmed", missing: ["journal", "first_page", "year"], primary_rows: 2,
+      primary_links: 1, fallback_rows: 2, fallback_links: 1, direct_attempts: 2, direct_unreadable: 2,
+      judicial_rows: 3, judicial_cues: 3, judicial_tail_rejected: 3, conflict_count: 0,
+    });
+  });
+
+  it("does not treat citations-only provider output as proof of source absence", async () => {
+    const r = await runHandler({ records: [] });
+    const line = r.info.mock.calls[0][0];
+    expect(JSON.parse(line.slice(line.indexOf(" ") + 1))).toMatchObject({
+      identity: "unconfirmed", primary_links: 1, fallback_links: 1,
+    });
+    expect(line).not.toMatch(/primary_rows|judicial_rows|absent/);
   });
 
   it("keeps the jurisdiction-identified exact-case cache route free and unchanged", async () => {
