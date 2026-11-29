@@ -52,6 +52,16 @@ describe('Word default engine flow',()=>{
  it('handles visually split runs without technical consent',async()=>{
   mocks.inspect.mockResolvedValue({notes:[{...note('Author Title'),editableRanges:[{start:0,end:6},{start:6,end:12}]}],skippedNotes:[]});render(<WordFootnoteWorkflow/>);await upload();review();expect(screen.queryByLabelText('אישור איחוד עיצוב באזכור 1')).not.toBeInTheDocument();generate();await result();approve();expect(screen.getByRole('button',{name:/המשך להורדה/})).toBeEnabled();
  });
+ it('reviews one Israeli decision when a party name contains an incorporation year',async()=>{
+  const input='ע״א 4628/93';
+  const result='ע"א 4628/93 מדינת ישראל נ׳ אפרופים שיכון ויזום (1991) בע"מ, פ"ד מט(2) 265 (1995).';
+  mocks.inspect.mockResolvedValue({notes:[note(input)],skippedNotes:[]});
+  mocks.run.mockResolvedValue({citation:result,status:'valid',sourceType:'case_law_published'});
+  render(<WordFootnoteWorkflow/>);await upload();review();generate();
+  await waitFor(()=>expect(screen.getByLabelText('התיקון המוצע לאזכור 1')).toHaveValue(result));
+  expect(screen.getByRole('button',{name:'אשר תיקון לאזכור 1'})).toBeEnabled();
+  expect(screen.queryByText(/התוצאה עשויה לכלול כמה מקורות/)).not.toBeInTheDocument();
+ });
  it('keeps an unsafe approved note unchanged while exporting another',async()=>{
   mocks.inspect.mockResolvedValue({notes:[{...note('Author, Title (2020)'),id:'42'},{...note('Other, Book (2021)'),id:'7'}],skippedNotes:[]});
   render(<WordFootnoteWorkflow/>);await upload();review();generate();await waitFor(()=>expect(mocks.run).toHaveBeenCalledTimes(2));await waitFor(()=>expect(screen.getByRole('button',{name:/הערה במיקום 1 ·/})).toHaveAttribute('aria-expanded','true'));expect(screen.getByRole('button',{name:/הערה במיקום 2 ·/})).toHaveAttribute('aria-expanded','false');openCard(/הערה במיקום 1 ·/);await result();approve();openCard(/הערה במיקום 2 ·/);fireEvent.click(screen.getByRole('button',{name:'אשר תיקון לאזכור 2'}));

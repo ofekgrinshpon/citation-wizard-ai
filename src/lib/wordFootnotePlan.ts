@@ -24,10 +24,25 @@ function docketCount(text: string): number {
   return restDockets === 0 && partyPairs <= 1 ? 1 : all;
 }
 
+// A year immediately before בע״מ can be part of a party's legal name, not
+// a second source. Ignore it for year-counting only within one identifiable
+// Israeli caption, before its printed reporter or its terminal court/date.
+const ISRAELI_DOCKET_START = new RegExp(String.raw`^\s*${PROCEEDING}\s+${DOCKET}(?![\d/-])`, "u");
+function countPublicationYearSignals(text: string): number {
+  const year = /(?<![\w/])(?:18|19|20)\d{2}(?!\w|\/\d)/g;
+  const count = text.match(year)?.length ?? 0;
+  if (count !== 2 || docketCount(text) !== 1 || !ISRAELI_DOCKET_START.test(text)) return count;
+  const boundary = text.search(/,\s*פ["״]ד\s|\s+\((?:(?:אר["״]ש|נבו|תקדין)\s+)?(?:\d{1,2}\.\d{1,2}\.)?(?:18|19|20)\d{2}\)\.?\s*$/u);
+  if (boundary < 0) return count;
+  const caption = text.slice(0, boundary);
+  if ((caption.match(/\sנ['׳]\s|\sנגד\s/gu)?.length ?? 0) !== 1) return count;
+  return (caption.match(/\((?:18|19|20)\d{2}\)\s+בע["״]מ(?=\s|,|$)/gu)?.length ?? 0) === 1 ? count - 1 : count;
+}
+
 export function hasMultipleSourceSignals(text: string): boolean {
   return /[;؛\n\r]/u.test(text.trim().replace(/[;؛]+$/u, ""))
     // A docket part such as "1908/94" is not a year.
-    || (text.match(/(?<![\w/])(?:18|19|20)\d{2}(?!\w|\/\d)/g)?.length ?? 0) > 1
+    || countPublicationYearSignals(text) > 1
     || (text.match(/https?:\/\/|\bdoi\s*:/gi)?.length ?? 0) > 1
     || docketCount(text) > 1
     || /(?:ראו גם|וכן ראו|להשוואה ראו|see also|but see|accord)\s/iu.test(text);
