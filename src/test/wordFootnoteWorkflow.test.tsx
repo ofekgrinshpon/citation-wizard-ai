@@ -54,7 +54,7 @@ describe('Word default engine flow',()=>{
  });
  it('keeps an unsafe approved note unchanged while exporting another',async()=>{
   mocks.inspect.mockResolvedValue({notes:[{...note('Author, Title (2020)'),id:'42'},{...note('Other, Book (2021)'),id:'7'}],skippedNotes:[]});
-  render(<WordFootnoteWorkflow/>);await upload();review();generate();await waitFor(()=>expect(mocks.run).toHaveBeenCalledTimes(2));await waitFor(()=>expect(screen.getByRole('button',{name:/הערה במיקום 2 ·/})).toHaveAttribute('aria-expanded','true'));expect(screen.getByRole('button',{name:/הערה במיקום 1 ·/})).toHaveAttribute('aria-expanded','true');openCard(/הערה במיקום 1 ·/);await result();approve();openCard(/הערה במיקום 2 ·/);fireEvent.click(screen.getByRole('button',{name:'אשר תיקון לאזכור 2'}));
+  render(<WordFootnoteWorkflow/>);await upload();review();generate();await waitFor(()=>expect(mocks.run).toHaveBeenCalledTimes(2));await waitFor(()=>expect(screen.getByRole('button',{name:/הערה במיקום 1 ·/})).toHaveAttribute('aria-expanded','true'));expect(screen.getByRole('button',{name:/הערה במיקום 2 ·/})).toHaveAttribute('aria-expanded','false');openCard(/הערה במיקום 1 ·/);await result();approve();openCard(/הערה במיקום 2 ·/);fireEvent.click(screen.getByRole('button',{name:'אשר תיקון לאזכור 2'}));
   mocks.checkGroup.mockImplementation(async(_s:any,patches:any[])=>patches[0].id==='42'?'unsafe':null);fireEvent.click(screen.getByRole('button',{name:/המשך להורדה/}));fireEvent.click(screen.getByRole('button',{name:/הורדת עותק מתוקן/}));await waitFor(()=>expect(mocks.embed).toHaveBeenCalledTimes(1));expect(mocks.embed.mock.calls[0][1].map((p:any)=>p.id)).toEqual(['7']);expect(await screen.findByText(/נשארו ללא שינוי כי לא ניתן היה לשמר/)).toBeInTheDocument();
  });
  it('blocks repeated clicks, reset prevents stale delivery and pending note cannot be resent',async()=>{
@@ -123,7 +123,7 @@ describe('Word default engine flow',()=>{
   fireEvent.click(screen.getByRole('button',{name:'הצע אזכורים חוזרים לבדיקה'}));openCard(/הערת שוליים 11 ·/);expect(screen.getByLabelText('התיקון המוצע לאזכור 2')).toHaveValue('שם.');
   fireEvent.click(screen.getByRole('button',{name:'אשר תיקון לאזכור 2'}));expect(screen.getByLabelText('תצוגת הערה 11')).toHaveTextContent('שם.');
   openCard(/הערת שוליים 10 ·/);fireEvent.change(screen.getByLabelText('התיקון המוצע לאזכור 1'),{target:{value:'Changed source'}});
-  expect(screen.getByLabelText('התיקון המוצע לאזכור 2')).toHaveValue(a);expect(screen.getByRole('button',{name:/המשך להורדה/})).toBeDisabled();
+  openCard(/הערת שוליים 11 ·/);expect(screen.getByLabelText('התיקון המוצע לאזכור 2')).toHaveValue(a);expect(screen.getByRole('button',{name:/המשך להורדה/})).toBeDisabled();
  });
  it('lists 39 notes in document order across both steps without dispatch, including skipped and unresolved numbering',async()=>{
   const order=Array.from({length:39},(_,i)=>({id:String(900-i*7),number:i===2?null:i+20}));
@@ -196,11 +196,17 @@ describe('Word review choices and editing',()=>{
   expect(mocks.run.mock.calls[1][0].rawInput).toBe('Author, Better Title (2020)');
  });
  it('Israeli case proposals offer the party check, which turns green when confirmed',async()=>{
+  mocks.inspect.mockResolvedValue({notes:[note('Author, Title (2020)'),{...note('Other, Title (2021)'),id:'7'}],skippedNotes:[]});
   mocks.run.mockResolvedValueOnce({citation:'ע"א 1/20 כהן נ\' לוי (2020)',status:'valid',sourceType:'case_law_database'});
   render(<WordFootnoteWorkflow/>);await upload();review();generate();
   fireEvent.click(await screen.findByRole('button',{name:'👤 לחץ לבדיקת צדדים'}));
   fireEvent.click(screen.getByRole('button',{name:'✓ שמות הצדדים תקינים'}));
   expect(screen.getByRole('button',{name:'✓ שמות הצדדים תקינים'})).toBeInTheDocument();
+  openCard(/הערה במיקום 2 ·/);
+  expect(screen.queryByRole('button',{name:'✓ שמות הצדדים תקינים'})).not.toBeInTheDocument();
+  openCard(/הערה במיקום 1 ·/);
+  expect(screen.getByRole('button',{name:'✓ שמות הצדדים תקינים'})).toBeInTheDocument();
+  expect(mocks.run).toHaveBeenCalledTimes(2);
  });
 });
 

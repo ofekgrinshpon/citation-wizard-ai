@@ -60,6 +60,9 @@ export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true 
   const [filename, setFilename] = useState("");
   const [step, setStep] = useState(0);
   const [openNotes, setOpenNotes] = useState<Set<string>>(new Set());
+  const [reviewSelection, setReviewSelection] = useState<{ id: string | null; visited: Set<string> }>({ id: null, visited: new Set() });
+  const selectReviewNote = (id: string | null) => setReviewSelection(old =>
+    ({ id, visited: id && !old.visited.has(id) ? new Set([...old.visited, id]) : old.visited }));
   const [editingRow, setEditingRow] = useState<number | null>(null);
   const stepHeading = useRef<HTMLHeadingElement>(null);
   const lastStep = useRef(step);
@@ -124,7 +127,7 @@ export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true 
     setResetOpen(false);
     selectionMap.current = ""; setSelectedSourceIds(new Set());
     setInputEdits({}); setInputEditor(null);
-    setStep(0); setOpenNotes(new Set()); setEditingRow(null);
+    setStep(0); setOpenNotes(new Set()); setReviewSelection({ id: null, visited: new Set() }); setEditingRow(null);
     lock.current = false;stopBatch.current=false;setBatchProgress(null);
     setBusy(false); setSession(null); setRows([]); setProtectedSpans([]); setSelection(null); setFilename(""); setError(""); setNotice("");
     if (inputRef.current) inputRef.current.value = "";
@@ -148,6 +151,8 @@ export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true 
       })));
       if(importedRows.length>1000)throw new Error("ניתן לבדוק עד 1,000 מקורות במסמך אחד.");
       setSession(inspected);setFilename(file.name);setStep(1);setRows(importedRows);setOpenNotes(new Set(inspected.notes.length===1?[inspected.notes[0].id]:[]));
+      const singleNote = inspected.notes.length === 1 ? inspected.notes[0].id : null;
+      setReviewSelection({ id: singleNote, visited: new Set(singleNote ? [singleNote] : []) });
       setNotice("");
     } catch (e) {
       if (version === epoch.current) setError(e instanceof Error ? e.message : "לא ניתן לקרוא את המסמך.");
@@ -295,9 +300,8 @@ export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true 
     }
     if (isCurrent()) {
       if(!stopBatch.current&&!exhaustedDuringRun&&onlyId===undefined&&selected.length){
-        // Open every checked note so proposals are visible, and show a completion banner.
-        const checked=new Set(selected.map(r=>r.noteId));
-        setOpenNotes(old=>new Set([...old,...checked]));
+        const first = selected[0].noteId;
+        setReviewSelection(old => old.id ? old : { id: first, visited: new Set([...old.visited, first]) });
         setBatchDone(true);
       }
       if(stopBatch.current)setNotice("הבדיקה נעצרה; בקשות נוספות לא נשלחו.");stopBatch.current=false;setBatchProgress(null);lock.current = false; setBusy(false); }
@@ -529,11 +533,9 @@ export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true 
           </div>}
           {batchDone && !busy && <div role="status" className="rounded-lg border border-primary/30 bg-background p-3 text-sm">
             <p className="font-semibold">בדיקת ההערות הושלמה – {pendingCount} הצעות ממתינות לאישור.</p>
-            <p>ההערות שנבדקו נפתחו למטה. עברו על ההצעות ואשרו אותן לפני ההורדה.</p>
+            <p>בחרו הערה מהרשימה כדי להשוות ולאשר את ההצעות לפני ההורדה.</p>
           </div>}
           <div className="flex flex-wrap gap-2">
-            <button type="button" className={button} onClick={()=>setOpenNotes(new Set(session.notes.map(n=>n.id)))}>פתח את כל ההערות</button>
-            <button type="button" className={button} onClick={()=>setOpenNotes(new Set())}>סגור את כל ההערות</button>
             <button type="button" className={button} disabled={busy || !safeCount} onClick={()=>{
               if(lock.current)return;
               setRows(old=>old.map(r=>isSafeToApprove(r)?{...r,approved:true}:r));
@@ -552,21 +554,26 @@ export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true 
           <button type="button" className={primaryButton} disabled={busy || !approvedCount} onClick={() => void download()}>הורדת עותק מתוקן ({approvedCount} תיקונים)</button>
           <p className="text-sm">פתחו את העותק ב־Word ובדקו את הנוסח והעיצוב לפני שימוש.</p>
         </div>}
-        {(step === 1 || step === 2 || step === 3) && <ol aria-label="רשימת הערות שוליים" className="space-y-3">
-          {noteOrder.map((entry,position)=>{
+        {(step === 1 || step === 2 || step === 3) && (() => {
+          const compact = step === 2;
+          const notes = noteOrder.map((entry,position)=>{
             const note=session.notes.find(n=>n.id===entry.id);const skipped=session.skippedNotes?.find(n=>n.id===entry.id);
             const label=entry.number === null ? `הערה במיקום ${position+1} · מספר Word לא ידוע` : `הערת שוליים ${entry.number}`;
-            if(!note)return <li key={entry.id} className="rounded-xl border p-4"><h5 className="font-semibold">{label}</h5><p>נשארת ללא שינוי: {skipped?.reason ?? "לא ניתן לערוך את ההערה בבטחה."}</p></li>;
+            if(!note)return { item: <li key={entry.id} className="rounded-xl border p-3"><h5 className="font-semibold">{label}</h5><p className="break-words text-sm">נשארת ללא שינוי: {skipped?.reason ?? "לא ניתן לערוך את ההערה בבטחה."}</p></li>, detail: null };
             const noteRows=rows.filter(row=>row.noteId===note.id);const activePlan=inputEdits[note.id]===undefined?mapWordSources(note,protectedSpans.filter(span=>span.noteId===note.id)):mapEditedWordInput(note,inputEdits[note.id],protectedSpans.filter(span=>span.noteId===note.id));
             const displayText=inputEdits[note.id]??note.text;
             const displayCoordinates=wordEditCoordinates(note.text,displayText);
-            const expanded=openNotes.has(note.id);const noteEditing=editingRow!==null&&protectedSpans[editingRow]?.noteId===note.id;
+            const expanded=compact ? reviewSelection.id === note.id : openNotes.has(note.id);const noteEditing=editingRow!==null&&protectedSpans[editingRow]?.noteId===note.id;
             const state=noteRows.some(r=>r.status==='error'||r.styleIssue)?'נשארת ללא שינוי או דורשת טיפול':noteRows.some(r=>r.approved)?'קיים תיקון שאושר':noteRows.some(r=>r.status==='loading')?'בבדיקה':noteRows.some(r=>r.output)?'ממתינה לאישור':activePlan.kind==='mapped'?'מוכנה לבדיקה':'נשארת ללא שינוי';
-            return <li key={note.id} className="min-w-0 rounded-xl border border-border p-3 sm:p-4">
-              <button type="button" aria-expanded={expanded} aria-controls={`${noteListId}-note-${position}`} className="min-h-11 w-full rounded text-right focus-visible:outline focus-visible:outline-2" onClick={()=>{setOpenNotes(old=>{const next=new Set(old);if(next.has(note.id))next.delete(note.id);else next.add(note.id);return next;});setSelection(null);setEditingRow(null);}}>
-                <span className="block font-semibold">{label} · {state}</span><span dir="auto" className="block break-words text-sm text-muted-foreground">{displayText.length>160?displayText.slice(0,160)+'…':displayText}</span>
-              </button>
-              <div id={`${noteListId}-note-${position}`} role="region" aria-label={label} hidden={!expanded} className="space-y-4 pt-4">{expanded && <>
+            const noteButton = <button type="button" aria-expanded={expanded} aria-controls={`${noteListId}-note-${position}`} className="min-h-11 w-full rounded text-right focus-visible:outline focus-visible:outline-2" onClick={()=>{
+              if (compact) { selectReviewNote(expanded ? null : note.id); return; }
+              setOpenNotes(old=>{const next=new Set(old);if(next.has(note.id))next.delete(note.id);else next.add(note.id);return next;});setSelection(null);setEditingRow(null);
+            }}>
+              <span className="block break-words font-semibold">{label} · {compact && noteRows.some(r=>r.foreignChoice || r.bookEditionChoice || r.retryChoice) ? "ממתינה לבחירה" : state}</span><span dir="auto" className={`block break-words text-sm text-muted-foreground ${compact ? "line-clamp-1" : ""}`}>{displayText.length>160?displayText.slice(0,160)+'…':displayText}</span>
+            </button>;
+            // Once opened, keep card-local UI (e.g. party confirmation) mounted while another note is visible.
+            const detail = <div key={note.id} id={`${noteListId}-note-${position}`} role="region" aria-label={label} hidden={!expanded} className={compact ? "space-y-4 rounded-xl border border-primary/20 bg-background p-3 sm:p-4" : "space-y-4 pt-4"}>{(expanded || (compact && reviewSelection.visited.has(note.id))) && <>
+              {compact && <h5 className="break-words font-semibold">{label}</h5>}
           {step === 1 && <>
             <div className="relative rounded-xl border border-border bg-background p-3">
               {inputEditor?.noteId===note.id ? <>
@@ -652,10 +659,24 @@ export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true 
             <p className="mt-2 text-muted-foreground">מוצגים רק תיקונים שאושרו.</p>
             <pre aria-label={`תצוגת ${entry.number===null?`הערה במיקום ${position+1}`:`הערה ${entry.number}`}`} dir={lineDirection(preview(note.id, note.text))} className="mt-3 whitespace-pre-wrap break-words rounded-lg bg-muted/40 p-3 text-start font-sans text-base leading-7"><FormattedCitation text={preview(note.id, note.text)} /></pre>
           </details>}
-              </>}</div>
-            </li>;
-          })}
-        </ol>}
+              </>}</div>;
+            return {
+              item: <li key={note.id} className={`min-w-0 rounded-xl border p-3 ${compact && expanded ? "border-primary/40 bg-primary/5" : "border-border"}`}>{noteButton}{!compact && detail}</li>,
+              detail: compact ? detail : null,
+            };
+          });
+          const list = <ol aria-label="רשימת הערות שוליים" className={compact ? "min-w-0 space-y-2" : "space-y-3"}>{notes.map(note=>note.item)}</ol>;
+          if (!compact) return list;
+          return <div style={{ containerType: "inline-size" }}>
+            <div className="word-compact-review grid items-start gap-4">
+              <div className="word-compact-list max-h-[42vh] min-w-0 overflow-y-auto p-1">{list}</div>
+              <div className="word-compact-detail min-w-0">
+                {!reviewSelection.id && <p className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground">בחרו הערה כדי לראות את הנוסח הקיים ואת התיקונים המוצעים.</p>}
+                {notes.map(note=>note.detail)}
+              </div>
+            </div>
+          </div>;
+        })()}
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
           <button type="button" className={button} disabled={busy} onClick={() => goToStep(step - 1)}>חזרה ל{steps[step - 1]}</button>
           {step === 1 && <button type="button" className={primaryButton} disabled={busy || !session.notes.length} onClick={() => goToStep(2)}>המשך לבדיקת ההערות</button>}

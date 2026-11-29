@@ -239,3 +239,10 @@ textarea:focus { outline: none; }
 .compact-mode .text-xs {
   font-size: 0.625rem;
 }
+
+/* A wide web review uses two panes; narrow Office panes and phones retain a single column. */
+@container (min-width: 800px) {
+  .word-compact-review { grid-template-columns: minmax(0, 1fr) minmax(240px, 32%); }
+  .word-compact-list { grid-column: 2; grid-row: 1; }
+  .word-compact-detail { grid-column: 1; grid-row: 1; }
+}
