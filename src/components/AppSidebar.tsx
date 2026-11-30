@@ -9,7 +9,16 @@ import { toast } from "sonner";
 import { Pencil, Infinity as InfinityIcon, HelpCircle, Gift, Mail } from "lucide-react";
 import { UserGuideModal } from "@/components/guide/UserGuideModal";
 
-export function AppSidebar({ passLabel }: { passLabel?: string | null } = {}) {
+import type { ActiveCitationPackBadge } from "@/lib/citationPassHeader";
+
+const PACK_COLOR: Record<ActiveCitationPackBadge, string> = {
+  Pro: "border-sky-400/60 bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-200",
+  Master: "border-emerald-400/60 bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
+};
+
+export function AppSidebar({ passLabel, packBadges = [] }: {
+  passLabel?: string | null; packBadges?: readonly ActiveCitationPackBadge[];
+} = {}) {
   const { user, isAdmin } = useAuth();
   const { isOfficeAddin } = useOffice();
   const navigate = useNavigate();
@@ -103,9 +112,14 @@ export function AppSidebar({ passLabel }: { passLabel?: string | null } = {}) {
           <span className="text-sm font-medium text-foreground truncate">
             {displayName || user?.email || "הפרופיל שלי"}
           </span>
-          <span className="text-[11px] text-muted-foreground truncate">
-            {accountLabel}
-          </span>
+          {user && packBadges.length > 0 ? (
+            <span className="flex flex-wrap gap-1 mt-0.5" aria-label={accountLabel}>
+              {packBadges.map(label => <span key={label} dir="ltr"
+                className={`w-fit rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight ${PACK_COLOR[label]}`}>{label}</span>)}
+            </span>
+          ) : (
+            <span className="text-[11px] text-muted-foreground truncate">{accountLabel}</span>
+          )}
           <span className="text-[10px] text-muted-foreground/70 mt-0.5">ניהול חשבון</span>
         </span>
       </button>

@@ -91,7 +91,7 @@ import { useCitationCheckoutReady, useCitationPasses } from "@/hooks/useCitation
 import { CitationPackPrompt } from "@/components/CitationPackPrompt";
 import { CitationPassPurchaseOptions } from "@/components/CitationPassAccount";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { activePassSummary, sidebarCitationPassLabel } from "@/lib/citationPassHeader";
+import { activeCitationPackBadges, activePassSummary, sidebarCitationPassLabel } from "@/lib/citationPassHeader";
 import type { CitationManualChoice } from "../../supabase/functions/_shared/pastedCitation";
 
 interface PendingVerification {
@@ -275,6 +275,7 @@ const Index = () => {
     : paidPassPending ? "בודקים חבילות…"
     : paidPasses.error ? "סטטוס החבילות לא זמין"
     : sidebarCitationPassLabel(paidPasses.passes);
+  const sidebarPackBadges = user && !isOfficeAddin && paidPasses.resolved && !paidPasses.error ? activeCitationPackBadges(paidPasses.passes) : [];
   const quotaBlocksNew = !!sourceQuota && (sourceQuota.loading || sourceQuota.remaining <= 0);
   const showTrialPackPrompt = canChoosePack && !paidPass && !quotaError &&
     !!sourceQuota && !sourceQuota.loading && sourceQuota.remaining === 0;
@@ -1268,7 +1269,7 @@ const Index = () => {
               <span className="text-sm font-semibold text-foreground">תפריט</span>
               <button onClick={() => setSidebarOpen(false)} className="text-muted-foreground p-1">✕</button>
             </div>
-            <AppSidebar passLabel={sidebarPassLabel} />
+            <AppSidebar passLabel={sidebarPassLabel} packBadges={sidebarPackBadges} />
           </div>
         </div>
       )}
@@ -1278,7 +1279,7 @@ const Index = () => {
         {/* Right sidebar — desktop only */}
         {user && !isOfficeAddin && (
           <div className="hidden md:flex self-stretch">
-            <AppSidebar passLabel={sidebarPassLabel} />
+            <AppSidebar passLabel={sidebarPassLabel} packBadges={sidebarPackBadges} />
           </div>
         )}
 

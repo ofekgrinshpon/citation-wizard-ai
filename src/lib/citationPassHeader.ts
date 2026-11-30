@@ -13,6 +13,14 @@ export function unexpiredSettledCitationPasses(passes: CitationPassStatus[], now
     (p.expiresAt !== null ? Date.parse(p.expiresAt) > now : findCitationPassOffer(p.offerId)?.term.unit === "unlimited"));
 }
 
+export type ActiveCitationPackBadge = "Pro" | "Master";
+/** Only an active, date-free purchase qualifies for a badge. */
+export function activeCitationPackBadges(passes: CitationPassStatus[]): ActiveCitationPackBadge[] {
+  return (["Master", "Pro"] as const).filter(label => passes.some(p =>
+    p.offerId === (label === "Master" ? "citation_master_v1" : "citation_pro_v1") &&
+    p.status === "active" && p.expiresAt === null && passSourcesRemaining(p) > 0));
+}
+
 export function sidebarCitationPassLabel(passes: CitationPassStatus[], now = Date.now()): string | null {
   const settled = unexpiredSettledCitationPasses(passes, now);
   const active = settled.filter(p => p.status === "active");

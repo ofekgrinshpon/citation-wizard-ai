@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activePassSummary, sidebarCitationPassLabel } from "@/lib/citationPassHeader";
+import { activeCitationPackBadges, activePassSummary, sidebarCitationPassLabel } from "@/lib/citationPassHeader";
 import type { CitationPassStatus } from "@/lib/citationPassClient";
 
 const now = Date.parse("2026-11-25T12:00:00Z");
@@ -53,4 +53,11 @@ it("includes settled Pro/Master balances without a date throughout account and s
   expect(sidebarCitationPassLabel([pro], future)).toBe("חבילת פרו פעילה");
   expect(activePassSummary([{ ...pro, status: "pending" }], future)).toBeNull();
   expect(activePassSummary([{ ...pro, status: "exhausted", usedRatio: 1 }], future, 5)).toEqual({ remaining: 5 });
+});
+
+it("badges show only currently usable Pro/Master balances, at most one badge per name", () => {
+  const pro = pass({ offerId: "citation_pro_v1", expiresAt: null });
+  const master = pass({ offerId: "citation_master_v1", expiresAt: null });
+  expect(activeCitationPackBadges([pro, { ...pro, id: "p2" }, master, pass({})])).toEqual(["Master", "Pro"]);
+  expect(activeCitationPackBadges([{ ...pro, status: "pending" }, { ...master, status: "exhausted" }, pass({})])).toEqual([]);
 });
