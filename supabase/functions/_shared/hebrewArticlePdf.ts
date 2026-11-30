@@ -20,17 +20,19 @@ export function readHebrewArticleFirstPage(request: ArticleRequest, text: string
   for (let i = 0; i < lines.length; i++) {
     // Without supplied author boundaries, an explicit byline is required;
     // adjacency alone could swap an unquoted title and the author's name.
-    if (!request.supplied.author && !/^(?:מאת\s|מחברים?\s*:)/.test(lines[i]) && !/\*+$/.test(lines[i])) continue;
+    const separateByline = /^מאת\s*[:：]?$/.test(lines[i - 1] || "");
+    if (!request.supplied.author && !separateByline && !/^(?:מאת\s|מחברים?\s*:)/.test(lines[i]) && !/\*+$/.test(lines[i])) continue;
     const author = lines[i].replace(/^(?:מאת\s+|מחברים?\s*:\s*)/, "").replace(/\*+/g, "").trim();
     if (/["״:;\d]/.test(author) || /^[א-ת][׳']\s/.test(author)) continue;
     for (let width = 1; width <= 3; width++) {
       for (const before of [true, false]) {
-        const titleLines = before ? lines.slice(Math.max(0, i - width), i) : lines.slice(i + 1, i + 1 + width);
+        const titleEnd = separateByline ? i - 1 : i;
+        const titleLines = before ? lines.slice(Math.max(0, titleEnd - width), titleEnd) : lines.slice(i + 1, i + 1 + width);
         if (titleLines.length !== width) continue;
         const articleTitle = titleLines.join(" ").replace(/\s*\*+$/, "");
         if (/["״;]/.test(articleTitle)) continue;
         const fields = bindLatinAuthor(request.supplied.author, { author, articleTitle });
-        if (articleIdentityMatches(request, fields)) candidates.push({ fields, start: before ? i - width : i, end: before ? i : i + width });
+        if (articleIdentityMatches(request, fields)) candidates.push({ fields, start: before ? titleEnd - width : separateByline ? i - 1 : i, end: before ? i : i + width });
       }
     }
   }
@@ -48,6 +50,22 @@ export function readHebrewArticleFirstPage(request: ArticleRequest, text: string
     const window = lines.slice(Math.max(0, candidate.start - 1), candidate.end + 2);
     const publicationLines = [...new Set([...top, ...window])];
     const publications = identity === labeled ? [] : publicationLines.map(articlePublicationHeader).filter(f => f.journalName);
+    // Some printed issues split the running header over three top lines:
+    // printed folio, known journal + volume, and year + full page range.
+    // The folio must be the low end of that range, not a loose page number.
+    if (identity !== labeled && candidate.start === 3) {
+      const folio = lines[0]?.match(/^([1-9]\d{0,4})$/);
+      const journal = lines[1]?.match(/^([א-ת][א-ת\s-]{1,40})\s+([א-ת]{1,4}|[1-9]\d{0,3})$/);
+      const range = lines[2]?.match(/^(?:(19\d{2}|20\d{2})\s*,\s*([1-9]\d{0,4})\s*[-–—־]\s*([1-9]\d{0,4})|([1-9]\d{0,4})\s*[-–—־]\s*([1-9]\d{0,4})\s*,\s*(19\d{2}|20\d{2}))$/);
+      if (folio && journal && range) {
+        const [year, start, end] = range[1] ? [range[1], range[2], range[3]] : [range[6], range[4], range[5]];
+        const low = Math.min(Number(start), Number(end));
+        if (low === Number(folio[1]) && start !== end) {
+          const header = articlePublicationHeader(`${journal[1]} ${journal[2]} ${low} (${year})`);
+          if (header.journalName && header.volume && header.firstPage === String(low) && header.year === year) publications.push(header);
+        }
+      }
+    }
     const fields = { ...identity, ...(identity === labeled ? labeled : {}) };
     for (const publication of publications.length ? publications : [{}]) {
       const bound = { ...publication, ...fields };
