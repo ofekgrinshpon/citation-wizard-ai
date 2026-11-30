@@ -1,4 +1,4 @@
-import { articleDirectRecordCandidate, type ArticleRequest, type ArticleEvidence, type ArticleFields, type ArticleTrace } from "./hebrewArticleEvidence.ts";
+import { articleDirectRecordCandidate, articleIdentityMatches, isCompleteHebrewArticle, resolveHebrewArticle, type ArticleRequest, type ArticleEvidence, type ArticleFields, type ArticleTrace } from "./hebrewArticleEvidence.ts";
 import { extractPdfPagesBounded, type IsolatedPdfOptions } from "./pdfExtractionBoundary.ts";
 import { hasPdfHeader, readBoundedBody } from "./pdfExtractionProtocol.ts";
 import type { ChunkedPdfResult } from "./largePdfChunkedExtract.ts";
@@ -127,17 +127,38 @@ export function isHebrewArticleRecordUrl(value: string): boolean {
   } catch { return false; }
 }
 
+const DIRECT_RECORD_MAX_CANDIDATES = 4;
+const DIRECT_RECORD_BUDGET_MS = 8000;
+const DIRECT_RECORD_ATTEMPT_MS_WITH_FALLBACK = 3000;
+
+function hasCompleteDirectRecord(request: ArticleRequest, evidence: ArticleEvidence[], records: ArticleEvidence[]): boolean {
+  // A title-only match can be ambiguous. A partial record or user-supplied
+  // field must not cause early exit, and any observed conflict stays visible.
+  if (!request.supplied.author || !records.some(({ fields }) =>
+    articleIdentityMatches(request, fields) && fields.journalName && fields.volume &&
+    fields.firstPage && (fields.year || fields.hebrewYear)
+  )) return false;
+  const resolved = resolveHebrewArticle(request, evidence);
+  return resolved.conflicts.length === 0 && isCompleteHebrewArticle(resolved) && !!resolved.fields.volume;
+}
+
 type PdfExtractor = (bytes: Uint8Array, options: IsolatedPdfOptions) => Promise<ChunkedPdfResult>;
 
 export async function fetchHebrewArticleRecords(request: ArticleRequest, results: unknown, fetchImpl: typeof fetch, trace?: ArticleTrace, extractPdf: PdfExtractor = extractPdfPagesBounded): Promise<ArticleEvidence[]> {
   if (request.kind !== "journal" || !Array.isArray(results)) return [];
   const urls = [...new Set(results.flatMap(r => r && typeof r === "object" && typeof r.url === "string" && isHebrewArticleRecordUrl(r.url) ? [r.url] : []))]
-    .sort((a, b) => Number(isNliArticleRecordUrl(b)) - Number(isNliArticleRecordUrl(a))).slice(0, 2);
+    .slice(0, DIRECT_RECORD_MAX_CANDIDATES);
   const evidence: ArticleEvidence[] = [];
-  for (const url of urls) {
+  const deadline = performance.now() + DIRECT_RECORD_BUDGET_MS;
+  for (const [index, url] of urls.entries()) {
+    const now = performance.now();
+    const remaining = deadline - now;
+    if (remaining <= 0) break;
+    const attemptMs = index + 1 < urls.length ? Math.min(DIRECT_RECORD_ATTEMPT_MS_WITH_FALLBACK, remaining) : remaining;
+    const attemptDeadline = now + attemptMs;
     trace?.("direct_attempts");
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
+    const timer = setTimeout(() => controller.abort(), Math.ceil(attemptMs));
     let response: Response | undefined;
     try {
       let current = url;
@@ -145,6 +166,9 @@ export async function fetchHebrewArticleRecords(request: ArticleRequest, results
       // Keep manual redirects: validate every hop BEFORE sending a request.
       // No cross-host redirects, including other allowlisted universities.
       for (let hop = 0; hop <= 3; hop++) {
+        if (controller.signal.aborted || performance.now() >= attemptDeadline) {
+          trace?.("direct_unreadable"); response = undefined; break;
+        }
         response = await fetchImpl(current, { redirect: "manual", signal: controller.signal, headers: { Accept: "text/html, application/pdf" } });
         if (![301, 302, 303, 307, 308].includes(response.status)) break;
         const location = response.headers.get("location");
@@ -171,7 +195,9 @@ export async function fetchHebrewArticleRecords(request: ArticleRequest, results
         trace?.("direct_pdf_attempts");
         if (!hasPdfHeader(bytes)) { trace?.("direct_pdf_failed"); trace?.("direct_unreadable"); continue; }
         try {
-          const parsed = await extractPdf(bytes, { startPage: 1, maxPages: 1, maxChars: 12000, deadlineMs: 8000, signal: controller.signal });
+          const pdfBudget = Math.floor(Math.min(deadline, attemptDeadline) - performance.now());
+          if (pdfBudget <= 0 || controller.signal.aborted) { trace?.("direct_unreadable"); continue; }
+          const parsed = await extractPdf(bytes, { startPage: 1, maxPages: 1, maxChars: 12000, deadlineMs: pdfBudget, signal: controller.signal });
           const page = parsed.pages[0];
           if (page?.page !== 1 || page.status === "error" || page.truncated || parsed.pages.length !== 1) { trace?.("direct_pdf_failed"); continue; }
           if (page.status === "empty" || !parsed.text.trim()) { trace?.("direct_pdf_no_text"); continue; }
@@ -180,9 +206,10 @@ export async function fetchHebrewArticleRecords(request: ArticleRequest, results
       } else {
         records = readHebrewArticleRecord(request, new TextDecoder().decode(bytes), current);
       }
-      if (controller.signal.aborted) { trace?.("direct_unreadable"); continue; }
+      if (controller.signal.aborted || performance.now() >= Math.min(deadline, attemptDeadline)) { trace?.("direct_unreadable"); continue; }
       trace?.(records.length ? "direct_accepted" : "direct_no_match");
       evidence.push(...records);
+      if (hasCompleteDirectRecord(request, evidence, records)) break;
     } catch (error) {
       trace?.(error instanceof Error && error.message === "pdf_boundary_body_too_large" ? "direct_body_too_large" : "direct_stream_error");
       trace?.("direct_unreadable"); /* No guessed replacement or retry. */
