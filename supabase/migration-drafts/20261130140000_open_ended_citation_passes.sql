@@ -1,4 +1,4 @@
--- Staged release. New checkout and callback routing are gated off by default.
+-- Staged: existing Takbull page and signed receiver. New checkout remains gated until cutover.
 BEGIN;
 DO $guard$ BEGIN
   IF md5(pg_get_functiondef(to_regprocedure('public._citation_trial_limited(profiles)'))) IS DISTINCT FROM '7148b4585a49001119e58a0122b593d8' THEN RAISE EXCEPTION 'Function drift: _citation_trial_limited'; END IF;
@@ -8,17 +8,7 @@ DO $guard$ BEGIN
   IF md5(pg_get_functiondef(to_regprocedure('public.settle_citation_pass_order(text,text,text,integer,text,integer,integer)'))) IS DISTINCT FROM 'c00320c1b73dfc931bf937783e4f24ba' THEN RAISE EXCEPTION 'Function drift: settle_citation_pass_order'; END IF;
   IF md5(pg_get_functiondef(to_regprocedure('public.get_citation_checkout_status()'))) IS DISTINCT FROM 'd843b85a5e6d012c9a033e543e912d06' THEN RAISE EXCEPTION 'Function drift: get_citation_checkout_status'; END IF;
 END $guard$;
-ALTER TABLE public.citation_pass_config
- ADD COLUMN open_ended_enabled boolean NOT NULL DEFAULT false,
- ADD COLUMN open_ended_page_id text,
- ADD CONSTRAINT citation_pass_config_open_ended_page_check CHECK(
-   (open_ended_page_id IS NULL OR (open_ended_page_id ~ '^[A-Za-z0-9_-]{3,40}$' AND open_ended_page_id <> page_id))
-   AND (NOT open_ended_enabled OR open_ended_page_id IS NOT NULL));
-ALTER TABLE public.citation_pass_orders
- ADD COLUMN provider_page_id text NOT NULL DEFAULT '3CxDl',
- ADD CONSTRAINT citation_pass_orders_provider_page_check CHECK(
-  provider_page_id ~ '^[A-Za-z0-9_-]{3,40}$'
-  AND ((offer_id IN ('citation_pro_v1','citation_master_v1')) = (provider_page_id <> '3CxDl')));
+ALTER TABLE public.citation_pass_config ADD COLUMN open_ended_enabled boolean NOT NULL DEFAULT false;
 ALTER TABLE public.citation_pass_orders
  DROP CONSTRAINT citation_pass_orders_offer_id_check,
  DROP CONSTRAINT citation_pass_orders_check,
@@ -314,11 +304,10 @@ CREATE OR REPLACE FUNCTION public.get_citation_checkout_status() RETURNS jsonb
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'pg_catalog', 'public' AS $$
  SELECT jsonb_build_object(
   'enabled',COALESCE((SELECT (checkout_enabled OR COALESCE(private.has_role(auth.uid(),'admin'::public.app_role),false))
-     AND settlement_enabled AND (CASE WHEN open_ended_enabled THEN open_ended_page_id IS NOT NULL ELSE page_url IS NOT NULL END)
+     AND settlement_enabled AND page_id='3CxDl' AND page_url='https://paypage.takbull.co.il/3CxDl'
      FROM public.citation_pass_config WHERE singleton),false),
   'catalogue',COALESCE((SELECT CASE WHEN open_ended_enabled THEN 'open_ended' ELSE 'legacy' END
-     FROM public.citation_pass_config WHERE singleton),'legacy'),
-  'page_id',(SELECT CASE WHEN open_ended_enabled THEN open_ended_page_id END FROM public.citation_pass_config WHERE singleton));
+     FROM public.citation_pass_config WHERE singleton),'legacy'));
 $$;
 
 CREATE OR REPLACE FUNCTION public.create_citation_pass_order(_user_id uuid, _offer_id text)
@@ -327,11 +316,12 @@ CREATE OR REPLACE FUNCTION public.create_citation_pass_order(_user_id uuid, _off
  SECURITY DEFINER
  SET search_path TO 'pg_catalog', 'public'
 AS $function$
-DECLARE o public.citation_pass_orders; c public.citation_pass_config; target_page text;
+DECLARE o public.citation_pass_orders; c public.citation_pass_config;
 BEGIN
  PERFORM public._require_usage_service();
- SELECT * INTO c FROM public.citation_pass_config WHERE singleton;
- IF NOT FOUND OR NOT c.settlement_enabled OR (NOT c.open_ended_enabled AND c.page_url IS NULL)
+ -- Serialize order creation with the approved catalogue switch.
+ SELECT * INTO c FROM public.citation_pass_config WHERE singleton FOR SHARE;
+ IF NOT FOUND OR NOT c.settlement_enabled OR c.page_id <> '3CxDl' OR c.page_url IS DISTINCT FROM 'https://paypage.takbull.co.il/3CxDl'
  OR (NOT c.checkout_enabled AND NOT COALESCE(private.has_role(_user_id,'admin'::public.app_role),false)) THEN
    RETURN jsonb_build_object('ok',false,'error','CHECKOUT_CLOSED');
  END IF;
@@ -341,16 +331,15 @@ BEGIN
  END IF;
  PERFORM 1 FROM public.profiles WHERE id=_user_id FOR UPDATE;
  IF NOT FOUND THEN RETURN jsonb_build_object('ok',false,'error','PROFILE_NOT_FOUND'); END IF;
- target_page := CASE WHEN c.open_ended_enabled THEN c.open_ended_page_id ELSE c.page_id END;
- INSERT INTO public.citation_pass_orders(user_id,offer_id,amount_ils,source_count,sources_remaining,provider_page_id)
+ INSERT INTO public.citation_pass_orders(user_id,offer_id,amount_ils,source_count,sources_remaining)
  VALUES(_user_id,_offer_id,CASE WHEN _offer_id IN ('citation_week_pass_v1','citation_pro_v1') THEN 39 ELSE 65 END,
  CASE WHEN _offer_id IN ('citation_week_pass_v1','citation_pro_v1') THEN 100 ELSE 250 END,
- CASE WHEN _offer_id IN ('citation_week_pass_v1','citation_pro_v1') THEN 100 ELSE 250 END,target_page) RETURNING * INTO o;
- RETURN jsonb_build_object('ok',true,'reference',o.reference,'page_url',CASE WHEN c.open_ended_enabled THEN 'https://paypage.takbull.co.il/' || target_page ELSE c.page_url END,'order_id',o.id);
+ CASE WHEN _offer_id IN ('citation_week_pass_v1','citation_pro_v1') THEN 100 ELSE 250 END) RETURNING * INTO o;
+ RETURN jsonb_build_object('ok',true,'reference',o.reference,'page_url',c.page_url,'order_id',o.id);
 END;
 $function$;
 
-CREATE FUNCTION public.settle_citation_pass_order_for_page(_page_id text, _reference text, _transaction_id text, _order_number text, _amount_ils integer, _currency text, _order_status integer, _status_code integer)
+CREATE OR REPLACE FUNCTION public.settle_citation_pass_order(_reference text, _transaction_id text, _order_number text, _amount_ils integer, _currency text, _order_status integer, _status_code integer)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -365,8 +354,7 @@ BEGIN
  IF NOT FOUND OR NOT c.settlement_enabled THEN RETURN jsonb_build_object('ok',false,'disabled',true); END IF;
  IF _reference IS NULL OR _reference !~ '^rlx_[0-9a-f]{32}$' OR _transaction_id IS NULL OR _transaction_id !~ '^[1-9][0-9]{0,19}$'
  OR _order_number IS NULL OR _order_number !~ '^[1-9][0-9]{0,19}$' OR (_order_status IS NULL OR _order_status NOT IN (2,3)) OR _status_code IS DISTINCT FROM 0
- OR _amount_ils IS NULL OR _amount_ils NOT IN (39,65) OR (_currency IS NOT NULL AND _currency<>'ILS') OR c.currency<>'ILS'
- OR (_page_id IS DISTINCT FROM c.page_id AND _page_id IS DISTINCT FROM c.open_ended_page_id) OR _page_id IS NULL THEN
+ OR _amount_ils IS NULL OR _amount_ils NOT IN (39,65) OR (_currency IS NOT NULL AND _currency<>'ILS') OR c.currency<>'ILS' OR c.page_id<>'3CxDl' THEN
    RETURN jsonb_build_object('ok',false,'error','PAYMENT_REJECTED');
  END IF;
  SELECT user_id INTO uid FROM public.citation_pass_orders WHERE reference=_reference;
@@ -375,7 +363,6 @@ BEGIN
  PERFORM 1 FROM public.profiles WHERE id=uid FOR UPDATE;
  SELECT * INTO o FROM public.citation_pass_orders WHERE reference=_reference AND user_id=uid FOR UPDATE;
  IF NOT FOUND THEN RETURN jsonb_build_object('ok',false,'error','ORDER_NOT_FOUND'); END IF;
- IF o.provider_page_id IS DISTINCT FROM _page_id THEN RETURN jsonb_build_object('ok',false,'error','PAYMENT_PAGE_MISMATCH'); END IF;
 
  -- A later notification may acknowledge the exact settled purchase but must
  -- never resize or reissue a settled pass, even if ids match.
@@ -406,18 +393,6 @@ EXCEPTION WHEN unique_violation THEN
  RETURN jsonb_build_object('ok',false,'error','TRANSACTION_ALREADY_USED');
 END;
 $function$;
-
-REVOKE ALL ON FUNCTION public.settle_citation_pass_order_for_page(text,text,text,text,integer,text,integer,integer) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.settle_citation_pass_order_for_page(text,text,text,text,integer,text,integer,integer) TO service_role;
-
--- Preserve the existing signed legacy receiver without accepting its key for the new page.
-CREATE OR REPLACE FUNCTION public.settle_citation_pass_order(_reference text, _transaction_id text, _order_number text, _amount_ils integer, _currency text, _order_status integer, _status_code integer)
-RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'pg_catalog', 'public' AS $$
-BEGIN
- PERFORM public._require_usage_service();
- RETURN public.settle_citation_pass_order_for_page('3CxDl',_reference,_transaction_id,_order_number,_amount_ils,_currency,_order_status,_status_code);
-END;
-$$;
 
 CREATE OR REPLACE FUNCTION public.get_citation_pass_status()
  RETURNS jsonb

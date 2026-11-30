@@ -39,21 +39,14 @@ export function readTakbullPagePayment(value: unknown): TakbullPagePayment | nul
     currency: has("Currency") ? "ILS" : null, orderStatus: o.OrderStatus, statusCode: 0, offerId };
 }
 
-export const TAKBULL_LEGACY_PAGE_ID = "3CxDl";
-export function isOpenEndedTakbullPageId(value: unknown): value is string {
-  return typeof value === "string" && /^[A-Za-z0-9_-]{3,40}$/.test(value) && value !== TAKBULL_LEGACY_PAGE_ID;
-}
-
 /** The configured owner-supplied URL, never a guessed payment route. */
-export function pageCheckoutUrl(pageUrl: unknown, reference: unknown, pageId = TAKBULL_LEGACY_PAGE_ID): string | null {
+export function pageCheckoutUrl(pageUrl: unknown, reference: unknown): string | null {
   if (typeof pageUrl !== "string" || typeof reference !== "string" || !/^rlx_[0-9a-f]{32}$/.test(reference)) return null;
   try {
     const url = new URL(pageUrl);
-    if (pageId !== TAKBULL_LEGACY_PAGE_ID && (!isOpenEndedTakbullPageId(pageId) ||
-        url.origin !== "https://paypage.takbull.co.il" || url.pathname !== `/${pageId}`)) return null;
     if (url.protocol !== "https:" || url.username || url.password || url.port || url.hash || url.search ||
         !(url.hostname === "takbull.co.il" || url.hostname.endsWith(".takbull.co.il")) ||
-        url.pathname.split("/").filter(Boolean).at(-1) !== pageId) return null;
+        url.pathname.split("/").filter(Boolean).at(-1) !== "3CxDl") return null;
     url.searchParams.set("c_id", reference);
     return url.href;
   } catch { return null; }

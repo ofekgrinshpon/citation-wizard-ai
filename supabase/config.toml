@@ -58,6 +58,3 @@ verify_jwt = false
 
 [functions.citation-pass-checkout]
 verify_jwt = false
-
-[functions.takbull-open-ended-webhook]
-verify_jwt = false

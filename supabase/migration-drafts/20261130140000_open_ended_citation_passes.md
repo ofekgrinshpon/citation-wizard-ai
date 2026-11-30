@@ -1,9 +1,12 @@
-# Staged release: Pro / Master packs
+# Staged release: Pro / Master on the existing Takbull page
 
-Pro: ₪39 for 100 citations. Master: ₪65 for 250 citations. No term. Do not run this migration against production without release approval. Older pending orders and balances keep their terms.
+Pro: ₪39 for 100 citations. Master: ₪65 for 250 citations. No time limit.
+The verified existing checkout page (3CxDl) already shows the new names and source counts.
+Preserve the exact URL, signed callback, order references, and amount mapping. No new provider configuration or separate callback is required by this draft.
 
-1. Prepare a **different**, dedicated Takbull payment page. Confirm prices, package names, ILS, the signed callback format and that the page forwards the exact server-supplied c_id as ExternalCustomerId. Point it to takbull-open-ended-webhook. Do not replace the old page or receiver.
-2. In a staging project or provider test mode, install the guarded SQL and the checkout and new webhook functions. Configure the actual page ID and separate signing key in the new function's server settings. Keep the old key, endpoint and page unchanged. The new endpoint stays disabled unless explicitly enabled. It does not log the payload.
-3. Test each amount, activation only after payment, duplicate delivery, wrong signature/reference/page, late settlement on each generation, and debit/refund/remaining balance. Verify the provider's checkout localization and the return path do not promise a timed package.
-4. For approved production cutover only, apply the guarded SQL with the new catalogue still off, deploy the two functions, and verify the signed callback path. Set the verified open_ended_page_id and enable open_ended_enabled when coordinating the UI/terms rollout. Do not publish the UI before the new page is verified. No checkout or grant should rely on the payment return page.
-5. To stop new sales after cutover, turn off the new catalogue, not settlement. Keep the page ID, signature key, and receiver for outstanding payment events. Already granted balances are not modified. The old UI can only create legacy orders when the legacy catalogue is selected.
+- Apply the guarded migration only after release approval. The new catalogue starts off. Do not treat a checkout label as proof of a granted balance.
+- Coordinate the cutover with the application and terms. Keep already settled legacy orders unchanged. A legacy pending order remains on its legacy terms unless a separate cutover policy explicitly upgrades unpaid orders opened on the same page; resolve this before release, because old references can see the new copy. Do not blindly cancel or discard pending payment callbacks.
+- Verify in staging: both amounts, correct checkout reference on signed payment, duplicate, amount selection, active balance, and debit/refund. In production, do not make a real charge without separate consent.
+- Turning the new catalogue off must not revoke purchased balances or block signed late settlement. Keep the same receiver and pause new sales rather than returning customers to a mismatched catalogue.
+
+Optional separate cutover draft: 20261130140001_open_ended_cutover.sql. It upgrades only still-unsettled legacy orders to the better terms the existing page now advertises, preserving identity, price, and quota; it does not modify settled balances. Do not apply without approval covering that policy.

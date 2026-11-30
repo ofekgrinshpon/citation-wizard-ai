@@ -4,7 +4,7 @@
  * Authenticated checkout creates a unique pending order; it never grants access.
  */
 import { findCitationPassOffer } from "../_shared/citationPassOffers.ts";
-import { isOpenEndedTakbullPageId, pageCheckoutUrl, TAKBULL_LEGACY_PAGE_ID } from "../_shared/takbullPagePayment.ts";
+import { pageCheckoutUrl } from "../_shared/takbullPagePayment.ts";
 
 export const ALLOWED_ORIGINS: readonly string[] = Object.freeze([
   "https://relexlm.com",
@@ -19,7 +19,7 @@ export const BODY_TIME_CAP_MS = 3000;
 export interface CheckoutDeps {
   /** Must verify the bearer token with the auth server (auth.getUser), never decode locally. */
   getUser: (authorization: string) => Promise<{ id: string } | null>;
-  getConfig?: (authorization: string) => Promise<{ enabled: boolean; pageUrl: string | null; openEndedPageId?: string; openEndedPageUrl?: string }>;
+  getConfig?: (authorization: string) => Promise<{ enabled: boolean; pageUrl: string | null }>;
   createOrder?: (userId: string, offerId: string) => Promise<{ reference: string; orderId: string; pageUrl: string } | null>;
   timeCapMs?: number;
 }
@@ -120,13 +120,9 @@ export async function handleCitationPassCheckout(req: Request, deps: CheckoutDep
 
   try {
     const config = await deps.getConfig?.(authorization);
-    const openEnded = offer.term.unit === "unlimited";
-    const pageId = openEnded ? config?.openEndedPageId : TAKBULL_LEGACY_PAGE_ID;
-    const pageUrl = openEnded ? config?.openEndedPageUrl : config?.pageUrl;
-    if (config?.enabled === true && pageId && (!openEnded || isOpenEndedTakbullPageId(pageId)) && deps.createOrder &&
-        pageCheckoutUrl(pageUrl, `rlx_${"a".repeat(32)}`, pageId)) {
+    if (config?.enabled === true && deps.createOrder && pageCheckoutUrl(config.pageUrl, `rlx_${"a".repeat(32)}`)) {
       const order = await deps.createOrder(user.id, offer.id);
-      const checkoutUrl = order && order.pageUrl === pageUrl ? pageCheckoutUrl(order.pageUrl, order.reference, pageId) : null;
+      const checkoutUrl = order?.pageUrl === config.pageUrl ? pageCheckoutUrl(order.pageUrl, order.reference) : null;
       if (!order || !checkoutUrl) return json(origin, 503, { error: "CHECKOUT_UNAVAILABLE" });
       return json(origin, 200, { checkoutUrl, orderId: order.orderId, offerId: offer.id });
     }

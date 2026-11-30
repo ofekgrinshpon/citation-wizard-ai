@@ -172,29 +172,8 @@ describe("takbull-hosted-webhook (closed)", () => {
   });
 });
 
-describe("no-expiry checkout stays isolated from the legacy payment page", () => {
-  const getUser = okUser();
-  const reference = `rlx_${"a".repeat(32)}`;
-  const newPage = "https://paypage.takbull.co.il/NewPage1";
-  const oldPage = "https://paypage.takbull.co.il/3CxDl";
-  const request = (id = "citation_pro_v1") => req({ body: JSON.stringify({ offerId: id }) });
-  const newConfig = { enabled: true, pageUrl: oldPage, openEndedPageId: "NewPage1", openEndedPageUrl: newPage };
-  it("cannot use an enabled legacy page for a new package or grant before payment", async () => {
-    const createOrder = vi.fn();
-    const res = await handleCitationPassCheckout(request(), { getUser, getConfig: async () => ({ enabled: true, pageUrl: oldPage }), createOrder });
-    expect(res.status).toBe(503);
-    expect(createOrder).not.toHaveBeenCalled();
-    expect(await res.json()).toMatchObject({ activated: false });
-  });
-  it.each(["citation_pro_v1", "citation_master_v1"])("opens the pinned new page for %s", async offerId => {
-    const createOrder = vi.fn(async () => ({ reference, orderId: "local", pageUrl: newPage }));
-    const res = await handleCitationPassCheckout(request(offerId), { getUser, getConfig: async () => newConfig, createOrder });
-    expect(await res.json()).toMatchObject({ checkoutUrl: `${newPage}?c_id=${reference}`, offerId, activated: false });
-    expect(createOrder.mock.calls).toHaveLength(1);
-  });
-  it("fails closed on a stale or wrong order page", async () => {
-    const res = await handleCitationPassCheckout(request(), { getUser, getConfig: async () => newConfig,
-      createOrder: async () => ({ reference, orderId: "local", pageUrl: oldPage }) });
-    expect(res.status).toBe(503);
-  });
+it.each([["citation_pro_v1",39,100],["citation_master_v1",65,250]])("understands %s without opening an unconfigured checkout", async (offerId, priceIls, sourceCount) => {
+  const { res, body } = await call(req({ body: JSON.stringify({ offerId }) }));
+  expect(res.status).toBe(503);
+  expect(body).toMatchObject({ activated: false, offer: { id: offerId, priceIls, sourceCount, term: { unit: "unlimited" } } });
 });
