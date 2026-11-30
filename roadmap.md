@@ -1,5 +1,11 @@
 # Roadmap — research → memo → draft handoff (legal-research-v2)
 
+## Hebrew article real-layout readers + unverified suggestion (2026-11-30, local only)
+- [x] Page-one running header (first 3 lines above the title), one author-bearing table/list despite page chrome, English author names via strict consonant-skeleton matching (full names only, Hebrew name kept).
+- [x] Unverified search suggestion shown under an incomplete chat citation only, never filling the citation; same-work proposal only.
+- [x] 370 article tests passed, 1 skipped (Node environment; jsdom canvas binding missing).
+- [ ] Deploy citation-chat and live-check Adar, Friedmann, Peled, Birnhack — needs separate owner authorization.
+
 ## Hebrew article redirect/PDF reading (2026-11-30, local only)
 - [x] Follow at most three validated same-host academic redirects; preserve final-source provenance and the existing two-discovered-URL budget. Admit discovery URLs from search_results and citations, not their generated facts.
 - [x] Download complete PDFs only up to 512 KiB (never a truncated prefix); parse page 1 through the existing isolated worker, within the acquisition deadline. No OCR, retries, PDF metadata evidence, changed search logic or relaxed identity; unsupported/ambiguous headers stay incomplete.

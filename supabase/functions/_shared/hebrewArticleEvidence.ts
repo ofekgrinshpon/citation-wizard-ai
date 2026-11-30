@@ -623,3 +623,29 @@ export function newHebrewArticleTelemetry() {
     },
   };
 }
+
+/** Unverified suggestion shown beside an incomplete citation, never inside it.
+ * Only the search proposal's values for fields still missing are used; the
+ * proposal must name the same work, and conflicting fields stay out. The
+ * citation itself, its provenance and its completeness are unchanged. */
+export function unverifiedHebrewArticleSuggestion(result: ArticleResolution, proposed: Record<string, unknown>): string | undefined {
+  if (result.request.kind !== "journal" || isCompleteHebrewArticle(result)) return undefined;
+  const value = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v > 0 ? String(v) : clean(v);
+  const identity = { author: value(proposed.author), articleTitle: value(proposed.articleTitle || proposed.title) };
+  if (!articleIdentityMatches(result.request, identity)) return undefined;
+  const fields: ArticleFields = { ...result.fields };
+  if (!fields.author) fields.author = identity.author;
+  if (!fields.articleTitle) fields.articleTitle = identity.articleTitle;
+  let added = false;
+  for (const field of ["journalName", "volume", "notebook", "firstPage", "year", "hebrewYear"] as const) {
+    const v = value(proposed[field]);
+    if (fields[field] || result.conflicts.includes(field) || !v) continue;
+    if (field === "firstPage" && !/^\d{1,5}$/.test(v)) continue;
+    if (field === "year" && !/^(?:19|20)\d{2}$/.test(v)) continue;
+    fields[field] = v; added = true;
+  }
+  if (!added) return undefined;
+  const suggestion = { ...result, fields, conflicts: [] };
+  if (!isCompleteHebrewArticle(suggestion)) return undefined;
+  return renderHebrewArticle(suggestion);
+}

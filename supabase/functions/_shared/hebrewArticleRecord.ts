@@ -3,6 +3,7 @@ import { extractPdfPagesBounded, type IsolatedPdfOptions } from "./pdfExtraction
 import { hasPdfHeader, readBoundedBody } from "./pdfExtractionProtocol.ts";
 import type { ChunkedPdfResult } from "./largePdfChunkedExtract.ts";
 import { readHebrewArticleFirstPage } from "./hebrewArticlePdf.ts";
+import { bindLatinAuthor } from "./hebrewArticleLatinAuthor.ts";
 
 const decode = (text: string) => text.replace(/&(?:amp|quot|apos|lt|gt|nbsp);|&#(?:x[\da-f]+|\d+);/gi, value => {
   const named: Record<string, string> = { "&amp;": "&", "&quot;": '"', "&apos;": "'", "&lt;": "<", "&gt;": ">", "&nbsp;": " " };
@@ -34,19 +35,25 @@ export function readHebrewArticleRecord(request: ArticleRequest, html: string, s
     const entries = [...new Set(values.get(key) || [])];
     return entries.length === 1 ? entries[0] : undefined;
   };
-  const fields: ArticleFields = { articleTitle: one("citation_title"), author: (values.get("citation_author") || []).join(" ו") || undefined,
+  const latinAuthors = values.get("citation_author") || [];
+  const metaAuthor = latinAuthors.some(a => /[א-ת]/.test(a)) ? latinAuthors.join(" ו") : latinAuthors.join(" and ");
+  const fields: ArticleFields = { articleTitle: one("citation_title"), author: metaAuthor || undefined,
     journalName: one("citation_journal_title"), volume: one("citation_volume"), notebook: one("citation_issue"), firstPage: one("citation_firstpage") };
   const date = one("citation_publication_date") || one("citation_date");
   if (date && /^(?:19|20)\d{2}(?:$|[-/])/.test(date)) fields.year = date.slice(0, 4);
   if (fields.firstPage && !/^\d{1,5}$/.test(fields.firstPage)) delete fields.firstPage;
+  Object.assign(fields, bindLatinAuthor(request.supplied.author, fields));
   const metaMatches = articleDirectRecordCandidate(request, fields);
   const metaEvidence: ArticleEvidence[] = metaMatches ? [{ fields, sourceUrl, quote: JSON.stringify(Object.fromEntries(values)), origin: "direct_record" }] : [];
   if (metaMatches && fields.journalName && fields.volume && fields.firstPage && fields.year) return metaEvidence;
 
   // Structured publication tables are read only when the page heading and an
   // explicit author row bind them to this article. A second table is ambiguous.
-  const tables = html.match(/<table\b[^>]*>[\s\S]*?<\/table>/gi) || [];
-  const lists = html.match(/<dl\b[^>]*>[\s\S]*?<\/dl>/gi) || [];
+  // Page chrome (menus, footers) may hold other tables/lists; only blocks with
+  // an explicit author row are publication records, and exactly one may exist.
+  const authorRow = /<t[dh]\b[^>]*>\s*(?:מחבר|מחברים|מאת|authors?)\s*:?\s*<\/t[dh]>|<dt\b[^>]*>\s*(?:מחבר|מחברים|מאת|authors?)\s*:?\s*<\/dt>/i;
+  const tables = (html.match(/<table\b[^>]*>[\s\S]*?<\/table>/gi) || []).filter(t => authorRow.test(t));
+  const lists = (html.match(/<dl\b[^>]*>[\s\S]*?<\/dl>/gi) || []).filter(l => authorRow.test(l));
   if (tables.length + lists.length !== 1) return metaEvidence;
   const heading = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1];
   const tableFields: ArticleFields = { ...(metaMatches ? fields : {}), articleTitle: heading ? textOnly(heading) : fields.articleTitle };
@@ -64,6 +71,7 @@ export function readHebrewArticleRecord(request: ArticleRequest, html: string, s
     if (tableFields[key] && tableFields[key] !== value) return [];
     tableFields[key] = value;
   }
+  if (tableFields.author) tableFields.author = bindLatinAuthor(request.supplied.author, { author: tableFields.author }).author;
   return articleDirectRecordCandidate(request, tableFields) ? [{ fields: tableFields, sourceUrl, quote: textOnly(source), origin: "direct_record" }] : metaEvidence;
 }
 
@@ -97,7 +105,8 @@ function readNliArticleMetadata(request: ArticleRequest, html: string, sourceUrl
       });
       if (!authors.length || authors.some(a => !a)) continue;
       let part = object(article.isPartOf);
-      const fields: ArticleFields = { articleTitle: scalar(article.headline) || scalar(article.name), author: authors.join(" ו") };
+      const joined = authors.some(a => /[א-ת]/.test(a!)) ? authors.join(" ו") : authors.join(" and ");
+      const fields: ArticleFields = bindLatinAuthor(request.supplied.author, { articleTitle: scalar(article.headline) || scalar(article.name), author: joined });
       if (part && hasType(part, "PublicationIssue")) {
         fields.notebook = scalar(part.issueNumber);
         part = object(part.isPartOf);

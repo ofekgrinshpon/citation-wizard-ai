@@ -29,7 +29,7 @@ import { accountForLocalCitation, trialQuotaReachedMessage, trialQuotaUnavailabl
 import { useProjects } from "@/hooks/useProjects";
 import { useActivityLog } from "@/hooks/useActivityLog";
 import { normalizeAbbreviations, detectSourceType, SOURCE_TYPE_LABELS, type SourceType, RULE_REFERENCES } from "@/data/abbreviations";
-import { validateAIResponse, validateHebrewArticleResponse, buildEnginePromptHint, getEngineRuleReference, getMissingFieldsSummary } from "@/lib/citationValidation";
+import { validateAIResponse, validateHebrewArticleResponse, buildEnginePromptHint, getEngineRuleReference, getMissingFieldsSummary, UNVERIFIED_ARTICLE_SUGGESTION_LABEL } from "@/lib/citationValidation";
 import { resolveSourceType } from "@/lib/sourceTypeClassifier";
 import { isForeignTreatyText } from "@/lib/foreignTreaty";
 import { newTelemetryBatch, sourceTelemetry, telemetryBody, reportZeroWork, type CostTelemetry } from "@/lib/costTelemetry";
@@ -457,6 +457,8 @@ const Index = () => {
         const validation = validateHebrewArticleResponse(data.content, canonicalRaw, data.hebrewArticleValidation);
         const summary = getMissingFieldsSummary(validation.effectiveSourceType ?? "article", validation.missingFields);
         if (summary && !/⚠️/.test(reply)) reply += `\n⚠️ ${summary}`;
+        const suggestion = typeof data?.hebrewArticleSuggestion === "string" ? data.hebrewArticleSuggestion.trim() : "";
+        if (suggestion && validation.missingFields.length) reply += `\n${UNVERIFIED_ARTICLE_SUGGESTION_LABEL}\n${suggestion}`;
       }
       const safety = resolved.kind === "terminal" && resolved.origin === "safety";
       if (!completed) {

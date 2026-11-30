@@ -1,3 +1,4 @@
+import { bindLatinAuthor } from "./hebrewArticleLatinAuthor.ts";
 import { articleDirectRecordCandidate, articleHeaderFields, articleIdentityMatches, articlePublicationHeader, type ArticleEvidence, type ArticleFields, type ArticleRequest } from "./hebrewArticleEvidence.ts";
 
 /** Digital page-one text only. Embedded PDF metadata is never evidence.
@@ -28,7 +29,7 @@ export function readHebrewArticleFirstPage(request: ArticleRequest, text: string
         if (titleLines.length !== width) continue;
         const articleTitle = titleLines.join(" ").replace(/\s*\*+$/, "");
         if (/["״;]/.test(articleTitle)) continue;
-        const fields = { author, articleTitle };
+        const fields = bindLatinAuthor(request.supplied.author, { author, articleTitle });
         if (articleIdentityMatches(request, fields)) candidates.push({ fields, start: before ? i - width : i, end: before ? i : i + width });
       }
     }
@@ -41,7 +42,12 @@ export function readHebrewArticleFirstPage(request: ArticleRequest, text: string
     // headers cannot overwrite one another or donate a synthetic tuple.
     // Only an adjacent publication header can donate a tuple. References and
     // isolated journal mentions farther down page one are not header evidence.
-    const publications = identity === labeled ? [] : lines.slice(Math.max(0, candidate.start - 1), candidate.end + 2).map(articlePublicationHeader).filter(f => f.journalName);
+    // The page-one running header (first three lines, above the title) is
+    // the article's own header. Body lines below stay excluded.
+    const top = candidate.start > 0 ? lines.slice(0, Math.min(3, candidate.start)) : [];
+    const window = lines.slice(Math.max(0, candidate.start - 1), candidate.end + 2);
+    const publicationLines = [...new Set([...top, ...window])];
+    const publications = identity === labeled ? [] : publicationLines.map(articlePublicationHeader).filter(f => f.journalName);
     const fields = { ...identity, ...(identity === labeled ? labeled : {}) };
     for (const publication of publications.length ? publications : [{}]) {
       const bound = { ...publication, ...fields };

@@ -655,3 +655,6 @@ export function validateHebrewArticleResponse(content: string, rawInput: string,
   return { isComplete: missingFields.length === 0, missingFields, primaryRule: ruleSet.primaryRule,
     ruleTitle: ruleSet.ruleTitle, template: ruleSet.template, ruleSet, effectiveSourceType: "article" };
 }
+
+/** Shown above a search-suggested article citation that no source verified. */
+export const UNVERIFIED_ARTICLE_SUGGESTION_LABEL = "💡 הצעה מסקירת רשת, לא אומתה במקור. יש לבדוק לפני שימוש:";

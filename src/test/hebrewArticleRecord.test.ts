@@ -91,11 +91,10 @@ describe("source-bound Hebrew journal completion", () => {
     expect(r.fields.firstPage).toBe("489");
     expect(r.conflicts).toContain("firstPage");
   });
-  it("prioritizes NLI reads without adding to the two-page budget", async () => {
+  it("reads candidates in search order without boosting NLI, up to the candidate limit", async () => {
     const fetcher = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(html(f), { headers: { "Content-Type": "text/html" } }));
     await fetchHebrewArticleRecords(req(), [{ url }, { url: "https://law.huji.ac.il/article/example" }, { url: nli }], fetcher as typeof fetch);
-    expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(fetcher.mock.calls[0][0]).toBe(nli);
+    expect(fetcher.mock.calls.map(c => c[0])).toEqual([url, "https://law.huji.ac.il/article/example", nli]);
   });
   it.each(fixtures)("reads separate fields for $author without generated publication JSON", f => {
     const r = resolved(`${f.author} "${f.title}"`, html(f));

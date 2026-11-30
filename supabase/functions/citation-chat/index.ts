@@ -104,7 +104,7 @@ import { authorizeCitationDiagnostic, isCitationDiagnosticPreflight, CITATION_DI
 import { normalizeEditorPlacement } from "../_shared/articleCitationValidator.ts";
 import {
   articleRawInput, createHebrewArticleRequest, collectHebrewArticleEvidence, groundedHebrewJournalFallback,
-  resolveHebrewArticle, renderHebrewArticle, isCompleteHebrewArticle, newHebrewArticleTelemetry,
+  resolveHebrewArticle, renderHebrewArticle, isCompleteHebrewArticle, newHebrewArticleTelemetry, unverifiedHebrewArticleSuggestion,
   cachedHebrewArticleEvidence, hebrewArticlePresentationFields,
   type ArticleEvidence,
 } from "../_shared/hebrewArticleEvidence.ts";
@@ -3918,6 +3918,7 @@ isCombinedVersion=true אם החוק הוא בנוסח משולב.`,
     // the generic free-form formatter may supply or overwrite these fields.
     if (articleRequest) {
       const telemetry = articleRequest.kind === "journal" ? newHebrewArticleTelemetry() : undefined;
+      let articleSuggestionSource: Record<string, unknown> = {};
       const PERPLEXITY_API_KEY = Deno.env.get("PERPLEXITY_API_KEY");
       if (!hasVerifiedCandidates && PERPLEXITY_API_KEY) {
         try {
@@ -3935,8 +3936,10 @@ ${articleRequest.kind === "journal" ? "חפש רשומת פרסום של המא�
           telemetry?.retrieval("primary", artData?.search_results, artData?.citations);
           const json = artData?.choices?.[0]?.message?.content?.match(/\{[\s\S]*\}/)?.[0];
           let proposed: Record<string, unknown> = {};
+          articleSuggestionSource = proposed;
           if (json) {
             try { proposed = JSON.parse(json.replace(/([\u0590-\u05FF])"([\u0590-\u05FF])/g, "$1\u05F4$2")); } catch { /* Keep supplied fields on malformed provider output. */ }
+            articleSuggestionSource = proposed;
           }
           // Read direct records before deciding whether snippets suffice.
           // A complete but wrong secondary reference cannot suppress this read.
@@ -3983,9 +3986,12 @@ ${articleRequest.kind === "journal" ? "חפש רשומת פרסום של המא�
       // calls on this path. The existing usage reservation above is unchanged.
       const articleResolution = resolveHebrewArticle(articleRequest, articleEvidence);
       const content = articleContent();
+      let hebrewArticleSuggestion: string | undefined;
+      try { hebrewArticleSuggestion = unverifiedHebrewArticleSuggestion(articleResolution, articleSuggestionSource); } catch { /* Optional hint only. */ }
       try { telemetry?.emitIfIncomplete(articleResolution, console.info); } catch { /* Logging must not block the response. */ }
       return completeResponse(new Response(JSON.stringify({ content,
         hebrewArticleValidation: buildHebrewArticleValidation(articleRequest.raw, content, hebrewArticlePresentationFields(articleResolution)),
+        ...(hebrewArticleSuggestion ? { hebrewArticleSuggestion } : {}),
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       }), isCompleteHebrewArticle(articleResolution) && !articleResolution.authorInitialOnly ? "article" : "never");
