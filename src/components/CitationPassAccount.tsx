@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/hooks/useAuth";
 import { useCitationCheckoutReady, useCitationPasses } from "@/hooks/useCitationPasses";
 import { startCitationPassCheckout, type CitationPassStatus } from "@/lib/citationPassClient";
-import { CITATION_OFFERS, type CitationOfferId } from "@/lib/citationOffers";
+import { ALL_CITATION_OFFERS, type CitationOfferId } from "@/lib/citationOffers";
 import { Button } from "@/components/ui/button";
 import { CitationPlanOffers } from "@/components/CitationPlanOffers";
 import { passSourcesRemaining, unexpiredSettledCitationPasses } from "@/lib/citationPassHeader";
@@ -15,7 +15,7 @@ const STATUS: Record<CitationPassStatus["status"], string> = {
 
 type PassState = ReturnType<typeof useCitationPasses>;
 const formatExpiry = (value: string) => new Date(value).toLocaleDateString("he-IL", { timeZone: "Asia/Jerusalem" });
-const passOffer = (pass: CitationPassStatus) => CITATION_OFFERS.find(offer => offer.id === pass.offerId);
+const passOffer = (pass: CitationPassStatus) => ALL_CITATION_OFFERS.find(offer => offer.id === pass.offerId);
 
 export function PurchasedCitationPassSummary({ passes }: { passes: CitationPassStatus[] }) {
   const current = unexpiredSettledCitationPasses(passes);

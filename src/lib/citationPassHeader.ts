@@ -7,10 +7,10 @@ export function passSourcesRemaining(pass: CitationPassStatus): number {
   return Math.max(0, total - Math.round(pass.usedRatio * total));
 }
 
-/** Only settled passes still within their purchased term, even if their quota is spent. */
+/** Settled passes within their purchased term, or settled no-expiry passes. */
 export function unexpiredSettledCitationPasses(passes: CitationPassStatus[], now = Date.now()) {
   return passes.filter(p => (p.status === "active" || p.status === "exhausted") &&
-    p.expiresAt !== null && Date.parse(p.expiresAt) > now);
+    (p.expiresAt !== null ? Date.parse(p.expiresAt) > now : findCitationPassOffer(p.offerId)?.term.unit === "unlimited"));
 }
 
 export function sidebarCitationPassLabel(passes: CitationPassStatus[], now = Date.now()): string | null {
@@ -20,7 +20,8 @@ export function sidebarCitationPassLabel(passes: CitationPassStatus[], now = Dat
   const single = active[0] ?? settled[0];
   if (!single) return null;
   if (active.length === 0 && settled.length > 1) return "מכסת החבילות נוצלה";
-  const label = single.offerId === "citation_week_pass_v1" ? "חבילה שבועית" : "חבילה חודשית";
+  const label = { citation_week_pass_v1: "חבילה שבועית", citation_month_pass_v1: "חבילה חודשית",
+    citation_pro_v1: "חבילת פרו", citation_master_v1: "חבילת מאסטר" }[single.offerId];
   return active.length ? `${label} פעילה` : `${label} · המכסה נוצלה`;
 }
 

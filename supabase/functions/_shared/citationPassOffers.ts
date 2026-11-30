@@ -7,10 +7,11 @@
  */
 export type CitationPassTerm =
   | { readonly unit: "day"; readonly count: 7 }
-  | { readonly unit: "calendar_month"; readonly count: 1 };
+  | { readonly unit: "calendar_month"; readonly count: 1 }
+  | { readonly unit: "unlimited" };
 
 export interface CitationPassOffer {
-  readonly id: "citation_week_pass_v1" | "citation_month_pass_v1";
+  readonly id: "citation_week_pass_v1" | "citation_month_pass_v1" | "citation_pro_v1" | "citation_master_v1";
   readonly priceIls: number;
   readonly currency: "ILS";
   readonly sourceCount: number;
@@ -24,6 +25,10 @@ export const CITATION_PASS_OFFERS: readonly CitationPassOffer[] = Object.freeze(
     term: Object.freeze({ unit: "day", count: 7 }), billing: "one_time", autoRenew: false }),
   Object.freeze({ id: "citation_month_pass_v1", priceIls: 65, currency: "ILS", sourceCount: 250,
     term: Object.freeze({ unit: "calendar_month", count: 1 }), billing: "one_time", autoRenew: false }),
+  Object.freeze({ id: "citation_pro_v1", priceIls: 39, currency: "ILS", sourceCount: 100,
+    term: Object.freeze({ unit: "unlimited" }), billing: "one_time", autoRenew: false }),
+  Object.freeze({ id: "citation_master_v1", priceIls: 65, currency: "ILS", sourceCount: 250,
+    term: Object.freeze({ unit: "unlimited" }), billing: "one_time", autoRenew: false }),
 ] as const);
 
 export type CitationPassOfferId = CitationPassOffer["id"];

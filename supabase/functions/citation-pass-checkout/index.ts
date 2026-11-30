@@ -22,7 +22,9 @@ Deno.serve(async (req) => {
       const { data: readiness, error: readinessError } = await authenticated.rpc("get_citation_checkout_status");
       const { data, error } = await service.from("citation_pass_config").select("checkout_enabled,settlement_enabled,page_url").eq("singleton", true).single();
       if (error || readinessError) throw new Error("CONFIG_UNAVAILABLE");
-      return { enabled: readiness?.enabled === true && data.settlement_enabled === true, pageUrl: data.page_url };
+      const openEndedPageId = readiness?.catalogue === "open_ended" && typeof readiness?.page_id === "string" ? readiness.page_id : undefined;
+      return { enabled: readiness?.enabled === true && data.settlement_enabled === true, pageUrl: data.page_url,
+        openEndedPageId, openEndedPageUrl: openEndedPageId ? `https://paypage.takbull.co.il/${openEndedPageId}` : undefined };
     },
     createOrder: async (userId, offerId) => {
       const { data, error } = await service.rpc("create_citation_pass_order", { _user_id: userId, _offer_id: offerId });

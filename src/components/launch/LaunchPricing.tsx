@@ -1,4 +1,4 @@
-import { CITATION_CHECKOUT_NOT_OPEN, CITATION_OFFERS, CITATION_ONE_TIME_DISCLOSURE } from "@/lib/citationOffers";
+import { CITATION_CHECKOUT_NOT_OPEN, CITATION_OFFERS } from "@/lib/citationOffers";
 import { Button } from "@/components/ui/button";
 
 export function LaunchPricing({ enabled = false, onSignIn }: { enabled?: boolean; onSignIn?: () => void } = {}) {
@@ -19,7 +19,6 @@ export function LaunchPricing({ enabled = false, onSignIn }: { enabled?: boolean
         ))}
       </div>
       <div className="max-w-2xl mx-auto text-center text-sm text-muted-foreground space-y-2">
-        <p>{CITATION_ONE_TIME_DISCLOSURE}</p>
         <p>המכסה המתוכננת נספרת לפי מקורות, לא לפי מסמכים.</p>
         <p>הורדה חוזרת או הטמעה של תוצאה קיימת לא אמורות לצרוך מקור נוסף.</p>
         {!enabled && <p>{CITATION_CHECKOUT_NOT_OPEN}</p>}

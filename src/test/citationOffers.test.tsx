@@ -7,9 +7,9 @@ import { CITATION_PASS_OFFERS } from '../../supabase/functions/_shared/citationP
 import { PLANS, isFixedTerm, PUBLIC_PLAN_ORDER } from '../lib/plans';
 
 describe('selected one-time citation passes, before payment activation', () => {
-  it('ILS 39 buys 100 sources for 7 days; ILS 65 buys 250 sources for one calendar month', () => {
-    expect(CITATION_OFFERS.map(p => [p.id,p.priceIls,p.currency,p.sourceCount,p.term.unit,p.term.count])).toEqual([
-      ['citation_week_pass_v1',39,'ILS',100,'day',7], ['citation_month_pass_v1',65,'ILS',250,'calendar_month',1],
+  it('Pro and Master retain their exact prices and counts without a time limit', () => {
+    expect(CITATION_OFFERS.map(p => [p.id,p.priceIls,p.currency,p.sourceCount,p.term.unit])).toEqual([
+      ['citation_pro_v1',39,'ILS',100,'unlimited'], ['citation_master_v1',65,'ILS',250,'unlimited'],
     ]);
   });
   it('both offers are one-time and never renew automatically', () => {
@@ -17,7 +17,7 @@ describe('selected one-time citation passes, before payment activation', () => {
   });
   it('the site catalogue is derived from the server catalogue', () => {
     expect(CITATION_OFFERS.map(({ id, priceIls, currency, sourceCount, term, billing, autoRenew }) =>
-      ({ id, priceIls, currency, sourceCount, term, billing, autoRenew }))).toEqual(CITATION_PASS_OFFERS);
+      ({ id, priceIls, currency, sourceCount, term, billing, autoRenew }))).toEqual(CITATION_PASS_OFFERS.filter(p => p.term.unit === "unlimited"));
   });
   it('legacy account plans are unchanged and separate', () => {
     for (const p of CITATION_OFFERS) expect(PLANS).not.toHaveProperty(p.id);
@@ -29,9 +29,11 @@ describe('selected one-time citation passes, before payment activation', () => {
     const { container } = render(<CitationPlanOffers />);
     expect(screen.getByText('₪39 בתשלום חד־פעמי')).toBeInTheDocument();
     expect(screen.getByText('₪65 בתשלום חד־פעמי')).toBeInTheDocument();
-    expect(screen.getByText('100 מקורות ל־7 ימים')).toBeInTheDocument();
-    expect(screen.getByText('250 מקורות לחודש קלנדרי אחד')).toBeInTheDocument();
-    expect(container.textContent).toContain('ללא חידוש אוטומטי');
+    expect(screen.getByText('100 מקורות')).toBeInTheDocument();
+    expect(screen.getByText('250 מקורות')).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/7 ימים|חודש קלנדרי|ללא תאריך תפוגה/);
+    expect(screen.getByRole('heading', { name: 'חבילת פרו' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'חבילת מאסטר' })).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/מתחדש(ים|ת)? אוטומטית/);
     expect(container.textContent).not.toContain('לשבוע');
     expect(screen.getByRole('note')).toHaveTextContent('הרכישה עדיין לא נפתחה');

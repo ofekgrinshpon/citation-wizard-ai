@@ -47,7 +47,7 @@ export function useCitationPasses(userId: string | undefined) {
   // Refresh derived labels/counts locally at the next expiry, even if the
   // user never leaves this tab. The same account-scoped response is reused.
   const [, tick] = useState(0);
-  const nextExpiry = Math.min(...unexpiredSettledCitationPasses(scoped?.passes ?? []).map(p => Date.parse(p.expiresAt!)));
+  const nextExpiry = Math.min(...unexpiredSettledCitationPasses(scoped?.passes ?? []).flatMap(p => p.expiresAt ? [Date.parse(p.expiresAt)] : []));
   useEffect(() => {
     if (!Number.isFinite(nextExpiry)) return;
     let timer: ReturnType<typeof setTimeout>;
