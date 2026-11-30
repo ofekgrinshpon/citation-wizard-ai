@@ -22,7 +22,7 @@ import { normalizeAbbreviations, SOURCE_TYPE_LABELS } from "@/data/abbreviations
 import { lineDirection } from "@/lib/textDirection";
 import { citationTextOnly, escapeCitationLiteral } from "@/lib/citationSegments";
 import { newTelemetryBatch, sourceTelemetry } from "@/lib/costTelemetry";
-import { DOCX_MAX_FILE_BYTES, DOCX_MAX_FILE_MB } from "@/lib/docxFootnoteLimits";
+import { docxUploadLimit } from "@/lib/docxFootnoteLimits";
 import { inspectDocxFootnotes, embedStyledFootnotes, checkStyledFootnote, checkStyledFootnotes } from "@/lib/docxFootnoteRoundtrip";
 import { styleIssueReason } from "@/lib/wordStyleIssue";
 import { applyOverride, planGeneration, reconcileRecord } from "@/lib/foreignClassification";
@@ -54,6 +54,7 @@ function hostForeignLabel(type: string | undefined): string | undefined {
 
 export type WordSourceQuota = { remaining: number; loading?: boolean; referralPending?: boolean };
 export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true }: { onBusyChange?: (busy: boolean) => void; sourceQuota?: WordSourceQuota; active?: boolean }) {
+  const fileLimit = docxUploadLimit(typeof navigator === "undefined" ? undefined : navigator);
   const { user } = useAuth();
   const { currentProject } = useProjects();
   const noteListId=useId();
@@ -140,7 +141,7 @@ export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true 
     if (!file || lock.current) return;
     clear();
     if (!/\.docx$/i.test(file.name)) { setError("יש לבחור קובץ DOCX בלבד."); return; }
-    if (file.size > DOCX_MAX_FILE_BYTES) { setError(`הקובץ גדול מדי. המגבלה היא ${DOCX_MAX_FILE_MB} MB.`); return; }
+    if (file.size > fileLimit.bytes) { setError(`הקובץ גדול מדי. המגבלה היא ${fileLimit.mb} MB.`); return; }
     lock.current = true; setBusy(true);
     const version = epoch.current;
     const owner = scope;
@@ -504,7 +505,7 @@ export function WordFootnoteWorkflow({ onBusyChange, sourceQuota, active = true 
       {step === 0 && <div className="space-y-4">
         <div className="space-y-4 rounded-xl border-2 border-dashed border-primary/25 bg-primary/5 px-4 py-8 text-center">
           <p className="font-medium">בחרו מסמך Word עם הערות שוליים</p>
-          <p className="text-sm text-muted-foreground">קובץ DOCX, עד {DOCX_MAX_FILE_MB} MB. קריאת המסמך מתבצעת במכשיר.</p>
+          <p className="text-sm text-muted-foreground">קובץ DOCX, עד {fileLimit.mb} MB. קריאת המסמך מתבצעת במכשיר.</p>
           <button type="button" className={primaryButton} disabled={busy} onClick={() => inputRef.current?.click()}>{session ? "בחירת מסמך אחר" : "בחירת מסמך Word"}</button>
         </div>
         {session && <button type="button" className={button} disabled={busy} onClick={() => goToStep(1)}>המשך עם המסמך שנבחר</button>}

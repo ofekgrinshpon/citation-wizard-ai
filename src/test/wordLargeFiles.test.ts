@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import JSZip from "jszip";
-import { DOCX_MAX_FILE_BYTES } from "../lib/docxFootnoteLimits";
+import { docxUploadLimit, DOCX_MAX_FILE_BYTES } from "../lib/docxFootnoteLimits";
 import { checkStyledFootnote, embedStyledFootnotes, inspectDocxFootnotes } from "../lib/docxFootnoteRoundtrip";
 
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -15,6 +15,16 @@ function workingPackage() {
   return zip;
 }
 describe("larger locally processed Word files", () => {
+  it.each([
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_4 like Mac OS X)", "iPhone", 5, 20],
+    ["Mozilla/5.0 (iPad; CPU OS 18_4 like Mac OS X)", "iPad", 5, 20],
+    ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)", "MacIntel", 5, 20],
+    ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)", "MacIntel", 0, 50],
+    ["Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Win32", 0, 50],
+  ] as const)("selects the device limit for %s, %s, %s", (userAgent, platform, maxTouchPoints, mb) => {
+    expect(docxUploadLimit({ userAgent, platform, maxTouchPoints })).toEqual({ mb, bytes: mb * 1048576 });
+  });
+
   it("reads an archive above the old 10 MB cap with a larger passive image", async () => {
     const zip = workingPackage();
     zip.file("word/media/appendix.png", new Uint8Array(11 * 1024 * 1024));
