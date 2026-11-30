@@ -1,3 +1,4 @@
+import { DOCX_MAX_FILE_BYTES, DOCX_MAX_FILE_MB } from "./docxFootnoteLimits";
 import { applyStyledParagraph, type StyledParagraphPatch } from './wordStyledParagraph';
 import JSZip from "jszip";
 
@@ -27,11 +28,13 @@ function safeHyperlink(e:Element,valid:Set<string>):boolean {
  for(const a of Array.from(e.attributes))if(a.namespaceURI!=='http://www.w3.org/2000/xmlns/'&&!(a.namespaceURI===R&&a.localName==='id')&&!(a.namespaceURI===W&&a.localName==='history'&&['0','1','true','false'].includes(a.value)))return false;
  return !Array.from(e.childNodes).some(n=>n.nodeType===3&&n.textContent?.trim())&&Array.from(e.children).every(c=>c.namespaceURI===W&&c.prefix==='w'&&c.localName==='r');
 }
-const MAX_ARCHIVE = 10 * 1024 * 1024;
-const MAX_EXPANDED = 40 * 1024 * 1024;
+const MAX_EXPANDED = 64 * 1024 * 1024;
 const MAX_ENTRY = 10 * 1024 * 1024;
 const MAX_XML = 2 * 1024 * 1024;
 const MAX_FILES = 1000;
+// Larger passive images may be carried through, but are never decoded or rendered.
+const entryLimit = (name: string) => /^word\/media\/[^/]+\.(?:png|jpe?g|gif|bmp|tiff?|webp)$/i.test(name)
+  ? 25 * 1024 * 1024 : MAX_ENTRY;
 export interface DocxFootnote { readonly id: string; readonly text: string; readonly editableRanges: ReadonlyArray<{ start: number; end: number }>; readonly paragraphRanges: ReadonlyArray<{ start: number; end: number }>; }
 export interface SkippedDocxFootnote { readonly id: string; readonly reason: string; }
 export interface ProtectedFootnoteSpan { id: string; originalText: string; start: number; end: number; }
@@ -46,7 +49,8 @@ const invalid = () => fail("קובץ Word פגום או מבנה ZIP שאינו 
 
 /** Validate metadata before JSZip sees compressed data. Reject ZIP64/multipart/encryption. */
 function preflight(bytes: Uint8Array): Map<string, { size: number; crc: number }> {
-  if (bytes.length < 22 || bytes.length > MAX_ARCHIVE) fail("גודל המסמך חורג מהמגבלה (10MB).");
+  if (bytes.length > DOCX_MAX_FILE_BYTES) fail(`גודל המסמך חורג מהמגבלה (${DOCX_MAX_FILE_MB} MB).`);
+  if (bytes.length < 22) invalid();
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let e = bytes.length - 22;
   const min = Math.max(0, e - 65535);
@@ -65,7 +69,7 @@ function preflight(bytes: Uint8Array): Map<string, { size: number; crc: number }
     if (p + 46 + n + extra + comment > e || (flags & 1) || ![0, 8].includes(method) || v.getUint16(p + 34, true)) invalid();
     let name: string; try { name = decoder.decode(bytes.subarray(p + 46, p + 46 + n)); } catch { return invalid(); }
     if (!name || name.startsWith("/") || name.includes("\\") || name.includes("\0") || name.split("/").some(x => x === ".." || x === ".") || names.has(name)) invalid();
-    if (expanded > MAX_ENTRY || expanded > Math.max(1024 * 1024, compressed * 200) || (total += expanded) > MAX_EXPANDED) fail("המסמך דחוס או גדול מדי לעיבוד בטוח.");
+    if (expanded > entryLimit(name) || expanded > Math.max(1024 * 1024, compressed * 200) || (total += expanded) > MAX_EXPANDED) fail("המסמך דחוס או גדול מדי לעיבוד בטוח.");
     if (/vbaProject|_xmlsignatures|embeddings\//i.test(name)) fail("מסמכים עם פקודות מאקרו, חתימות או אובייקטים מוטמעים אינם נתמכים.");
     if (local + 30 > offset || v.getUint32(local, true) !== 0x04034b50 || v.getUint16(local + 6, true) !== flags || v.getUint16(local + 8, true) !== method) invalid();
     const ln = v.getUint16(local + 26, true), le = v.getUint16(local + 28, true), data = local + 30 + ln + le;
@@ -86,22 +90,21 @@ const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
 function crc32(bytes: Uint8Array): number {
   let crc = 0xffffffff; for (const b of bytes) crc = crcTable[(crc ^ b) & 255] ^ (crc >>> 8); return (crc ^ 0xffffffff) >>> 0;
 }
-function boundedRead(entry: JSZip.JSZipObject, expected: number): Promise<Uint8Array> {
+function boundedRead(entry: JSZip.JSZipObject, expected: number, limit: number): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
-    const chunks: Uint8Array[] = []; let length = 0, stopped = false;
+    let length = 0, stopped = false; const out = new Uint8Array(expected);
     // JSZip exposes this bounded streaming API at runtime, but its bundled types omit it.
     type Stream = { on(event: "data", cb: (chunk: Uint8Array) => void): Stream; on(event: "error", cb: (error: Error) => void): Stream; on(event: "end", cb: () => void): Stream; pause(): Stream; resume(): Stream };
     const stream = (entry as JSZip.JSZipObject & { internalStream(type: "uint8array"): Stream }).internalStream("uint8array");
     stream.on("data", (chunk: Uint8Array) => {
       if (stopped) return;
       length += chunk.length;
-      if (length > expected || length > MAX_ENTRY) { stopped = true; stream.pause(); reject(new Error("גודל הקובץ בפועל אינו תואם למבנה המסמך.")); return; }
-      chunks.push(chunk);
+      if (length > expected || length > limit) { stopped = true; stream.pause(); reject(new Error("גודל הקובץ בפועל אינו תואם למבנה המסמך.")); return; }
+      out.set(chunk, length - chunk.length);
     }).on("error", reject).on("end", () => {
       if (stopped) return;
       if (length !== expected) { reject(new Error("קובץ Word פגום.")); return; }
-      const out = new Uint8Array(length); let offset = 0;
-      chunks.forEach(c => { out.set(c, offset); offset += c.length; }); resolve(out);
+      resolve(out);
     }).resume();
   });
 }
@@ -228,12 +231,13 @@ function safeProofMarkers(element: Element): boolean {
 }
 
 export async function inspectDocxFootnotes(input: ArrayBuffer): Promise<DocxFootnoteSession> {
-  const bytes = new Uint8Array(input.slice(0)); const sizes = preflight(bytes);
+  const sizes = preflight(new Uint8Array(input));
+  const bytes = new Uint8Array(input.slice(0));
   const zip = await JSZip.loadAsync(bytes, { createFolders: false });
   const files = new Map<string, Uint8Array>();
   for (const [name, metadata] of sizes) {
     const entry = zip.files[name]; if (!entry) invalid();
-    const content = await boundedRead(entry, metadata.size);
+    const content = await boundedRead(entry, metadata.size, entryLimit(name));
     if (crc32(content) !== metadata.crc) invalid();
     files.set(name, content);
   }
@@ -380,10 +384,10 @@ export async function embedApprovedFootnotes(session: DocxFootnoteSession, patch
 }
 
 /** Preflight and splice rule-styled citations; no source document mutation. */
-export async function embedStyledFootnotes(session:DocxFootnoteSession,patches:readonly ApprovedFootnotePatch[],protectedSpans:readonly ProtectedFootnoteSpan[]=[]):Promise<Uint8Array>{
+function prepareStyledFootnotes(session:DocxFootnoteSession,patches:readonly ApprovedFootnotePatch[],protectedSpans:readonly ProtectedFootnoteSpan[]): { data: Internal; result: string } {
  const data=sessions.get(session);if(!data)fail('המסמך אינו זמין. יש להעלות אותו מחדש.');
  const selected=patches.filter(p=>p.approved);if(selected.length>1000||protectedSpans.length>1000)fail('יש לאשר מספר תקין של תיקונים.');
- if(!selected.length){const out=new JSZip();for(const [name,bytes] of data.files)out.file(name,bytes,{dir:name.endsWith('/')});return out.generateAsync({type:'uint8array',compression:'DEFLATE'});}
+ if(!selected.length)return {data,result:data.xml};
  const styles=data.files.has('word/styles.xml')?textFile(data.files,'word/styles.xml'):null;
  const protectedByNote=new Map<string,ProtectedFootnoteSpan[]>();
  for(const span of protectedSpans){
@@ -416,13 +420,18 @@ export async function embedStyledFootnotes(session:DocxFootnoteSession,patches:r
  const changes=[...groups.values()].map(group=>({start:group.xmlStart,end:group.xmlEnd,text:applyStyledParagraph(group.xml,styles,group.patches,rootOpen)})).sort((a,b)=>b.start-a.start);
  let result=data.xml;for(const c of changes)result=result.slice(0,c.start)+c.text+result.slice(c.end);
  if(new TextEncoder().encode(result).length>MAX_XML)fail('התיקונים יוצרים רכיב הערות גדול מדי.');xmlDocument(result);
+ return {data,result};
+}
+
+export async function embedStyledFootnotes(session:DocxFootnoteSession,patches:readonly ApprovedFootnotePatch[],protectedSpans:readonly ProtectedFootnoteSpan[]=[]):Promise<Uint8Array>{
+ const {data,result}=prepareStyledFootnotes(session,patches,protectedSpans);
  const out=new JSZip();for(const [name,bytes] of data.files)out.file(name,name==='word/footnotes.xml'?result:bytes,{dir:name.endsWith('/')});
  return out.generateAsync({type:'uint8array',compression:'DEFLATE'});
 }
 
-/** Async safety preflight shares the exact exporter; generated bytes are discarded. */
+/** Uses the same patch validation as export without recompressing the archive for every note. */
 export async function checkStyledFootnotes(session:DocxFootnoteSession,patches:readonly ApprovedFootnotePatch[],protectedSpans:readonly ProtectedFootnoteSpan[]=[]):Promise<string|null>{
- try{await embedStyledFootnotes(session,patches.map(p=>({...p,approved:true})),protectedSpans);return null;}catch(error){return error instanceof Error?error.message:'לא ניתן לשמור את עיצוב ההערה בבטחה; ההערה תישאר ללא שינוי.';}
+ try{prepareStyledFootnotes(session,patches.map(p=>({...p,approved:true})),protectedSpans);return null;}catch(error){return error instanceof Error?error.message:'לא ניתן לשמור את עיצוב ההערה בבטחה; ההערה תישאר ללא שינוי.';}
 }
 
 export async function checkStyledFootnote(session:DocxFootnoteSession,patch:ApprovedFootnotePatch,protectedSpans:readonly ProtectedFootnoteSpan[]=[]):Promise<string|null>{return checkStyledFootnotes(session,[patch],protectedSpans);}

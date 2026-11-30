@@ -356,3 +356,24 @@ describe('persistent Word tab',()=>{
   rerender(<WordFootnotePane active/>);resetDocument();expect(warns()).toBe(false);
  });
 });
+
+it.each([["iPhone", 20, false], ["Windows", 50, true]])(
+  "%s uses the displayed size limit before reading a document", async (device, cap, allowed) => {
+    const spy = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(device);
+    try {
+      render(<WordFootnoteWorkflow />);
+      expect(screen.getByText(new RegExp(`עד ${cap} MB`))).toBeVisible();
+      const file = new File(["synthetic"], "larger.docx");
+      const read = vi.fn(async () => new ArrayBuffer(1));
+      Object.defineProperties(file, { size: { value: 21 * 1048576 }, arrayBuffer: { value: read } });
+      fireEvent.change(screen.getByLabelText("מסמך DOCX"), { target: { files: [file] } });
+      if (allowed) {
+        await screen.findByText("larger.docx");
+        expect(read).toHaveBeenCalledOnce();
+      } else {
+        expect(screen.getByRole("alert")).toHaveTextContent("20 MB");
+        expect(read).not.toHaveBeenCalled();
+      }
+    } finally { spy.mockRestore(); }
+  },
+);
