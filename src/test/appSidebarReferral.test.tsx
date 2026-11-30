@@ -17,9 +17,9 @@ function Destination() {
   const { pathname, search } = useLocation();
   return <p>{pathname + search}</p>;
 }
-function renderMenu(passLabel?: string) {
+function renderMenu(passLabel?: string, packBadges?: readonly ("Pro" | "Master")[]) {
   render(<MemoryRouter initialEntries={["/app"]}><Routes>
-    <Route path="/app" element={<AppSidebar passLabel={passLabel} />} />
+    <Route path="/app" element={<AppSidebar passLabel={passLabel} packBadges={packBadges} />} />
     <Route path="/profile" element={<Destination />} />
   </Routes></MemoryRouter>);
 }
@@ -55,5 +55,12 @@ it("does not expose the shortcut in Office or to signed-out visitors", () => {
 it("displays the active paid status, instead of the baseline account tier", () => {
   renderMenu("חבילה שבועית פעילה");
   expect(screen.getByText("חבילה שבועית פעילה")).toBeInTheDocument();
+  expect(screen.queryByText("Test")).not.toBeInTheDocument();
+});
+
+it("shows Pro in blue and Master in green without the baseline plan label", () => {
+  renderMenu("2 חבילות אזכורים פעילות", ["Pro", "Master"]);
+  expect(screen.getByText("Pro")).toHaveClass("bg-sky-100");
+  expect(screen.getByText("Master")).toHaveClass("bg-emerald-100");
   expect(screen.queryByText("Test")).not.toBeInTheDocument();
 });
