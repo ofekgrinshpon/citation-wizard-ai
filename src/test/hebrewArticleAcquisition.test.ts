@@ -110,7 +110,7 @@ describe("bounded academic redirects and isolated PDF acquisition", () => {
     const req = createHebrewArticleRequest(raw(f, false));
     const records = await fetchHebrewArticleRecords(req, [{ url }], fetcher, undefined, extract);
     expect(extract).toHaveBeenCalledTimes(1);
-    expect(extract.mock.calls[0]).toEqual([pdfBytes, expect.objectContaining({ startPage: 1, maxPages: 1, maxChars: 12000, deadlineMs: 8000 })]);
+    expect(extract.mock.calls[0]).toEqual([pdfBytes, expect.objectContaining({ startPage: 1, maxPages: 1, maxChars: 12000, deadlineMs: expect.any(Number) })]);
     expect(resolveHebrewArticle(req, records).fields.firstPage).toBe("463");
     expect(records[0]?.sourceUrl).toBe("https://law.tau.ac.il/article/file.pdf");
   });
@@ -144,5 +144,96 @@ describe("bounded academic redirects and isolated PDF acquisition", () => {
     expect(logs[0]).toContain(outcome === "empty" ? '"direct_pdf_no_text":1' : '"direct_pdf_failed":1');
     expect(logs[0]).not.toContain(f.title);
     expect(logs[0]).not.toContain(pdfUrl);
+  });
+});
+describe("bounded direct-record cascade", () => {
+  const nli = "https://www.nli.org.il/he/articles/RAMBI990001234560205171/NLI";
+  const third = "https://cris.haifa.ac.il/en/publications/contract-law-trends-and-shifts-in-2010/";
+  const req = createHebrewArticleRequest('יהודה אדר "מגמות ותנודות בדין החוזים הכללי – ישראל 2010"');
+  // Structured facts from the real catalog record; transport is mocked.
+  const adar = (opening = "41", includeYear = true) => Object.entries({
+    title: "מגמות ותנודות בדין החוזים הכללי - ישראל 2010", author: "יהודה אדר",
+    journal_title: "דין ודברים: כתב-עת משפטי בין-תחומי", volume: "6", firstpage: opening,
+    ...(includeYear ? { publication_date: "2011" } : {}),
+  }).map(([k, v]) => `<meta name="citation_${k}" content="${v}">`).join("");
+  const record = (content = adar()) => new Response(content, { headers: { "content-type": "text/html" } });
+
+  it("reads a third candidate after a blocked source and an unreadable catalog, then stops", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(record("<h1>not an article record</h1>"))
+      .mockResolvedValueOnce(record());
+    const evidence = await fetchHebrewArticleRecords(req, [{ url: nli }, { url }, { url: third }, { url: pdfUrl }], fetcher);
+    expect(fetcher.mock.calls.map(([candidate]) => candidate)).toEqual([nli, url, third]);
+    expect(resolveHebrewArticle(req, evidence).fields).toMatchObject({ volume: "6", firstPage: "41", year: "2011" });
+    expect(evidence[0]?.sourceUrl).toBe(third);
+  });
+
+  it("keeps search order and short-circuits on a complete first record", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(record());
+    await fetchHebrewArticleRecords(req, [{ url: third }, { url: nli }], fetcher);
+    expect(fetcher.mock.calls.map(([candidate]) => candidate)).toEqual([third]);
+  });
+
+  it("does not stop on partial evidence or suppress an encountered conflict", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(record(adar("42", false))).mockResolvedValueOnce(record())
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    const evidence = await fetchHebrewArticleRecords(req, [{ url }, { url: third }, { url: nli }], fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(resolveHebrewArticle(req, evidence).conflicts).toContain("firstPage");
+  });
+
+  it("does not treat a complete record for a different author as success", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(record(adar().replace("יהודה אדר", "יהודה בר")))
+      .mockResolvedValueOnce(record());
+    const evidence = await fetchHebrewArticleRecords(req, [{ url }, { url: third }], fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(resolveHebrewArticle(req, evidence).fields.firstPage).toBe("41");
+  });
+
+  it("does not stop on a complete title-only match if another article can share its title", async () => {
+    const titleOnly = createHebrewArticleRequest('"מגמות ותנודות בדין החוזים הכללי – ישראל 2010"');
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(record())
+      .mockResolvedValueOnce(record(adar().replace("יהודה אדר", "יהודה בר")));
+    const evidence = await fetchHebrewArticleRecords(titleOnly, [{ url }, { url: third }], fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(resolveHebrewArticle(titleOnly, evidence).fields.firstPage).toBeUndefined();
+  });
+
+  it("caps the number of unique allowed candidates", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response(null, { status: 403 }));
+    await fetchHebrewArticleRecords(req, ["https://example.org/a", url, url, third, nli, pdfUrl, url + "5"].map(url => ({ url })), fetcher);
+    expect(fetcher.mock.calls.map(([candidate]) => candidate)).toEqual([url, third, nli, pdfUrl]);
+  });
+
+  it("aborts a stalled attempt without spending the entire shared budget", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const fetcher = vi.fn<typeof fetch>().mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      })).mockResolvedValueOnce(record());
+      const pending = fetchHebrewArticleRecords(req, [{ url }, { url: third }], fetcher);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(resolveHebrewArticle(req, await pending).fields.firstPage).toBe("41");
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("does not start another candidate after the shared deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const fetcher = vi.fn<typeof fetch>().mockImplementation((_url, init) => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }));
+      const candidates = [url, third, nli, pdfUrl].map(url => ({ url }));
+      const pending = fetchHebrewArticleRecords(req, candidates, fetcher);
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(await pending).toEqual([]);
+      expect(fetcher).toHaveBeenCalledTimes(3);
+    } finally { vi.useRealTimers(); }
   });
 });
