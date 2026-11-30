@@ -1,3 +1,4 @@
+import { ADAR_BENCHMARK_UNTIL, authorizeAdarBenchmark, makeAdarBenchmark } from "../_shared/adarArticleBenchmark.ts";
 import { parseUsReporterLocator } from "../_shared/citationPure/usReporterLocator.ts";
 import { parseContinental } from "../_shared/citationPure/continentalEvidence.ts";
 import { buildGroundedHebrewJournalResultType, buildHebrewArticleValidation } from "../_shared/hebrewArticleValidation.ts";
@@ -3918,6 +3919,13 @@ isCombinedVersion=true אם החוק הוא בנוסח משולב.`,
     // the generic free-form formatter may supply or overwrite these fields.
     if (articleRequest) {
       const telemetry = articleRequest.kind === "journal" ? newHebrewArticleTelemetry() : undefined;
+      const adarBenchmark = articleRequest.kind === "journal" && await authorizeAdarBenchmark(
+        articleRequest.raw, ADAR_BENCHMARK_UNTIL, async signal => {
+          if (!userId) return false;
+          const { data, error } = await userClient.from("user_roles").select("role")
+            .eq("user_id", userId).eq("role", "admin").abortSignal(signal).maybeSingle();
+          return !error && data?.role === "admin";
+        }) ? makeAdarBenchmark() : undefined;
       let articleSuggestionSource: Record<string, unknown> = {};
       const PERPLEXITY_API_KEY = Deno.env.get("PERPLEXITY_API_KEY");
       if (!hasVerifiedCandidates && PERPLEXITY_API_KEY) {
@@ -3934,6 +3942,7 @@ ${articleRequest.kind === "journal" ? "חפש רשומת פרסום של המא�
           const artData = artRun.resp?.ok ? await artRun.resp.json() : null;
           if (!artData) telemetry?.note("primary_no_payload");
           telemetry?.retrieval("primary", artData?.search_results, artData?.citations);
+          if (artData) adarBenchmark?.retrieval("primary", artData.search_results, artData.citations);
           const json = artData?.choices?.[0]?.message?.content?.match(/\{[\s\S]*\}/)?.[0];
           let proposed: Record<string, unknown> = {};
           articleSuggestionSource = proposed;
@@ -3947,7 +3956,7 @@ ${articleRequest.kind === "journal" ? "חפש רשומת פרסום של המא�
             ...(Array.isArray(rows) ? rows : []),
             ...(Array.isArray(links) ? links.filter((url): url is string => typeof url === "string").map(url => ({ url })) : []),
           ];
-          articleEvidence.push(...await fetchHebrewArticleRecords(articleRequest, articleReadRows(artData?.search_results, artData?.citations), fetch, telemetry?.note));
+          articleEvidence.push(...await fetchHebrewArticleRecords(articleRequest, articleReadRows(artData?.search_results, artData?.citations), fetch, telemetry?.note, undefined, adarBenchmark?.observer("primary")));
           articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, proposed, artData?.search_results, articleEvidence, telemetry?.note));
           const initial = resolveHebrewArticle(articleRequest, articleEvidence);
           if (initial.matched && isCompleteHebrewArticle(initial) && proposed.author && proposed.articleTitle) {
@@ -3966,12 +3975,12 @@ ${articleRequest.kind === "journal" ? "חפש רשומת פרסום של המא�
             let fallbackPayload = false;
             telemetry?.note("fallback_attempted");
             const fallback = await fallbackBiblioSearch(PERPLEXITY_API_KEY, focusedQuery, "article",
-              articleRequest.kind === "journal" ? (rows, links) => { fallbackRows = rows; fallbackLinks = links; fallbackPayload = true; telemetry?.retrieval("fallback", rows, links); } : undefined);
+              articleRequest.kind === "journal" ? (rows, links) => { fallbackRows = rows; fallbackLinks = links; fallbackPayload = true; telemetry?.retrieval("fallback", rows, links); adarBenchmark?.retrieval("fallback", rows, links); } : undefined);
             if (!fallbackPayload) telemetry?.note("fallback_no_payload");
             const articleFallback = fallback && fallback.kind !== "book" ? fallback : null;
             const rows = articleRequest.kind === "journal" ? fallbackRows : articleFallback?.searchResults;
             if (articleFallback || (Array.isArray(rows) && rows.length > 0) || (Array.isArray(fallbackLinks) && fallbackLinks.length > 0)) {
-              articleEvidence.push(...await fetchHebrewArticleRecords(articleRequest, articleReadRows(rows, fallbackLinks), fetch, telemetry?.note));
+              articleEvidence.push(...await fetchHebrewArticleRecords(articleRequest, articleReadRows(rows, fallbackLinks), fetch, telemetry?.note, undefined, adarBenchmark?.observer("fallback")));
               articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, articleFallback?.proposed ?? {}, rows, articleEvidence, telemetry?.note));
               // A later direct record may now bind initials in the first pass.
               articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, proposed, artData?.search_results, articleEvidence, telemetry?.note));
@@ -3988,7 +3997,10 @@ ${articleRequest.kind === "journal" ? "חפש רשומת פרסום של המא�
       const content = articleContent();
       let hebrewArticleSuggestion: string | undefined;
       try { hebrewArticleSuggestion = unverifiedHebrewArticleSuggestion(articleResolution, articleSuggestionSource); } catch { /* Optional hint only. */ }
-      try { telemetry?.emitIfIncomplete(articleResolution, console.info); } catch { /* Logging must not block the response. */ }
+      try {
+        if (adarBenchmark) console.info("[adar-article-benchmark:v1]", JSON.stringify(adarBenchmark.snapshot()));
+        telemetry?.emitIfIncomplete(articleResolution, console.info);
+      } catch { /* Logging must not block the response. */ }
       return completeResponse(new Response(JSON.stringify({ content,
         hebrewArticleValidation: buildHebrewArticleValidation(articleRequest.raw, content, hebrewArticlePresentationFields(articleResolution)),
         ...(hebrewArticleSuggestion ? { hebrewArticleSuggestion } : {}),
