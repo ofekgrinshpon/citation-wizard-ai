@@ -44,3 +44,13 @@ describe("sidebar paid package label", () => {
     expect(sidebarCitationPassLabel([pass({}), month], Date.parse("2026-12-01T00:00:00Z"))).toBe("חבילה חודשית פעילה");
   });
 });
+
+it("includes settled Pro/Master balances without a date throughout account and sidebar", () => {
+  const pro = { id: "pro", offerId: "citation_pro_v1" as const, status: "active" as const,
+    activatedAt: "2026-11-30T12:00:00Z", expiresAt: null, usedRatio: 0.6 };
+  const future = Date.parse("2040-11-30T12:00:00Z");
+  expect(activePassSummary([pro], future)).toEqual({ remaining: 40 });
+  expect(sidebarCitationPassLabel([pro], future)).toBe("חבילת פרו פעילה");
+  expect(activePassSummary([{ ...pro, status: "pending" }], future)).toBeNull();
+  expect(activePassSummary([{ ...pro, status: "exhausted", usedRatio: 1 }], future, 5)).toEqual({ remaining: 5 });
+});

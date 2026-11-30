@@ -8,16 +8,18 @@ import { CITATION_PASS_OFFERS, type CitationPassOfferId } from "../../supabase/f
 const PRESENTATION: Record<CitationPassOfferId, { label: string; termLabel: string }> = {
   citation_week_pass_v1: { label: 'אזכורים — 7 ימים', termLabel: 'ל־7 ימים' },
   citation_month_pass_v1: { label: 'אזכורים — חודש', termLabel: 'לחודש קלנדרי אחד' },
+  citation_pro_v1: { label: 'חבילת פרו', termLabel: '' },
+  citation_master_v1: { label: 'חבילת מאסטר', termLabel: '' },
 };
 
-export const CITATION_OFFERS = CITATION_PASS_OFFERS.map(offer => ({
+export const ALL_CITATION_OFFERS = CITATION_PASS_OFFERS.map(offer => ({
   ...offer,
   label: PRESENTATION[offer.id].label,
   priceLabel: `₪${offer.priceIls} בתשלום חד־פעמי`,
-  allowanceLabel: `${offer.sourceCount} מקורות ${PRESENTATION[offer.id].termLabel}`,
+  allowanceLabel: `${offer.sourceCount} מקורות${PRESENTATION[offer.id].termLabel ? " " + PRESENTATION[offer.id].termLabel : ""}`,
 }));
+export const CITATION_OFFERS = ALL_CITATION_OFFERS.filter(offer => offer.term.unit === "unlimited");
 export type CitationOfferId = CitationPassOfferId;
 export const CITATION_CHECKOUT_ENABLED = false;
-export const CITATION_ONE_TIME_DISCLOSURE = 'תשלום חד־פעמי בלבד — ללא מנוי וללא חידוש אוטומטי, ולא יבוצע חיוב נוסף בתום התקופה. חודש הוא חודש קלנדרי, ולא 30 ימים קבועים. המסלולים מיועדים לאזכורים בלבד.';
 export const CITATION_CHECKOUT_NOT_OPEN = 'הרכישה עדיין לא נפתחה: לא ניתן לשלם באתר בשלב זה ולא מתבצע חיוב. תנאי מסלול קיים בחשבון אינם משתנים.';
 export const CITATION_UNIT_DISCLOSURE = 'המכסה נספרת לפי מקור שנשלח לבדיקה, ולא לפי מסמך. הורדה או הטמעה חוזרת של תוצאה קיימת אינן צורכות מקור נוסף. תוצאה מקומית או שמורה שאינה מחייבת בדיקה חדשה אינה צורכת יחידה.';

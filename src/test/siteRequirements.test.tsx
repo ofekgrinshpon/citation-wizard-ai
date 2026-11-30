@@ -32,7 +32,7 @@ describe('public business pages',()=>{
   for(const route of ['/about','/contact']) expect(app).toContain(`path="${route}"`);
   const landing=readFileSync('src/pages/Landing.tsx','utf8');
   expect(landing).not.toContain('מחזור חיוב');
-  expect(landing).toContain('ללא חידוש אוטומטי');
+  expect(readFileSync('src/components/launch/LaunchPricing.tsx','utf8')).toContain('ללא חידוש אוטומטי');
  });
 });
 
@@ -62,9 +62,10 @@ describe('public release excludes private operator draft',()=>{
 
 it('aligns the commercial disclosures and points to billing without limiting statutory cancellation',()=>{
   const terms=readFileSync('src/content/legal/terms.ts','utf8');
-  expect(terms).toContain('100 מקורות ל־7 ימים, במחיר כולל של 39 ₪');
-  expect(terms).toContain('250 מקורות לחודש קלנדרי אחד, במחיר כולל של 65 ₪');
-  expect(terms).toContain('אין חידוש אוטומטי');
+  expect(terms).toContain('100 אזכורים במחיר כולל של 39 ₪');
+  expect(terms).toContain('250 אזכורים במחיר כולל של 65 ₪');
+  expect(terms).toContain('אינן מתחדשות אוטומטית');
+  expect(terms).toContain('לחבילות פרו ומאסטר אין תאריך תפוגה');
   expect(terms).toContain('mailto:billing@relexlm.com');
   expect(terms).toContain('אינם תנאים למימוש זכות לפי דין');
   expect(terms).not.toContain('סמכות השיפוט הייחודית');

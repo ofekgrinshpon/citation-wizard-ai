@@ -171,3 +171,9 @@ describe("takbull-hosted-webhook (closed)", () => {
     expect(toml).not.toContain("takbull-hosted-webhook");
   });
 });
+
+it.each([["citation_pro_v1",39,100],["citation_master_v1",65,250]])("understands %s without opening an unconfigured checkout", async (offerId, priceIls, sourceCount) => {
+  const { res, body } = await call(req({ body: JSON.stringify({ offerId }) }));
+  expect(res.status).toBe(503);
+  expect(body).toMatchObject({ activated: false, offer: { id: offerId, priceIls, sourceCount, term: { unit: "unlimited" } } });
+});

@@ -17,7 +17,8 @@ function record(value: unknown): Record<string, unknown> | null {
 }
 export async function citationCheckoutReady(): Promise<boolean> {
   const { data, error } = await rpc.rpc("get_citation_checkout_status");
-  return !error && record(data)?.enabled === true;
+  const state = record(data);
+  return !error && state?.enabled === true && state.catalogue === "open_ended";
 }
 export async function citationPassStatus(): Promise<CitationPassStatus[]> {
   const { data, error } = await rpc.rpc("get_citation_pass_status");
@@ -39,7 +40,8 @@ export async function startCitationPassCheckout(offerId: CitationPassOfferId): P
   const { data, error } = await supabase.functions.invoke("citation-pass-checkout", { body: { offerId } });
   if (error || !data || typeof data.checkoutUrl !== "string" || data.activated !== false) throw new Error("CHECKOUT_UNAVAILABLE");
   const url = new URL(data.checkoutUrl);
-  if (url.origin !== "https://paypage.takbull.co.il" || url.pathname !== "/3CxDl" || url.hash ||
+  if (data.offerId !== offerId || findCitationPassOffer(offerId)?.term.unit !== "unlimited") throw new Error("INVALID_CHECKOUT_OFFER");
+  if (url.origin !== "https://paypage.takbull.co.il" || url.pathname !== "/3CxDl" || url.username || url.password || url.hash ||
       [...url.searchParams.keys()].length !== 1 || !/^rlx_[0-9a-f]{32}$/.test(url.searchParams.get("c_id") ?? "")) throw new Error("INVALID_CHECKOUT_URL");
   return url.href;
 }

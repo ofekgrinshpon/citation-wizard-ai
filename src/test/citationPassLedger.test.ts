@@ -91,7 +91,7 @@ describe("atomic one-time purchase and paid source ledger (real local PostgreSQL
     expect(a.page_url).toBe("https://paypage.takbull.co.il/3CxDl");
   });
   it("uses exact server-owned prices and allowances from the catalogue", async () => {
-    for (const offer of CITATION_PASS_OFFERS) {
+    for (const offer of CITATION_PASS_OFFERS.filter(o => o.term.unit !== "unlimited")) {
       const o = await create(userA, offer.id);
       expect(await scalar("select jsonb_build_array(amount_ils,source_count,sources_remaining) as value from public.citation_pass_orders where reference=$1", [o.reference])).toEqual([offer.priceIls, offer.sourceCount, offer.sourceCount]);
     }
@@ -258,4 +258,51 @@ describe("atomic one-time purchase and paid source ledger (real local PostgreSQL
       expect(await scalar("select relrowsecurity as value from pg_class where oid=$1::regclass", [`public.${table}`])).toBe(true);
     }
   });
+});
+it("settles both offer generations on the existing signed page without changing older balances", async () => {
+  const legacy = await create(userA, week);
+  const migration = readFileSync("supabase/migration-drafts/20261130140000_open_ended_citation_passes.sql", "utf8")
+    // The synthetic checkout fixture does not have the hosted database's function definitions.
+    .replace(/DO \$guard\$[\s\S]*?\$guard\$;/, "").replace(/^BEGIN;$/m, "").replace(/^COMMIT;$/m, "");
+  await db.exec(migration);
+  expect((await create(userA, "citation_pro_v1")).ok).toBe(false);
+  await db.exec("update public.citation_pass_config set open_ended_enabled=true");
+  expect((await create(userA, week)).ok).toBe(false);
+  const pro = await create(userA, "citation_pro_v1");
+  const master = await create(userA, "citation_master_v1");
+  expect(pro.page_url).toBe("https://paypage.takbull.co.il/3CxDl");
+  expect((await settle(legacy.reference)).ok).toBe(true);
+  expect((await settle(pro.reference, "333", "333", 39, "ILS")).ok).toBe(true);
+  expect((await settle(pro.reference, "333", "333", 39, "ILS")).replayed).toBe(true);
+  expect(await remaining(pro.reference)).toBe(100);
+  await db.exec("update public.citation_pass_config set open_ended_enabled=false;");
+  expect((await settle(master.reference, "444", "444", 65, "ILS")).ok).toBe(true);
+  expect(await remaining(master.reference)).toBe(250);
+  expect(await scalar("select expires_at is null as value from public.citation_pass_orders where reference=$1", [pro.reference])).toBe(true);
+  expect(await scalar("select expires_at is not null as value from public.citation_pass_orders where reference=$1", [legacy.reference])).toBe(true);
+  expect((await claim("debit-legacy-first")).execute).toBe(true);
+  expect(await remaining(legacy.reference)).toBe(99);
+  await db.query("update public.citation_pass_orders set expires_at=now()-interval '1 day' where reference=$1", [legacy.reference]);
+  await db.query("update public.citation_pass_orders set created_at=now()-interval '3 years' where reference=$1", [pro.reference]);
+  const debited=await claim("debit-open-ended");
+  expect(debited.execute).toBe(true);
+  // Same transaction timestamps put both open-ended balances at the same priority.
+  expect(await remaining(pro.reference) + await remaining(master.reference)).toBe(349);
+  expect((await scalar("select public.get_citation_pass_status() as value")).passes).toContainEqual(
+    expect.objectContaining({ offer_id: "citation_pro_v1", status: "active", expires_at: null }));
+});
+
+it("can upgrade still-pending references on the same page without changing settled legacy terms", async () => {
+  const settled = await create(userA, week);
+  const pending = await create(userA, month);
+  expect((await settle(settled.reference)).ok).toBe(true);
+  const unwrap = (sql: string) => sql.replace(/^BEGIN;$/m, "").replace(/^COMMIT;$/m, "");
+  await db.exec(unwrap(readFileSync("supabase/migration-drafts/20261130140000_open_ended_citation_passes.sql", "utf8")
+    .replace(/DO \$guard\$[\s\S]*?\$guard\$;/, "")));
+  await db.exec(unwrap(readFileSync("supabase/migration-drafts/20261130140001_open_ended_cutover.sql", "utf8")));
+  expect(await scalar("select offer_id as value from public.citation_pass_orders where reference=$1", [pending.reference])).toBe("citation_master_v1");
+  expect((await settle(pending.reference, "992", "993", 65, "ILS")).ok).toBe(true);
+  expect(await remaining(pending.reference)).toBe(250);
+  expect(await scalar("select expires_at is null as value from public.citation_pass_orders where reference=$1", [pending.reference])).toBe(true);
+  expect(await scalar("select expires_at is not null as value from public.citation_pass_orders where reference=$1", [settled.reference])).toBe(true);
 });
