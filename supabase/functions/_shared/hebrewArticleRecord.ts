@@ -1,4 +1,8 @@
 import { articleDirectRecordCandidate, type ArticleRequest, type ArticleEvidence, type ArticleFields, type ArticleTrace } from "./hebrewArticleEvidence.ts";
+import { extractPdfPagesBounded, type IsolatedPdfOptions } from "./pdfExtractionBoundary.ts";
+import { hasPdfHeader, readBoundedBody } from "./pdfExtractionProtocol.ts";
+import type { ChunkedPdfResult } from "./largePdfChunkedExtract.ts";
+import { readHebrewArticleFirstPage } from "./hebrewArticlePdf.ts";
 
 const decode = (text: string) => text.replace(/&(?:amp|quot|apos|lt|gt|nbsp);|&#(?:x[\da-f]+|\d+);/gi, value => {
   const named: Record<string, string> = { "&amp;": "&", "&quot;": '"', "&apos;": "'", "&lt;": "<", "&gt;": ">", "&nbsp;": " " };
@@ -113,7 +117,7 @@ function readNliArticleMetadata(request: ArticleRequest, html: string, sourceUrl
   return records;
 }
 
-/** Fixed public academic origins, no credentials/ports/IPs, redirects or
+/** Fixed public academic origins, no credentials/ports/IPs or
  * crawling. Only URLs returned by the existing discovery request are read. */
 export function isHebrewArticleRecordUrl(value: string): boolean {
   try {
@@ -123,7 +127,9 @@ export function isHebrewArticleRecordUrl(value: string): boolean {
   } catch { return false; }
 }
 
-export async function fetchHebrewArticleRecords(request: ArticleRequest, results: unknown, fetchImpl: typeof fetch, trace?: ArticleTrace): Promise<ArticleEvidence[]> {
+type PdfExtractor = (bytes: Uint8Array, options: IsolatedPdfOptions) => Promise<ChunkedPdfResult>;
+
+export async function fetchHebrewArticleRecords(request: ArticleRequest, results: unknown, fetchImpl: typeof fetch, trace?: ArticleTrace, extractPdf: PdfExtractor = extractPdfPagesBounded): Promise<ArticleEvidence[]> {
   if (request.kind !== "journal" || !Array.isArray(results)) return [];
   const urls = [...new Set(results.flatMap(r => r && typeof r === "object" && typeof r.url === "string" && isHebrewArticleRecordUrl(r.url) ? [r.url] : []))]
     .sort((a, b) => Number(isNliArticleRecordUrl(b)) - Number(isNliArticleRecordUrl(a))).slice(0, 2);
@@ -132,31 +138,58 @@ export async function fetchHebrewArticleRecords(request: ArticleRequest, results
     trace?.("direct_attempts");
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let response: Response | undefined;
     try {
-      const response = await fetchImpl(url, { redirect: "manual", signal: controller.signal, headers: { Accept: "text/html" } });
+      let current = url;
+      const visited = new Set([current]);
+      // Keep manual redirects: validate every hop BEFORE sending a request.
+      // No cross-host redirects, including other allowlisted universities.
+      for (let hop = 0; hop <= 3; hop++) {
+        response = await fetchImpl(current, { redirect: "manual", signal: controller.signal, headers: { Accept: "text/html, application/pdf" } });
+        if (![301, 302, 303, 307, 308].includes(response.status)) break;
+        const location = response.headers.get("location");
+        let next: string | undefined;
+        try { next = location ? new URL(location, current).href : undefined; } catch { /* blocked */ }
+        try { void response.body?.cancel().catch(() => {}); } catch { /* best effort */ }
+        if (!next || hop === 3 || visited.has(next) || !isHebrewArticleRecordUrl(next) || new URL(next).hostname !== new URL(url).hostname) {
+          trace?.("direct_redirect_blocked"); response = undefined; break;
+        }
+        trace?.("direct_redirect_followed"); visited.add(next); current = next;
+      }
+      if (!response) continue;
+      // Auto-following test/adaptor implementations must not bypass the gate.
+      if (response.url && response.url !== current) { trace?.("direct_redirect_blocked"); continue; }
       if (!response.ok) { trace?.("direct_http_error"); continue; }
-      if (!response.headers.get("content-type")?.includes("text/html")) { trace?.("direct_unreadable"); continue; }
-      reader = response.body?.getReader();
-      if (!reader) { trace?.("direct_unreadable"); continue; }
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      while (true) {
-        const part = await reader.read();
-        if (part.done) break;
-        size += part.value.byteLength;
-        if (size > 1024 * 1024) { controller.abort(); break; }
-        chunks.push(part.value);
+      const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+      const pdf = mime === "application/pdf";
+      if (!pdf && mime !== "text/html") { trace?.("direct_mime_unsupported"); trace?.("direct_unreadable"); continue; }
+      const limit = pdf ? 512 * 1024 : 1024 * 1024;
+      if (Number(response.headers.get("content-length")) > limit) { trace?.("direct_body_too_large"); trace?.("direct_unreadable"); continue; }
+      const bytes = await readBoundedBody(response.body, limit, controller.signal);
+      let records: ArticleEvidence[];
+      if (pdf) {
+        trace?.("direct_pdf_attempts");
+        if (!hasPdfHeader(bytes)) { trace?.("direct_pdf_failed"); trace?.("direct_unreadable"); continue; }
+        try {
+          const parsed = await extractPdf(bytes, { startPage: 1, maxPages: 1, maxChars: 12000, deadlineMs: 8000, signal: controller.signal });
+          const page = parsed.pages[0];
+          if (page?.page !== 1 || page.status === "error" || page.truncated || parsed.pages.length !== 1) { trace?.("direct_pdf_failed"); continue; }
+          if (page.status === "empty" || !parsed.text.trim()) { trace?.("direct_pdf_no_text"); continue; }
+          records = readHebrewArticleFirstPage(request, parsed.text.slice(page.start, page.end), current);
+        } catch { trace?.("direct_pdf_failed"); trace?.("direct_unreadable"); continue; }
+      } else {
+        records = readHebrewArticleRecord(request, new TextDecoder().decode(bytes), current);
       }
       if (controller.signal.aborted) { trace?.("direct_unreadable"); continue; }
-      const bytes = new Uint8Array(size);
-      let offset = 0;
-      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-      const records = readHebrewArticleRecord(request, new TextDecoder().decode(bytes), url);
       trace?.(records.length ? "direct_accepted" : "direct_no_match");
       evidence.push(...records);
-    } catch { trace?.("direct_unreadable"); /* No guessed replacement. */ }
-    finally { await reader?.cancel().catch(() => {}); clearTimeout(timer); }
+    } catch (error) {
+      trace?.(error instanceof Error && error.message === "pdf_boundary_body_too_large" ? "direct_body_too_large" : "direct_stream_error");
+      trace?.("direct_unreadable"); /* No guessed replacement or retry. */
+    } finally {
+      try { void response?.body?.cancel().catch(() => {}); } catch { /* best effort */ }
+      clearTimeout(timer);
+    }
   }
   return evidence;
 }

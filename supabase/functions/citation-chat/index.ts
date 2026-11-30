@@ -3940,7 +3940,11 @@ ${articleRequest.kind === "journal" ? "העדף רשומת מאמר ייעודי
           }
           // Read direct records before deciding whether snippets suffice.
           // A complete but wrong secondary reference cannot suppress this read.
-          articleEvidence.push(...await fetchHebrewArticleRecords(articleRequest, artData?.search_results, fetch, telemetry?.note));
+          const articleReadRows = (rows: unknown, links: unknown) => [
+            ...(Array.isArray(rows) ? rows : []),
+            ...(Array.isArray(links) ? links.filter((url): url is string => typeof url === "string").map(url => ({ url })) : []),
+          ];
+          articleEvidence.push(...await fetchHebrewArticleRecords(articleRequest, articleReadRows(artData?.search_results, artData?.citations), fetch, telemetry?.note));
           articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, proposed, artData?.search_results, articleEvidence, telemetry?.note));
           const initial = resolveHebrewArticle(articleRequest, articleEvidence);
           if (initial.matched && isCompleteHebrewArticle(initial) && proposed.author && proposed.articleTitle) {
@@ -3955,15 +3959,16 @@ ${articleRequest.kind === "journal" ? "העדף רשומת מאמר ייעודי
             const missing = ["journalName", "volume", "firstPage", "year"].filter(field => !initial.fields[field as keyof typeof initial.fields]);
             const focusedQuery = `${articleRequest.raw}\n${articleRequest.kind === "journal" ? "אתר תחילה רשומת מאמר ייעודית בספרייה הלאומית (רמב״י, nli.org.il/he/articles) או בכתב העת המקורי; החזר כתובת רשומה. אין חובה לקרוא PDF; החזר גם רשומת פרסום חלקית שמוכיחה שדה מסוים עם המחברים והכותרת המלאה. קלט ללא מירכאות נשאר בקשה שלמה עד שרשומת מקור מוכיחה את ההפרדה. פסיקה היא גיבוי רק באזכור מלא יחיד הכולל מחבר, כותרת, כתב עת, כרך, עמוד פתיחה ושנה. " : ""}אתר את רשומת הפרסום של אותו מאמר בלבד. פרטים שסופקו או אומתו: ${JSON.stringify(initial.fields)}. חפש רק את החסר: ${missing.join(", ")}. אין לתקן כותרת או מחבר ואין להחליף כתב עת שסופק.`;
             let fallbackRows: unknown;
+            let fallbackLinks: unknown;
             let fallbackPayload = false;
             telemetry?.note("fallback_attempted");
             const fallback = await fallbackBiblioSearch(PERPLEXITY_API_KEY, focusedQuery, "article",
-              articleRequest.kind === "journal" ? (rows, links) => { fallbackRows = rows; fallbackPayload = true; telemetry?.retrieval("fallback", rows, links); } : undefined);
+              articleRequest.kind === "journal" ? (rows, links) => { fallbackRows = rows; fallbackLinks = links; fallbackPayload = true; telemetry?.retrieval("fallback", rows, links); } : undefined);
             if (!fallbackPayload) telemetry?.note("fallback_no_payload");
             const articleFallback = fallback && fallback.kind !== "book" ? fallback : null;
             const rows = articleRequest.kind === "journal" ? fallbackRows : articleFallback?.searchResults;
-            if (articleFallback || (Array.isArray(rows) && rows.length > 0)) {
-              articleEvidence.push(...await fetchHebrewArticleRecords(articleRequest, rows, fetch, telemetry?.note));
+            if (articleFallback || (Array.isArray(rows) && rows.length > 0) || (Array.isArray(fallbackLinks) && fallbackLinks.length > 0)) {
+              articleEvidence.push(...await fetchHebrewArticleRecords(articleRequest, articleReadRows(rows, fallbackLinks), fetch, telemetry?.note));
               articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, articleFallback?.proposed ?? {}, rows, articleEvidence, telemetry?.note));
               // A later direct record may now bind initials in the first pass.
               articleEvidence.push(...collectHebrewArticleEvidence(articleRequest, proposed, artData?.search_results, articleEvidence, telemetry?.note));

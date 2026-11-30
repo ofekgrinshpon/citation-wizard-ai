@@ -94,6 +94,18 @@ function labeledFields(text: string): ArticleFields {
   return fields;
 }
 
+/** PDF opening headers only; callers must prove the title/author separately. */
+export function articleHeaderFields(text: string): ArticleFields {
+  return labeledFields(text);
+}
+
+/** A standalone publication line is not a loose body-page number. */
+export function articlePublicationHeader(text: string): ArticleFields {
+  if (PINPOINT.test(text)) return {};
+  const fields = publicationTail(text, "journal").fields;
+  return fields.journalName && JOURNALS.some(j => same(j, fields.journalName || "")) ? fields : {};
+}
+
 /** Parse the roles in a citation, not loose occurrences of numbers. A date
  * outside this citation (including a result's date property) is never a year. */
 function publicationTail(raw: string, kind: ArticleRequest["kind"]): { fields: ArticleFields; pinpoint: string } {
@@ -576,6 +588,8 @@ export const ARTICLE_COUNTERS = [
   "primary_rows", "primary_links", "fallback_rows", "fallback_links",
   "primary_no_payload", "fallback_attempted", "fallback_no_payload",
   "direct_attempts", "direct_http_error", "direct_unreadable", "direct_no_match", "direct_accepted",
+  "direct_redirect_followed", "direct_redirect_blocked", "direct_mime_unsupported", "direct_body_too_large", "direct_stream_error",
+  "direct_pdf_attempts", "direct_pdf_no_text", "direct_pdf_failed",
   "judicial_rows", "judicial_cues", "judicial_identity_shape", "judicial_tail_rejected",
   "judicial_year_rejected", "judicial_host_rejected", "judicial_identity_rejected", "judicial_accepted",
   "reference_identity_rejected", "references_accepted", "retrieval_exception",

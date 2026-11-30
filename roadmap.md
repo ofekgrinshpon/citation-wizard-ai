@@ -1,5 +1,11 @@
 # Roadmap — research → memo → draft handoff (legal-research-v2)
 
+## Hebrew article redirect/PDF reading (2026-11-30, local only)
+- [x] Follow at most three validated same-host academic redirects; preserve final-source provenance and the existing two-discovered-URL budget. Admit discovery URLs from search_results and citations, not their generated facts.
+- [x] Download complete PDFs only up to 512 KiB (never a truncated prefix); parse page 1 through the existing isolated worker, within the acquisition deadline. No OCR, retries, PDF metadata evidence, changed search logic or relaxed identity; unsupported/ambiguous headers stay incomplete.
+- [x] 347 offline regressions passed, 1 existing skipped: acquisition, field grounding, actual citation handler, isolated-worker contract and real digital Hebrew synthetic two-page PDF. Only page 1 contributed 463/1977; page 2's 489/2026 stayed excluded. Automatic build OK.
+- [ ] Deploy this exact reviewed revision and verify real article discovery/readability — requires separate owner authorization; no deployment, paid search, production reads or frontend publication in this turn.
+
 ## Hebrew article field grounding (2026-11-29, local only)
 - [x] Bind quoted/unquoted multi-author input to exact source identity, preserving initials and full titles.
 - [x] Accept identity-bound academic record snippets field by field; never generated publication fields or unsupported initial-name inference.

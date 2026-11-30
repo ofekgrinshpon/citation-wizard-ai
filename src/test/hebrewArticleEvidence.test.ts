@@ -224,7 +224,7 @@ runInContext(compileEntrypoint(readFileSync(resolve(__dirname, "../../supabase/f
 const guardModule = guardContext.exports;
 type RpcResult = { data: Record<string, unknown> | null; error: { message: string } | null };
 type TestRpc = (name: string, args: Record<string, unknown>) => Promise<RpcResult>;
-async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNull?: boolean; records?: unknown[]; candidate?: Record<string, unknown>; cached?: Array<Record<string, unknown>>; fail?: boolean; fallback?: boolean; label?: string; noPplx?: boolean; foreign?: Record<string, unknown>; foreignResult?: Record<string, unknown>; foreignThrows?: boolean; formatterReply?: string; compiledEntrypoint?: string; baselineGuard?: unknown; diagnostic?: unknown; admin?: boolean; roleFails?: boolean; preflightOnly?: boolean; realForeign?: boolean; foreignProviderRows?: unknown[]; requestId?: string | null; retryOfRequestId?: unknown; batchId?: string | null; rpcImpl?: TestRpc; providerStatus?: number; providerThrows?: boolean; failStage?: string; malformedStage?: string; providerJson?: unknown; onProvider?: () => void; providerGate?: Promise<void>; serviceUnavailable?: boolean; version?: number | null; providerJsonStage?: string; stageJson?: unknown; statusStage?: { stage: string; status: number } } = {}) {
+async function runHandler(options: { pageHtml?: string; citations?: string[]; raw?: string; rawInputNull?: boolean; records?: unknown[]; candidate?: Record<string, unknown>; cached?: Array<Record<string, unknown>>; fail?: boolean; fallback?: boolean; label?: string; noPplx?: boolean; foreign?: Record<string, unknown>; foreignResult?: Record<string, unknown>; foreignThrows?: boolean; formatterReply?: string; compiledEntrypoint?: string; baselineGuard?: unknown; diagnostic?: unknown; admin?: boolean; roleFails?: boolean; preflightOnly?: boolean; realForeign?: boolean; foreignProviderRows?: unknown[]; requestId?: string | null; retryOfRequestId?: unknown; batchId?: string | null; rpcImpl?: TestRpc; providerStatus?: number; providerThrows?: boolean; failStage?: string; malformedStage?: string; providerJson?: unknown; onProvider?: () => void; providerGate?: Promise<void>; serviceUnavailable?: boolean; version?: number | null; providerJsonStage?: string; stageJson?: unknown; statusStage?: { stage: string; status: number } } = {}) {
   const calls: Array<{ stage: string; body: Record<string, unknown> }> = [];
   const info = vi.fn();
   const claimClients: Array<{ key: string; options?: unknown }> = [];
@@ -263,7 +263,7 @@ async function runHandler(options: { pageHtml?: string; raw?: string; rawInputNu
     if (options.fail) return new Response("offline test failure", { status: 503 });
     const isFallback = meta.stage === "biblio_fallback";
     const candidate = meta.stage === "author_check" ? { author: "דפנה ברק-ארז", confidence: "high" } : options.fallback && !isFallback ? { found: false } : isFallback ? { ...proposed, kind: "journal", title: proposed.articleTitle } : options.candidate || proposed;
-    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(candidate) } }], citations: [result().url], search_results: options.fallback && !isFallback ? [] : options.records || [result()] }));
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(candidate) } }], citations: options.citations ?? [result().url], search_results: options.fallback && !isFallback ? [] : options.records || [result()] }));
   };
   const modules: Record<string, unknown> = {
     "../_shared/citationPure/usReporterLocator.ts": usReporterLocator,
@@ -499,7 +499,7 @@ describe("article boundary through the real edge handler", () => {
     expect(line).not.toMatch(/פרידמן|חקיקה|פרטי|PRIVATE|http|test-user|fixture-request/i);
     expect(JSON.parse(line.slice(line.indexOf(" ") + 1))).toMatchObject({
       identity: "unconfirmed", missing: ["journal", "first_page", "year"], primary_rows: 2,
-      primary_links: 1, fallback_rows: 2, fallback_links: 1, direct_attempts: 2, direct_unreadable: 2,
+      primary_links: 1, fallback_rows: 2, fallback_links: 1, direct_attempts: 4, direct_unreadable: 4,
       judicial_rows: 3, judicial_cues: 3, judicial_tail_rejected: 3, conflict_count: 0,
     });
   });
@@ -1254,7 +1254,7 @@ it("discovery replay: identical readable fallback source disappears if provider'
  const author = "דניאל פרידמן";
  const url = "https://law.tau.ac.il/publication/example";
  const pageHtml = `<meta name="citation_title" content="${title}"><meta name="citation_author" content="${author}"><meta name="citation_journal_title" content="עיוני משפט"><meta name="citation_volume" content="ה"><meta name="citation_firstpage" content="463"><meta name="citation_publication_date" content="1977">`;
- const replay = (proposal: unknown) => runHandler({raw:`${author} "${title}"`,records:[],pageHtml,providerJsonStage:"biblio_fallback",
+ const replay = (proposal: unknown) => runHandler({raw:`${author} "${title}"`,records:[],citations:[],pageHtml,providerJsonStage:"biblio_fallback",
    stageJson:{choices:[{message:{content:JSON.stringify(proposal)}}], citations:[url], search_results:[{url,title,snippet:`${author} "${title}" עיוני משפט ה 463 (1977).`}]}});
  const found = await replay({found:true,kind:"journal",author,title});
  const missed = await replay({found:false});
@@ -1277,7 +1277,7 @@ describe("fallback source rows independent of the search summary", () => {
     authors.map(author => `<meta name="citation_author" content="${author}">`).join("");
   const row = (title: string, snippet: string, url = "https://law.biu.ac.il/node/527") => ({url,title,snippet});
   const replay = (raw: string, rows: unknown[], text = '{"found":false}', pageHtml?: string) => runHandler({
-    raw,records:[],pageHtml,providerJsonStage:"biblio_fallback",
+    raw,records:[],citations:[],pageHtml,providerJsonStage:"biblio_fallback",
     stageJson:{choices:[{message:{content:text}}],citations:[],search_results:rows},
   });
   const fields = (r: Awaited<ReturnType<typeof replay>>) => {
@@ -1353,4 +1353,16 @@ describe("bare U.S. Reports locators through the real Edge entry point", () => {
     expect(r.rpc.mock.calls.filter(([name])=>name==="begin_citation_request")).toHaveLength(0);
     expect(r.lookupSpy).not.toHaveBeenCalled();
   });
+});
+
+// A citation-only URL is a discovery candidate, never publication proof.
+it("reads an identity-bound academic record discovered only in citations", async () => {
+  const title = "עוד לפרשנות החקיקה הישראלית החדשה";
+  const url = "https://law.tau.ac.il/publication/citation-only";
+  const pageHtml = `<meta name="citation_title" content="${title}"><meta name="citation_author" content="דניאל פרידמן"><meta name="citation_journal_title" content="עיוני משפט"><meta name="citation_firstpage" content="463"><meta name="citation_date" content="1977">`;
+  const r = await runHandler({ raw: `דניאל פרידמן ${title}`, records: [], citations: [url], pageHtml, candidate: { found: false } });
+  expect(r.status).toBe(200);
+  expect(r.body.hebrewArticleValidation.fields).toMatchObject({ author: "דניאל פרידמן", articleTitle: title, journalName: "עיוני משפט", firstPage: "463", year: "1977" });
+  expect(r.calls.map(call => call.stage)).toEqual(["article_retrieval_tier1"]);
+  expect(r.body.content).not.toContain("[חסר: עמוד ראשון]");
 });
