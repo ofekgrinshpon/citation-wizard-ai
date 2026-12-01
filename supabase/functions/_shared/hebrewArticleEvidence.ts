@@ -36,6 +36,17 @@ export interface ArticleResolution {
 const clean = (s: unknown): string => typeof s === "string" ? s.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim() : "";
 export const normalizeArticleText = (s: string): string => clean(s).toLowerCase().replace(/[\u0591-\u05bd\u05bf-\u05c2\u05c4-\u05c5\u05c7]/g, "").replace(/["״׳'“”.,:;!?(){}[\]*־–—-]/g, " ").replace(/\s+/g, " ").trim();
 const same = (a: string, b: string) => normalizeArticleText(a) === normalizeArticleText(b);
+const GEMATRIA: Record<string, number> = { א: 1, ב: 2, ג: 3, ד: 4, ה: 5, ו: 6, ז: 7, ח: 8, ט: 9, י: 10, כ: 20, ך: 20, ל: 30, מ: 40, ם: 40, נ: 50, ן: 50, ס: 60, ע: 70, פ: 80, ף: 80, צ: 90, ץ: 90, ק: 100, ר: 200, ש: 300, ת: 400 };
+/** Volume identity only: Hebrew-letter and Arabic numerals of the same volume
+ * (לז = 37) compare equal; the printed form is never changed. */
+export function volumeKey(value: string): string {
+  const v = normalizeArticleText(value).replace(/\s+/g, "");
+  if (/^\d{1,4}$/.test(v)) return String(Number(v));
+  if (/^[א-ת]{1,5}$/.test(v)) return String([...v].reduce((n, c) => n + GEMATRIA[c], 0));
+  return normalizeArticleText(value);
+}
+const fieldKey = (field: string, v: string) => field === "volume" ? volumeKey(v) : normalizeArticleText(v);
+const sameField = (field: string, a: string, b: string) => fieldKey(field, a) === fieldKey(field, b);
 // Only explicit author separators normalize. Never remove a name's leading ו
 // or infer an author boundary by cutting a fixed number of words.
 function authorKey(value: string): string {
@@ -467,11 +478,11 @@ export function resolveHebrewArticle(request: ArticleRequest, evidence: ArticleE
   const preferred = identityMatches.filter(e => e.origin !== "reference" || !direct.some(d =>
     publicationFields.some(field => {
       const primary = d.fields[field], secondary = e.fields[field];
-      return primary && secondary && !same(primary, secondary);
+      return primary && secondary && !sameField(field, primary, secondary);
     })));
   const matching = preferred.filter(e => !publicationFields.some(field => {
     const supplied = request.supplied[field], value = e.fields[field];
-    return supplied && value && !same(supplied, value);
+    return supplied && value && !sameField(field, supplied, value);
   }));
   const fields: ArticleFields = { ...request.supplied };
   const provenance: ArticleResolution["provenance"] = {};
@@ -480,14 +491,14 @@ export function resolveHebrewArticle(request: ArticleRequest, evidence: ArticleE
   const identities = new Set(matching.map(e => `${authorKey(e.fields.author || "")}|${normalizeArticleText(e.fields.articleTitle || "")}`));
   const ambiguous = identities.size > 1;
   const publicationConflict = ["journalName", "bookTitle", "volume", "firstPage"].some(field =>
-    new Set(matching.map(e => e.fields[field as ArticleField]).filter(Boolean).map(v => normalizeArticleText(v!))).size > 1);
+    new Set(matching.map(e => e.fields[field as ArticleField]).filter(Boolean).map(v => fieldKey(field, v!))).size > 1);
   for (const field of ARTICLE_FIELDS) {
     const rows = matching.filter(e => e.fields[field]);
     const rejectedConflict = preferred.some(e => {
       const supplied = request.supplied[field], value = e.fields[field];
-      return supplied && value && !same(supplied, value);
+      return supplied && value && !sameField(field, supplied, value);
     });
-    const values = new Set(rows.map(e => field === "author" ? authorKey(e.fields[field] || "") : normalizeArticleText(e.fields[field] || "")));
+    const values = new Set(rows.map(e => field === "author" ? authorKey(e.fields[field] || "") : fieldKey(field, e.fields[field] || "")));
     const supplied = request.supplied[field];
     const conflict = values.size > 1 || rejectedConflict ||
       (publicationConflict && (field === "year" || field === "hebrewYear"));
