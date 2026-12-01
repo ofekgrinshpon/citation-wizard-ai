@@ -261,6 +261,7 @@ const Landing = () => {
             >
               ליצירת חשבון
             </button>
+            <p className="text-sm text-muted-foreground">5 אזכורים ראשונים בחינם</p>
             <div className="flex items-center justify-center gap-3 text-sm">
               <button
                 onClick={() => navigate("/auth?mode=login")}

@@ -4,6 +4,10 @@ import { Button } from "@/components/ui/button";
 export function LaunchPricing({ enabled = false, onSignIn }: { enabled?: boolean; onSignIn?: () => void } = {}) {
   return (
     <div className="space-y-6">
+      <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/20 bg-primary/5 px-4 py-3 text-sm font-semibold" dir="rtl">
+        <span>5 אזכורים ראשונים בחינם</span>
+        <span className="whitespace-nowrap rounded-full bg-primary/10 px-3 py-1 text-primary">0 ₪</span>
+      </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 max-w-3xl mx-auto">
         {CITATION_OFFERS.map(offer => (
           <article key={offer.id} className="rounded-2xl border border-border bg-card p-6 flex flex-col gap-4">

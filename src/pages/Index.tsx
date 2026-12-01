@@ -1215,10 +1215,6 @@ const Index = () => {
               <span className="text-[9px] sm:text-xs text-muted-foreground bg-muted px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-md" dir="rtl">
                 נותרו {paidPass.remaining} אזכורים בחבילה
               </span>
-            ) : !paidPassPending && mode === "freetext" && sourceQuota?.remaining === 1 && !sourceQuota.loading ? (
-              <span role="status" className="text-xs text-muted-foreground" dir="rtl">
-                נותר אזכור אחד בחינם
-              </span>
             ) : null}
             {canChoosePack && (
               <button type="button" onClick={showPacks} aria-haspopup="dialog"
@@ -1768,6 +1764,11 @@ const Index = () => {
               </button>
             </div>
           </div>
+          {!paidPass && !paidPassPending && sourceQuota?.remaining === 1 && !sourceQuota.loading && (
+            <p role="status" className="mt-2 rounded-md border border-primary/15 bg-primary/5 px-2.5 py-1.5 text-xs text-foreground" dir="rtl">
+              נותר אזכור אחד בחינם
+            </p>
+          )}
           <div className="text-center mt-1.5 sm:mt-2 text-[10px] sm:text-[11px] text-muted-foreground">
             ReLex הוא AI ויכול לעשות טעויות. יש לבדוק שנית את הפלט לפני השימוש בו.
           </div>
