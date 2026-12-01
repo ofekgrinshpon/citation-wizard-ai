@@ -7,6 +7,16 @@ import { UserGuideModal } from "@/components/guide/UserGuideModal";
 afterEach(cleanup);
 
 describe("citation launch presentation", () => {
+  it("shows the free allowance above paid offers without adding a checkout option", () => {
+    render(<LaunchPricing />);
+    const allowance = screen.getByText("5 אזכורים ראשונים בחינם");
+    expect(allowance).toBeVisible();
+    expect(screen.getByText("0 ₪")).toBeVisible();
+    expect(allowance.compareDocumentPosition(screen.getByText(CITATION_OFFERS[0].label)))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getAllByRole("button")).toHaveLength(CITATION_OFFERS.length);
+  });
+
   it("does not reinterpret old credit plans as recurring source offers", () => {
     const { container } = render(<LaunchPricing />);
     expect(container.textContent).not.toContain("₪29");
