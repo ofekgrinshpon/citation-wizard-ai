@@ -1,3 +1,5 @@
+import * as adarArticleBenchmark from "../../supabase/functions/_shared/adarArticleBenchmark";
+import * as ukSupremeLocator from "../../supabase/functions/_shared/citationPure/ukSupremeLocator";
 import * as usReporterLocator from "../../supabase/functions/_shared/citationPure/usReporterLocator";
 import * as continentalEvidence from "../../supabase/functions/_shared/citationPure/continentalEvidence";
 import * as referralQualificationModule from "../../supabase/functions/citation-chat/referralQualification";
@@ -266,7 +268,9 @@ async function runHandler(options: { pageHtml?: string; citations?: string[]; ra
     return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(candidate) } }], citations: options.citations ?? [result().url], search_results: options.fallback && !isFallback ? [] : options.records || [result()] }));
   };
   const modules: Record<string, unknown> = {
+    "../_shared/adarArticleBenchmark.ts": adarArticleBenchmark,
     "../_shared/citationPure/usReporterLocator.ts": usReporterLocator,
+    "../_shared/citationPure/ukSupremeLocator.ts": ukSupremeLocator,
     "../_shared/citationPure/continentalEvidence.ts": continentalEvidence,
     "./referralQualification.ts": referralQualificationModule,
     "../_shared/citationPure/render.ts": citationRenderModule,
@@ -306,6 +310,9 @@ async function runHandler(options: { pageHtml?: string; citations?: string[]; ra
       if (!options.realForeign) return options.foreignResult;
       return actualForeignLookup(input, { ...deps, fetchImpl: (async (_url: unknown, init?: RequestInit, meta?: { stage?: string }) => {
         calls.push({ stage: meta?.stage || "foreign_page", body: init?.body ? JSON.parse(String(init.body)) : {} });
+        if (String(_url) === "https://caselaw.nationalarchives.gov.uk/uksc/2019/41") {
+          return new Response(options.pageHtml ?? "", { status: options.pageHtml ? 200 : 404 });
+        }
         return new Response(JSON.stringify({ results: options.foreignProviderRows ?? [] }), { status: 200 });
       }) as typeof fetch });
     }, articleLookupFallback },
@@ -1365,4 +1372,24 @@ it("reads an identity-bound academic record discovered only in citations", async
   expect(r.body.hebrewArticleValidation.fields).toMatchObject({ author: "דניאל פרידמן", articleTitle: title, journalName: "עיוני משפט", firstPage: "463", year: "1977" });
   expect(r.calls.map(call => call.stage)).toEqual(["article_retrieval_tier1"]);
   expect(r.body.content).not.toContain("[חסר: עמוד ראשון]");
+});
+
+describe("bare UKSC locators through the real Edge entry point", () => {
+  const raw = "[2019] UKSC 41";
+  const request = { raw, label: "פסיקה זרה אחרת (36.5)", admin: true,
+    foreign: { enabled: true, kind: "case", jurisdiction: "UK", rawInput: raw, parsedFields: {} },
+    realForeign: true, noPplx: true };
+  it("binds an official record with no search credentials or model call", async () => {
+    const pageHtml = readFileSync("src/test/fixtures/uk-supreme/2019-41.html", "utf8");
+    const r = await runHandler({ ...request, pageHtml });
+    expect(r.status).toBe(200);
+    expect(r.body.foreignLookup?.fields).toMatchObject({ caseName: expect.stringContaining("Miller"), year: "2019", neutral: "UKSC 41" });
+    expect(r.calls.map(call => call.stage)).toEqual(["foreign_page"]);
+  });
+  it("returns the unmatched typed result without a generic model fallback", async () => {
+    const r = await runHandler(request);
+    expect(r.status).toBe(200);
+    expect(r.body.foreignLookup?.identity.matched).toBe(false);
+    expect(r.calls.map(call => call.stage)).toEqual(["foreign_page"]);
+  });
 });

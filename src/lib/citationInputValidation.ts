@@ -1,3 +1,4 @@
+import { parseUkSupremeLocator } from "../../supabase/functions/_shared/citationPure/ukSupremeLocator.ts";
 import { parseUsReporterLocator } from "../../supabase/functions/_shared/citationPure/usReporterLocator.ts";
 import { parseContinental } from "../../supabase/functions/_shared/citationPure/continentalEvidence.ts";
 import { parseIesc } from "../../supabase/functions/_shared/citationPure/iescDecision.ts";
@@ -59,7 +60,7 @@ export function validateCitationInput(raw: string): ValidationResult {
     return { valid: false, reason: "empty", messageHe: INVALID_MESSAGE_HE };
   }
 
-  if (parseUsReporterLocator(text) || parseContinental(text) || parseIesc(text) || parseNzscNumber(text) || parseSingapore(text) || ONCA_ID.test(text) || extractBookIsbn(text)) return { valid: true };
+  if (parseUkSupremeLocator(text) || parseUsReporterLocator(text) || parseContinental(text) || parseIesc(text) || parseNzscNumber(text) || parseSingapore(text) || ONCA_ID.test(text) || extractBookIsbn(text)) return { valid: true };
 
   // Normalize whitespace once for length-based checks.
   const compact = text.replace(/\s+/g, "");

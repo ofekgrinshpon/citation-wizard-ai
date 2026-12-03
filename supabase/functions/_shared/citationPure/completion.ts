@@ -1,3 +1,4 @@
+import { bindUkSupremeRecord, parseUkSupremeLocator } from "./ukSupremeLocator.ts";
 import { bindUsReporterRecord, parseUsReporterLocator } from "./usReporterLocator.ts";
 /** Pure acceptance boundary for the existing server extraction envelope. No IO. */
 import { buildPastedCitation, citationBindingText } from "../pastedCitation.ts";
@@ -71,6 +72,8 @@ export function acceptCitationCompletion(request: Record<string, unknown>, raw: 
     : ["articleTitle", "chapterTitle", "bookTitle", "statuteName", "doi", "sourceUrl"].filter(k => (identifierArticle ?? supplied)[k]).map(k => `${k === "doi" || k === "sourceUrl" ? k : "title"}:${text((identifierArticle ?? supplied)[k])}`);
   const locator = request.kind === "case" && jur === "US" ? parseUsReporterLocator(raw) : null;
   if (locator) expected.push(`reporter:${locator.volume} U.S. ${locator.firstPage}`);
+  const ukLocator = request.kind === "case" && jur === "UK" ? parseUkSupremeLocator(raw) : null;
+  if (ukLocator) expected.push(`neutral:[${ukLocator.year}] ${ukLocator.neutral}`);
   const isbn = request.kind === "book" ? extractBookIsbn(raw)?.isbn : undefined;
   if (isbn) {
     if (!anchors.includes(`isbn:${isbn}`)) return fail("identity");
@@ -109,9 +112,9 @@ export function acceptCitationCompletion(request: Record<string, unknown>, raw: 
        record(provenance.articleTitle).sourceUrl === p.sourceUrl && confirmedTitle.length >= 6 && norm(title).includes(norm(confirmedTitle)));
     // The existing structured/document extraction basis is retained when its
     // result heading differs from the cited title; bare discovery titles are not enough.
-    const boundLocator = locator && source ? bindUsReporterRecord(raw, text(source.url), title) : null;
-    const locatorEvidence = !locator || (!!boundLocator && boundLocator[key] === value);
-    const recordEvidence = (locator && locatorEvidence) || titleRelated || ["structured_metadata", "document_inspection", "publisher_metadata", "repository_metadata"].includes(text(p.basis));
+    const boundLocator = !source ? null : locator ? bindUsReporterRecord(raw, text(source.url), title) : ukLocator ? bindUkSupremeRecord(raw, text(source.url), title) : null;
+    const locatorEvidence = (!locator && !ukLocator) || (!!boundLocator && boundLocator[key] === value && (!ukLocator || p.basis === "official_record"));
+    const recordEvidence = ((locator || ukLocator) && locatorEvidence) || titleRelated || ["structured_metadata", "document_inspection", "publisher_metadata", "repository_metadata"].includes(text(p.basis));
     if (!fieldsByKind[text(request.kind)].includes(key) || typeof value !== "string" || !value.trim() ||
       fieldConflicts.some(c => c === `conflicting_statute_${key}` || c.startsWith(`${key}:`)) ||
       (supplied[key] !== undefined && citationBindingText(text(supplied[key])) !== citationBindingText(value)) ||

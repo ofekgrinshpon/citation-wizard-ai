@@ -1,4 +1,5 @@
 import { ADAR_BENCHMARK_UNTIL, authorizeAdarBenchmark, makeAdarBenchmark } from "../_shared/adarArticleBenchmark.ts";
+import { parseUkSupremeLocator } from "../_shared/citationPure/ukSupremeLocator.ts";
 import { parseUsReporterLocator } from "../_shared/citationPure/usReporterLocator.ts";
 import { parseContinental } from "../_shared/citationPure/continentalEvidence.ts";
 import { buildGroundedHebrewJournalResultType, buildHebrewArticleValidation } from "../_shared/hebrewArticleValidation.ts";
@@ -1017,7 +1018,7 @@ function isValidCitationInputServer(raw: string): boolean {
     .replace(/══[\s\S]*?══+\s*/g, "")
     .trim();
   if (!text) return false;
-  if (parseUsReporterLocator(text) || parseContinental(text) || parseSingapore(text) || parseNzscNumber(text) || parseIesc(text) || ONCA_ID.test(text)) return true;
+  if (parseUkSupremeLocator(text) || parseUsReporterLocator(text) || parseContinental(text) || parseSingapore(text) || parseNzscNumber(text) || parseIesc(text) || ONCA_ID.test(text)) return true;
   const compact = text.replace(/\s+/g, "");
   if (SINGLE_CHAR_REPEAT_V.test(compact)) return false;
 
@@ -2259,7 +2260,8 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
             return !error && data?.role === "admin";
           });
         const pplxKey = Deno.env.get("PERPLEXITY_API_KEY");
-        if (pplxKey || kindForLookup === "journal_article" || kindForLookup === "book") {
+        const exactUkCase = kindForLookup === "case" && jurForLookup === "UK" && !!parseUkSupremeLocator(flRaw);
+        if (pplxKey || exactUkCase || kindForLookup === "journal_article" || kindForLookup === "book") {
           try {
             foreignLookupResult = await runForeignLookup(
               { kind: kindForLookup, jurisdiction: jurForLookup, rawInput: flRaw, parsedFields: parsedForLookup },
@@ -2280,6 +2282,7 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
           // Identity matched + at least one grounded new field → the client
           // renders deterministically; no model call needed for this request.
           if (
+            (exactUkCase && !!foreignLookupResult) ||
             !!foreignLookupResult?.bookModelEvidence ||
             !!foreignLookupResult?.articleResolution ||
             (foreignLookupResult?.identity.matched && Object.keys(foreignLookupResult.fields).length > 0) ||
@@ -2300,6 +2303,10 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
             }), "typed");
           }
         }
+        if (exactUkCase) return completeResponse(new Response(JSON.stringify({ content: "", foreignLookup: {
+          kind: "case", jurisdiction: "UK", fields: {}, grounded: {}, provenance: {}, sources: [],
+          identity: { matched: false, anchors: [], conflicts: [] }, error: "lookup_failed",
+        } }), { headers: { ...corsHeaders, "Content-Type": "application/json" } }));
         // Existing typed book/chapter requests are terminal even when discovery
         // is unavailable or unmatched. Settlement stays with completeResponse;
         // no generic generation, resend or new refund policy is introduced.

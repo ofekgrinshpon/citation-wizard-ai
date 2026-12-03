@@ -1,3 +1,4 @@
+import { parseUkSupremeLocator } from "./citationPure/ukSupremeLocator.ts";
 import { parseContinental } from "./citationPure/continentalEvidence.ts";
 /** Batch A: pure supplied-text evidence, shared by browser and server. No I/O or identity claims. */
 import { CASE_DOCKET_RE, findBareDocket } from "./caseTypePrefixes.ts";
@@ -127,7 +128,7 @@ export function buildPastedCitation(raw: string, manual: CitationManualChoice | 
   add(/\bU\.\s?S\.(?!\s?C\.|\s?T\.)|\bF\.\s?(?:2d|3d|4th|Supp\.)/, "US", "reporter");
   add(/\b(?:D\. Mass\.|S\.D\.N\.Y\.|\d+(?:st|nd|rd|th|d) Cir\.)/, "US", "court");
   add(/\bU\.\s?S\.\s?C\.|\bU\.\s?S\.\s?CONST\./, "US", "code");
-  add(/\b(?:UKSC|UKHL|UKPC|EWCA|EWHC)\b/, "UK", "court");
+  add(parseUkSupremeLocator(raw) ? /\bUKSC\b/i : /\b(?:UKSC|UKHL|UKPC|EWCA|EWHC)\b/, "UK", "court");
   if (/^(?:\[)?20\d{2}(?:\])?\s+NZSC\b/i.test(raw.trim())) add(/\bNZSC\b/i, "NZ", "court");
   if (/^(?:\[)?20\d{2}(?:\])?\s+IESC(?:DET)?\b/i.test(raw.trim())) add(/\bIESC(?:DET)?\b/i, "IE", "court");
   if (/^(?:\[)?20\d{2}(?:\])?\s+(?:SGCA|SGHC|SGHCA)\b/i.test(raw.trim())) add(/\b(?:SGCA|SGHC|SGHCA)\b/i, "SG", "court");
@@ -171,7 +172,7 @@ export function buildPastedCitation(raw: string, manual: CitationManualChoice | 
   const foreignShape = /[A-Za-z][^\n]*?\s+v(?:s)?\.?\s+[A-Za-z]/.test(raw);
   const caseInput = !!prefixed || !!bare || foreignShape || evidence.some(e => e.signal === "court" || e.signal === "reporter");
   // Existing parsed literature can contain numbers/case titles without becoming a decision.
-  const sourceKind = continental?.kind ?? country?.family ?? (isScottishCountryWire(raw, null) ? "case" : parser?.kind) ?? (caseInput ? "case" : evidence.some(e => e.signal === "code") ? "statute" : null);
+  const sourceKind = continental?.kind ?? country?.family ?? (parseUkSupremeLocator(raw) ? "case" : null) ?? (isScottishCountryWire(raw, null) ? "case" : parser?.kind) ?? (caseInput ? "case" : evidence.some(e => e.signal === "code") ? "statute" : null);
   const manualKind = citationSourceKind(manual?.sourceType);
   // This foundation gates decision-vs-other-family crossings only. Existing
   // literature/statute helpers retain their more precise subtype ambiguity gates.
