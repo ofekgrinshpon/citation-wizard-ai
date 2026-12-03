@@ -23,7 +23,7 @@ describe("exact bare UK Supreme Court lookup", () => {
       const p = { input: key, canonicalRaw: key, isPinpoint: false, manual: false, sourceType: "foreign_case_other" as const, evidence };
       const local = planLocalCitation(p, host);
       expect(local.origin).toBeNull();
-      if (local.origin !== null) throw Error("Unexpected local result");
+      if (!("statutePrep" in local) || local.origin !== null) throw Error("Unexpected local result");
       const plan = planTypedRequest({ ...p, statutePrep: local.statutePrep }, host);
       expect(plan.foreignLookup).toMatchObject(input(key));
       const result = resolveCitationResponse(plan, { foreignLookup: response }, host);
