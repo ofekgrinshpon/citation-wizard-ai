@@ -1,3 +1,4 @@
+import { parseUkSupremeLocator } from "../../supabase/functions/_shared/citationPure/ukSupremeLocator.ts";
 import { CITATION_EXAMPLES } from "@/data/citationExamples";
 import { needsNeutralDocketLookup } from "../../supabase/functions/_shared/pastedCitation";
 import { useState, useRef, useEffect } from "react";
@@ -901,7 +902,7 @@ const Index = () => {
     try {
       const fullRawInput = buildFullRawInput(rawText, messages);
       const isPinpoint = PINPOINT_RE.test(rawText);
-      const verifiedMatch = pasted.local || needsNeutralDocketLookup(pasted.contract) || needsBoundBookLookup(sourceType, normalized) ? null : compatibleArticleCache(sourceType, normalized, await findVerifiedSourceMatch(normalized));
+      const verifiedMatch = pasted.local || needsNeutralDocketLookup(pasted.contract) || !!parseUkSupremeLocator(pasted.contract.rawInput) || needsBoundBookLookup(sourceType, normalized) ? null : compatibleArticleCache(sourceType, normalized, await findVerifiedSourceMatch(normalized));
 
       // Short-circuit only for direct/canonical verified matches — aliases go through suggestion UI
       if (verifiedMatch && !isPinpoint) {

@@ -1,3 +1,4 @@
+import { bindUkSupremeRecord, readUkSupremeHeading, ukSupremeRecordUrl } from "../_shared/citationPure/ukSupremeLocator.ts";
 import { bindUsReporterRecord, govInfoUsReporterHeading, govInfoUsReporterUrl, parseUsReporterLocator } from "../_shared/citationPure/usReporterLocator.ts";
 import { publicBookText, projectBookEvidence, type BookEvidenceEvaluator, type BookModelEvidenceEnvelope } from "./bookEvidenceRoute.ts";
 import { bookCatalogueAuthorMatches, bookSourceHeadingMatches, extractBookPublicationEvidence } from "../_shared/citationPure/bookPublicationEvidence.ts";
@@ -1229,6 +1230,20 @@ export async function runForeignLookup(
     identity: { matched: false, anchors: [], conflicts: [] },
     diagnostics: { tier1Queried: false, tier2Fired: false },
   };
+  const ukUrl = input.kind === "case" && input.jurisdiction === "UK" ? ukSupremeRecordUrl(input.rawInput) : null;
+  if (ukUrl) {
+    const html = await fetchPageText(ukUrl, deps?.fetchImpl ?? trackedFetch, undefined, "tier1", deps?.budget ?? createCitationBudget(), "text/html", true);
+    const title = html ? readUkSupremeHeading(input.rawInput, ukUrl, html) : null;
+    const fields = title ? bindUkSupremeRecord(input.rawInput, ukUrl, title) : null;
+    if (!title || !fields) return html ? empty : { ...empty, error: "lookup_failed" };
+    return {
+      ...empty, fields, sources: [{ url: ukUrl, title, tier: "tier1" }],
+      grounded: Object.fromEntries(Object.keys(fields).map(key => [key, true])),
+      provenance: Object.fromEntries(Object.entries(fields).map(([key, value]) => [key,
+        { value, sourceUrl: ukUrl, sourceTitle: title, basis: "official_record" as const }])),
+      identity: { matched: true, jurisdiction: "UK", anchors: [`neutral:[${fields.year}] ${fields.neutral}`], conflicts: [] },
+    };
+  }
   if (input.kind === "book" && extractBookIsbn(input.rawInput)) return lookupBookIsbn(
     input, empty, deps?.fetchImpl ?? trackedFetch, deps?.budget ?? createCitationBudget());
   const apiKey = deps?.apiKey ?? null;
