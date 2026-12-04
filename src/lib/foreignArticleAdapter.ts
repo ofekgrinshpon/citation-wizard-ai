@@ -4,7 +4,7 @@ import { detectForeignSource } from "@/data/bluebook/extract";
 import { renderForeignDetection } from "@/data/bluebook";
 import { citationTextOnly } from "@/lib/citationSegments";
 import { getMissingFieldsSummary } from "@/lib/citationValidation";
-import { articleFieldMatches, enrichArticleAuthors, parseForeignArticleInput } from "../../supabase/functions/_shared/foreignArticle";
+import { articleFieldMatches, enrichArticleAuthors, parseForeignArticleInput, parseForeignJournalCover } from "../../supabase/functions/_shared/foreignArticle";
 import { extractWorkIdentifiers } from "../../supabase/functions/_shared/workIdentifiers";
 
 export interface ForeignArticleRequest {
@@ -26,7 +26,7 @@ export interface ForeignArticleLookupResponse {
 export function buildForeignArticleRequest(rawInput: string): ForeignArticleRequest {
   const parsedFields = parseForeignArticleInput(rawInput);
   const detection = detectForeignSource(extractWorkIdentifiers(rawInput).text);
-  if (detection?.kind === "journal_article") {
+  if (detection?.kind === "journal_article" && !parseForeignJournalCover(rawInput)) {
     for (const [field, value] of Object.entries(detection.fields)) {
       if (typeof value === "string" && value.trim()) parsedFields[field] = value.trim();
     }

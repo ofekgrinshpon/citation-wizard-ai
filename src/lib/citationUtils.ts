@@ -1,3 +1,5 @@
+import { articleKey, parseForeignJournalCover } from "../../supabase/functions/_shared/foreignArticle";
+import { citationTextOnly } from "@/lib/citationSegments";
 import { cleanCitationLine } from "@/lib/resultOptions";
 
 export interface YearPreferences {
@@ -53,4 +55,11 @@ export function extractCitationFromResponse(response: string): string {
   });
 
   return citationLines.length > 0 ? cleanCitationLine(citationLines[citationLines.length - 1], response) : "";
+}
+
+/** A preserved cover's final byline is not a citation. Keep legacy copies
+ * visible to admins, but never report them as successful answers. */
+export function isJournalCoverBylineStub(rawInput: string, output: string | null | undefined): boolean {
+  const authors = parseForeignJournalCover(rawInput)?.authors;
+  return !!authors && !!output && articleKey(citationTextOnly(output)) === articleKey(authors);
 }

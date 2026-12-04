@@ -28,6 +28,30 @@ function isAuthorList(value: string): boolean {
   return value.split(/,\s*/).every((name) => NAME.test(name.replace(/^(?:and|&)\s+/, "")));
 }
 
+/**
+ * Recognize a copied journal cover, not generic multiline prose or a decision.
+ * Require a journal heading (possibly clipped), volume, issue and a standalone
+ * publication date, followed by an unambiguous one-line title and byline.
+ * The clipped heading is not safe to bind as the journal's authoritative name.
+ */
+export function parseForeignJournalCover(raw: string): ArticleFields | null {
+  const lines = raw.trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length < 6 || lines.length > 12 ||
+      !/^[A-Za-z][A-Za-z &'’.:-]{1,100}\b(?:Law Review|Law Journal|Journal|Review|Quarterly)$/i.test(lines[0])) return null;
+  const volume = /^Vol(?:ume)?\.?[ \t]+([1-9]\d{0,3})$/i.exec(lines[1]);
+  if (!volume || !/^(?:Number|Issue|No\.)[ \t]+[1-9]\d{0,2}(?:[ \t].*)?$/i.test(lines[2])) return null;
+  const date = /^(\d{1,2})[-–/](\d{1,2})[-–/]((?:1[6-9]|20)\d{2})$/.exec(lines[lines.length - 3]);
+  if (!date || Math.min(+date[1], +date[2]) < 1 || Math.min(+date[1], +date[2]) > 12 ||
+      Math.max(+date[1], +date[2]) > 31) return null;
+  const title = clean(lines[lines.length - 2]);
+  const authors = clean(lines[lines.length - 1].replace(/^by[ \t]+/i, ""));
+  if (title.length > 220 || !/^[A-Z]/i.test(title) ||
+      !/[A-Za-z]{2,}\s+[A-Za-z]{2,}/.test(title) ||
+      !authors.includes(" ") || authors.length > 160 || !isAuthorList(authors) ||
+      articleKey(authors) === articleKey(title)) return null;
+  return { articleTitle: title, authors, volume: volume[1], year: date[3] };
+}
+
 /** Preserve explicit fields even when the complete Bluebook parser declines. */
 export function parseForeignArticleInput(raw: string): ArticleFields {
   const identifiers = extractWorkIdentifiers(raw);
@@ -35,6 +59,8 @@ export function parseForeignArticleInput(raw: string): ArticleFields {
     ...(identifiers.doi ? { doi: identifiers.doi } : {}),
     ...(identifiers.sourceUrl ? { sourceUrl: identifiers.sourceUrl } : {}),
   };
+  const cover = parseForeignJournalCover(raw);
+  if (cover) return { ...fields, ...cover };
   let text = identifiers.text;
   const pin = text.match(/(?:,?\s+)(?:at\s+)?\b(?:pp?\.?|pages?)\s*(\d+(?:\s*[-–]\s*\d+)?)(?=\s*(?:[.,;]|\(|$))/i);
   if (pin) {

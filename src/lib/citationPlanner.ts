@@ -18,7 +18,7 @@ import { renderForeignCitation, renderForeignDetection } from "@/data/bluebook";
 import { detectForeignSource, type ForeignDetection } from "@/data/bluebook/extract";
 import { isForeignSourceType, toForeignIdentity, toSourceType, type ForeignFields, type ForeignJurisdiction, type ForeignSourceKind } from "@/data/bluebook/types";
 import { getMissingFieldsSummary } from "@/lib/citationValidation";
-import { parseForeignArticleInput } from "../../supabase/functions/_shared/foreignArticle";
+import { parseForeignArticleInput, parseForeignJournalCover } from "../../supabase/functions/_shared/foreignArticle";
 import { extractWorkIdentifiers } from "../../supabase/functions/_shared/workIdentifiers";
 import type { CitationManualChoice, PastedCitationContract } from "../../supabase/functions/_shared/pastedCitation";
 import { articleRequestFields, buildForeignArticleRequest, renderForeignArticleLookup, type ForeignArticleLookupResponse } from "@/lib/foreignArticleAdapter";
@@ -141,6 +141,7 @@ function freeformModelDecision(p: LocalPlanInput): FreeformSearchRequest | null 
 
 /** Source type for a free-form handoff, so the host can skip the classifier model. */
 export function foreignFreeformSourceType(raw: string): SourceType | null {
+  if (parseForeignJournalCover(raw)) return "foreign_journal_article";
   const identifier = extractBookIsbn(raw);
   if (identifier && (!identifier.text || eligibleBookCompletion("foreign_book", raw))) return "foreign_book";
   if (detectForeignSource(raw)) return null;
@@ -167,6 +168,10 @@ export function planLocalCitation(p: LocalPlanInput, caps: CitationHostCapabilit
     const warningMsg = "ה־ISBN לא תקין או שלא ניתן לקשור אותו בבטחה לפרטי הספר שסופקו; הקלט נשמר ללא השלמה.";
     const citation = escapeCitationLiteral(p.evidence.pasted.contract.rawInput);
     return { origin: "preserve", resolution: { citation, reply: `${citation}\n⚠️ ${warningMsg}`, status: "warning", warningMsg, pastedCitation: pasted.contract } };
+  }
+  // A journal cover goes to the existing evidence-bound article lookup.
+  if (st === "foreign_journal_article" && !p.isPinpoint && parseForeignJournalCover(p.input)) {
+    return { origin: null, statutePrep: null };
   }
   const handoff = freeformDecision(p);
   if (handoff?.mode === "local") return { origin: "preserve", resolution: { ...handoff.resolution, pastedCitation: pasted.contract } };
@@ -290,6 +295,7 @@ export function planForeignLookup(sourceType: SourceType, raw: string, detection
   return plan && rulepackLookupEligible(plan.kind, plan.jurisdiction) ? plan : null;
 }
 function planForeignLookupRoute(sourceType: SourceType, raw: string, detection: ForeignDetection | null): { kind: ForeignSourceKind; jurisdiction: "US" | "UK" | "OTHER" | "UNKNOWN" } | null {
+  if (sourceType === "foreign_journal_article" && parseForeignJournalCover(raw)) return { kind: "journal_article", jurisdiction: "OTHER" };
   if (preparePastedCitation(raw).country) return null;
   const identity = toForeignIdentity(sourceType);
   const caseShaped = FOREIGN_CASE_SHAPE.test(raw);
