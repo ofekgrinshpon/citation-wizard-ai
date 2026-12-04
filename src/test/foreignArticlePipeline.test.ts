@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCitation } from "@/lib/runCitation";
 import { detectForeignSource, extractJournalArticle } from "@/data/bluebook/extract";
 import { parseForeignArticleInput } from "../../supabase/functions/_shared/foreignArticle";
+import { guardPastedCitationRequest } from "../../supabase/functions/_shared/pastedCitation";
 import { renderJournalArticle } from "@/data/bluebook/render";
 import { runForeignLookup, type ForeignLookupInput } from "../../supabase/functions/citation-chat/foreignLookup";
 
@@ -45,6 +46,47 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("foreign article client / edge / renderer integration", () => {
+  it("routes a copied journal PDF cover to article lookup and binds the title and byline", async () => {
+    const input = [
+      "shington Law Review", "Volume 79", "Number 1 Symposium: Technology, Values, and",
+      "the Justice System", "2-1-2004", "Privacy as Contextual Integrity", "Helen Nissenbaum",
+    ].join("\n");
+    const calls = lookupBoundary([{
+      title: "Privacy as Contextual Integrity",
+      url: "https://digitalcommons.law.uw.edu/wlr/vol79/iss1/10/",
+      snippet: "Helen Nissenbaum, Privacy as Contextual Integrity, 79 Washington Law Review 119 (2004).",
+    }]);
+    const result = await runCitation({ rawInput: input, useVerifiedStore: false });
+    expect(boundaries.classify).not.toHaveBeenCalled();
+    expect(boundaries.invoke).toHaveBeenCalledWith("citation-chat", expect.objectContaining({
+      rawInput: input,
+      pastedCitation: expect.objectContaining({ sourceKind: "journal_article", route: "existing", candidates: expect.objectContaining({ docket: [] }) }),
+      foreignLookup: expect.objectContaining({
+        kind: "journal_article", rawInput: input,
+        parsedFields: { authors: "Helen Nissenbaum", articleTitle: "Privacy as Contextual Integrity", volume: "79", year: "2004" },
+      }),
+    }), expect.anything());
+    expect(guardPastedCitationRequest(boundaries.invoke.mock.calls[0][1])).toMatchObject({
+      route: "existing", sourceKind: "journal_article", conflicts: [],
+    });
+    expect(calls.length).toBeGreaterThan(0);
+    expect(result.sourceType).toBe("foreign_journal_article");
+    expect(result.citation).toContain("Privacy as Contextual Integrity");
+    expect(result.citation).toMatch(/119.*2004/);
+    expect(result.status).toBe("valid");
+  });
+
+  it("gives an honest partial article if the journal and page cannot be sourced", async () => {
+    const input = "Washington Law Review\nVolume 79\nIssue 1\n2-1-2004\nPrivacy as Contextual Integrity\nHelen Nissenbaum";
+    lookupBoundary([]);
+    const result = await runCitation({ rawInput: input, useVerifiedStore: false });
+    expect(result.sourceType).toBe("foreign_journal_article");
+    expect(result.status).toBe("warning");
+    expect(result.reply).toContain("Privacy as Contextual Integrity");
+    expect(result.reply).toContain("[חסר:");
+    expect(result.reply).not.toMatch(/\b119\b/);
+  });
+
   it.each(["Warren & Brandeis", "Warren and Brandeis", "Samuel D. Warren and Louis D. Brandeis"])("preserves %s as anchors and uses compatible full names in the citation", async (authors) => {
     const calls = lookupBoundary([donor]);
     const result = await runCitation({ rawInput: `${authors}, The Right to Privacy, pp. 213–214.`, useVerifiedStore: false });

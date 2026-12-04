@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isJournalCoverBylineStub } from "@/lib/citationUtils";
 import { supabase } from "@/integrations/supabase/client";
 import { RANGE_OPTIONS, FEATURES, type RangeKey, type FeatureKey } from "@/hooks/useUsageStats";
 
@@ -159,7 +160,8 @@ export function useUserUsage(userId: string | null, range: RangeKey) {
           label: LABEL.citation,
           text: row.raw_input,
           citationOutput: row.formatted_output?.trim() ? row.formatted_output : null,
-          outcome: row.formatted_output ? "answered" : "refused",
+          outcome: isJournalCoverBylineStub(row.raw_input, row.formatted_output) ? "refused"
+            : row.formatted_output?.trim() ? "answered" : "refused",
           credits: 0,
         });
       }

@@ -31,6 +31,17 @@ const select = (id: string) => fireEvent.click(screen.getByRole("button", { name
 
 beforeEach(() => rows.mockReset());
 describe("Admin saved citation output", () => {
+  it("counts a legacy journal-cover byline as an incomplete result, not an answer", async () => {
+    const input = "Washington Law Review\nVolume 79\nIssue 1\n2-1-2004\nPrivacy as Contextual Integrity\nHelen Nissenbaum";
+    rows.mockImplementation((table: string) => Promise.resolve({ data: table === "citation_history"
+      ? [row(input, "Helen Nissenbaum")] : table === "profiles" ? null : [] }));
+    render(<TooltipProvider><UserUsageDrilldown users={users} range="all" /></TooltipProvider>);
+    select("A");
+    const output = await screen.findByText("פלט ReLex");
+    const result = output.closest("details")?.parentElement?.parentElement;
+    expect(result).toHaveTextContent("ללא תוצאה");
+  });
+
   it("shows the existing saved result on expansion, including missing fields and an empty-state", async () => {
     rows.mockImplementation((table: string) => Promise.resolve({ data:
       table === "citation_history" ? [row("Sample citation", "אזכור [חסר: שנה]"), row("Empty citation", null)]

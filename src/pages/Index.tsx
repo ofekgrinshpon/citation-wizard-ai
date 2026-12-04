@@ -67,7 +67,7 @@ interface Message {
   countryQuestion?: import("@/lib/countryQuestion").CountryQuestion;
 }
 
-import { applyYearPreferences, isLegislationInput, extractLawNameFromInput, extractCitationFromResponse, type YearPreferences } from "@/lib/citationUtils";
+import { applyYearPreferences, isLegislationInput, extractLawNameFromInput, extractCitationFromResponse, isJournalCoverBylineStub, type YearPreferences } from "@/lib/citationUtils";
 import { invokeFunction, retryCitationFunction, citationRetryDisclosure, type CitationRetryDescriptor } from "@/lib/functionError";
 
 interface IndexCitationRetry {
@@ -773,13 +773,14 @@ const Index = () => {
       const onCitationSuccess = async (reply: string, isCurrent: () => boolean, historyRequestId?: string, _typed?: boolean, resolution?: import("@/lib/citationPlanner").CitationResolution, groundedSourceType?: "article") => {
         const assistantIndex = messages.length;
         const extractedCitation = extractCitationFromResponse(reply);
+        const bylineOnly = isJournalCoverBylineStub(rawInput, extractedCitation);
         const { type: effectiveSourceType, label: effectiveSourceLabel } = getCitationResultType(groundedSourceType ?? (resolution?.sourceType === "book" ? "book" : sourceType), extractedCitation);
-        setMessages((prev) => [...prev, { role: "assistant", content: reply, completion: resolution?.completion, pastedCitation: resolution?.pastedCitation, foreignChoice: resolution?.foreignChoice, bookEditionChoice: resolution?.bookEditionChoice, bookEditionChoiceAccountId: user?.id, hebrewBookChoice: resolution?.hebrewBookChoice, hebrewBookChoiceAccountId: user?.id, countryQuestion: resolution?.countryQuestion }]);
+        setMessages((prev) => [...prev, { role: "assistant", content: bylineOnly ? "⚠️ לא נוצר אזכור מלא למאמר. נסו שוב עם שם המחבר וכותרת המאמר." : reply, completion: resolution?.completion, pastedCitation: resolution?.pastedCitation, foreignChoice: resolution?.foreignChoice, bookEditionChoice: resolution?.bookEditionChoice, bookEditionChoiceAccountId: user?.id, hebrewBookChoice: resolution?.hebrewBookChoice, hebrewBookChoiceAccountId: user?.id, countryQuestion: resolution?.countryQuestion }]);
         setMessageSourceTypes((prev) => ({ ...prev, [assistantIndex]: effectiveSourceType }));
         setMessageRawInputs((prev) => ({ ...prev, [assistantIndex]: rawInput }));
         // Credit already charged server-side by citation-chat (no frontend double-charge).
 
-        if (!resolution?.bookEditionChoice && !resolution?.hebrewBookChoice) saveCitationHistoryRecord({
+        if (!bylineOnly && !resolution?.bookEditionChoice && !resolution?.hebrewBookChoice) saveCitationHistoryRecord({
           raw_input: rawInput,
           formatted_output: extractedCitation || reply,
           source_type: effectiveSourceLabel,
@@ -789,7 +790,7 @@ const Index = () => {
 
         // A list of options is not a citation: never verify it, and never hold the chat busy while the user chooses.
         const isVerifiedClean = !resolution?.bookEditionChoice && !resolution?.hebrewBookChoice && !resolution?.foreignChoice && !/\[חסר:/.test(reply) && !/⚠️/.test(reply);
-        const isFragment = !extractedCitation || extractedCitation.length < 10 || /^\d+\.?$/.test(extractedCitation.trim());
+        const isFragment = bylineOnly || !extractedCitation || extractedCitation.length < 10 || /^\d+\.?$/.test(extractedCitation.trim());
         if (isVerifiedClean && !isFragment) {
           await saveVerifiedSource(rawInput, extractedCitation, effectiveSourceLabel, undefined, telemetry, isCurrent);
         }
@@ -974,6 +975,7 @@ const Index = () => {
 
         // Display, history and verification use the same result classification.
         const extractedCitation = extractCitationFromResponse(reply);
+        const bylineOnly = isJournalCoverBylineStub(rawText, extractedCitation);
         const { type: effectiveSourceType, label: effectiveSourceLabel } = getCitationResultType(groundedSourceType ?? (resolution?.sourceType === "book" ? "book" : sourceType), extractedCitation);
 
         // Post-response validation using the citation engine
@@ -990,7 +992,7 @@ const Index = () => {
           }
         }
 
-        setMessages([...newMessages, { role: "assistant", content: finalReply, completion: resolution?.completion, pastedCitation: resolution?.pastedCitation, foreignChoice: resolution?.foreignChoice, bookEditionChoice: resolution?.bookEditionChoice, bookEditionChoiceAccountId: user?.id, hebrewBookChoice: resolution?.hebrewBookChoice, hebrewBookChoiceAccountId: user?.id, countryQuestion: resolution?.countryQuestion }]);
+        setMessages([...newMessages, { role: "assistant", content: bylineOnly ? "⚠️ לא נוצר אזכור מלא למאמר. נסו שוב עם שם המחבר וכותרת המאמר." : finalReply, completion: resolution?.completion, pastedCitation: resolution?.pastedCitation, foreignChoice: resolution?.foreignChoice, bookEditionChoice: resolution?.bookEditionChoice, bookEditionChoiceAccountId: user?.id, hebrewBookChoice: resolution?.hebrewBookChoice, hebrewBookChoiceAccountId: user?.id, countryQuestion: resolution?.countryQuestion }]);
         setMessageSourceTypes((prev) => ({ ...prev, [assistantIndex]: effectiveSourceType }));
         setMessageRawInputs((prev) => ({ ...prev, [assistantIndex]: rawText }));
         // Credit already charged server-side by citation-chat (no frontend double-charge).
@@ -1004,13 +1006,13 @@ const Index = () => {
           project_id: currentProject?.id || null,
         };
 
-        if (!resolution?.bookEditionChoice && !resolution?.hebrewBookChoice) saveCitationHistoryRecord(citationPayload, historyRequestId, isCurrent).then(() => { if (isCurrent()) setCitationRefreshKey(k => k + 1); }).catch(() => { if (isCurrent()) toast.error("האזכור מוצג, אך שמירתו בהיסטוריה לא אושרה. אפשר להעתיק אותו ולבדוק את מצב הבקשה במסך השחזור."); });
-        logActivity("יצירת אזכור", { source_type: effectiveSourceLabel ?? sourceLabel, raw_input: fullRawInput.slice(0, 100) });
+        if (!bylineOnly && !resolution?.bookEditionChoice && !resolution?.hebrewBookChoice) saveCitationHistoryRecord(citationPayload, historyRequestId, isCurrent).then(() => { if (isCurrent()) setCitationRefreshKey(k => k + 1); }).catch(() => { if (isCurrent()) toast.error("האזכור מוצג, אך שמירתו בהיסטוריה לא אושרה. אפשר להעתיק אותו ולבדוק את מצב הבקשה במסך השחזור."); });
+        if (!bylineOnly) logActivity("יצירת אזכור", { source_type: effectiveSourceLabel ?? sourceLabel, raw_input: fullRawInput.slice(0, 100) });
 
         // Only verify if we have a real, complete citation (not a fragment, not missing data)
         // A list of options is not a citation: never verify it, and never hold the chat busy while the user chooses.
         const isVerifiedClean = !resolution?.bookEditionChoice && !resolution?.hebrewBookChoice && !resolution?.foreignChoice && !/\[חסר:/.test(reply) && !/⚠️/.test(reply);
-        const isFragment = !extractedCitation || extractedCitation.length < 10 || /^\d+\.?$/.test(extractedCitation.trim());
+        const isFragment = bylineOnly || !extractedCitation || extractedCitation.length < 10 || /^\d+\.?$/.test(extractedCitation.trim());
         // Don't save pinpoint references to verified sources — they are specific references, not master records
 
         if (isVerifiedClean && !isFragment && !isPinpoint) {
