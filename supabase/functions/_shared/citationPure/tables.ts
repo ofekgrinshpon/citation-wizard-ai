@@ -148,6 +148,7 @@ const JOURNALS: Record<string, [string, JurisdictionCode]> = {
   "northwestern university law review": ["Nw. U. L. Rev.", "US"],
   "university of pennsylvania law review": ["U. Pa. L. Rev.", "US"],
   "duke law journal": ["Duke L.J.", "US"],
+  "washington law review": ["Wash. L. Rev.", "US"],
   "texas law review": ["Tex. L. Rev.", "US"],
   "journal of law and economics": ["J.L. & Econ.", "US"],
   "journal of legal studies": ["J. Legal Stud.", "US"],

@@ -517,6 +517,74 @@ function decodeHtml(value: string): string {
   });
 }
 
+const BEPRESS_FIELDS = {
+  citation_title: "articleTitle",
+  citation_author: "authors",
+  citation_journal_title: "journal",
+  citation_volume: "volume",
+  citation_firstpage: "firstPage",
+  citation_doi: "doi",
+} as const;
+
+// Each Digital Commons author tag identifies one person. Do not interpret
+// commas in user input or other metadata formats as inverted names.
+function digitalCommonsAuthor(name: string): string {
+  const inverted = /^([\p{L}\p{M}.'’\-]+(?: +[\p{L}\p{M}.'’\-]+)*), *([\p{L}\p{M}.'’\-]+(?: +[\p{L}\p{M}.'’\-]+)*)$/u.exec(name.trim());
+  return inverted ? `${inverted[2]} ${inverted[1]}` : name.trim();
+}
+
+function digitalCommonsFirstPage(html: string, meta: Map<string, string[]>): string[] | null {
+  const pages = [...new Set((meta.get("bepress_citation_firstpage") ?? []).map((page) => page.trim()))];
+  if (pages.length > 1 || pages.some((page) => !/^[1-9]\d{0,5}$/.test(page))) return null;
+  // Use only the platform's dedicated page fields, never free text or references.
+  const visiblePages = [...html.matchAll(/<div\b[^>]*\sid\s*=\s*(["'])(?:start_page|fpage)\1[^>]*>\s*<h2\b[^>]*>\s*(?:Start|First) Page\s*<\/h2>\s*<p\b[^>]*>\s*([1-9]\d{0,5})\s*<\/p>\s*<\/div>/gi)].map((match) => match[2]);
+  const visible = [...new Set(visiblePages)];
+  if (visible.length > 1) return null;
+  if (!visible.length || visible[0] === pages[0]) return pages;
+  if (!pages.length) return visible;
+
+  // Some repositories put the item number in firstpage. Correct that only
+  // when this work's Recommended Citation explicitly labels it "Article N".
+  const recommended = [...html.matchAll(/<div\b[^>]*\sid\s*=\s*(["'])recommended_citation\1[^>]*>([\s\S]{0,4000}?)<\/div>/gi)];
+  if (recommended.length !== 1) return null;
+  const text = decodeHtml(recommended[0][2].replace(/<!--[\s\S]*?-->/g, " ").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ");
+  const labels = [...text.matchAll(/\bIss\.\s*(\d+),\s*Article\s+([1-9]\d{0,5})\./gi)];
+  const issues = [...new Set(meta.get("bepress_citation_issue") ?? [])];
+  const title = meta.get("bepress_citation_title")?.[0];
+  if (labels.length !== 1 || issues.length !== 1 || labels[0][1] !== issues[0] || labels[0][2] !== pages[0]
+    || !title || !` ${articleKey(text)} `.includes(` ${articleKey(title)} `)) return null;
+  return visible;
+}
+
+/** Normalize one self-identifying Digital Commons record into the existing schema. */
+function bindDigitalCommonsMetadata(html: string, meta: Map<string, string[]>): boolean {
+  const titles = meta.get("bepress_citation_title") ?? [];
+  if (!titles.length) return true;
+  if (titles.length !== 1 || !meta.has("bepress_citation_journal_title") || !meta.has("bepress_citation_author")
+    || ["citation_book_title", "citation_isbn", "bepress_citation_book_title", "bepress_citation_isbn"].some((key) => meta.has(key))) return false;
+  const pages = digitalCommonsFirstPage(html, meta);
+  if (!pages) return false;
+  for (const [key, field] of Object.entries(BEPRESS_FIELDS)) {
+    const explicit = meta.get(key) ?? [];
+    const bepress = key === "citation_firstpage" ? pages : meta.get(`bepress_${key}`) ?? [];
+    if (!bepress.length) continue;
+    if (field === "authors") {
+      const normalized = bepress.map(digitalCommonsAuthor);
+      if (explicit.length && !articleFieldMatches(field, explicit.join(" & "), normalized.join(" & "))) return false;
+      if (!explicit.length) meta.set(key, normalized);
+    } else {
+      if (bepress.length > 1 && (field === "articleTitle" || new Set(bepress).size > 1)) return false;
+      if (explicit.some((value) => !articleFieldMatches(field, value, bepress[0]))) return false;
+      if (!explicit.length) meta.set(key, bepress);
+    }
+  }
+  const publicationDates = [...(meta.get("bepress_citation_publication_date") ?? []), ...(meta.get("bepress_citation_date") ?? [])];
+  // Repository upload dates are not publication dates. Let the existing year
+  // check reject inconsistent publication dates instead of taking the first.
+  if (publicationDates.length) meta.set("citation_date", [...(meta.get("citation_date") ?? []), ...publicationDates]);
+  return true;
+}
+
 export function articleRecordFromHtml(html: string, anchors: ArticleFields): ArticleRecord | null {
   const meta = new Map<string, string[]>();
   for (const tag of html.match(/<meta\b[^>]*>/gi) ?? []) {
@@ -526,6 +594,7 @@ export function articleRecordFromHtml(html: string, anchors: ArticleFields): Art
     const value = attrs.get("content");
     if (value) meta.set(key, [...(meta.get(key) ?? []), value]);
   }
+  if (!bindDigitalCommonsMetadata(html, meta)) return null;
   const titles = meta.get("citation_title") ?? [];
   const identifiers = !!(anchors.doi || anchors.sourceUrl);
   if (titles.length !== 1 || !titles[0].trim() || titles[0].length > 240
