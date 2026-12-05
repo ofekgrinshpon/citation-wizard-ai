@@ -903,7 +903,7 @@ const Index = () => {
     try {
       const fullRawInput = buildFullRawInput(rawText, messages);
       const isPinpoint = PINPOINT_RE.test(rawText);
-      const verifiedMatch = pasted.local || needsNeutralDocketLookup(pasted.contract) || !!parseUkSupremeLocator(pasted.contract.rawInput) || needsBoundBookLookup(sourceType, normalized) ? null : compatibleArticleCache(sourceType, normalized, await findVerifiedSourceMatch(normalized));
+      const verifiedMatch = pasted.local || needsNeutralDocketLookup(pasted.contract) || !!parseUkSupremeLocator(pasted.contract.rawInput) || needsBoundBookLookup(sourceType, normalized) || sourceType === "primary_legislation" ? null : compatibleArticleCache(sourceType, normalized, await findVerifiedSourceMatch(normalized));
 
       // Short-circuit only for direct/canonical verified matches — aliases go through suggestion UI
       if (verifiedMatch && !isPinpoint) {
@@ -943,7 +943,7 @@ const Index = () => {
 
       // Check for similar (fuzzy) verified source match
       if (!isPinpoint && !pasted.local) {
-        const similarMatch = needsNeutralDocketLookup(pasted.contract) || needsBoundBookLookup(sourceType, normalized) ? null : compatibleArticleCache(sourceType, normalized, verifiedMatch ?? await findSimilarVerifiedSource(normalized));
+        const similarMatch = needsNeutralDocketLookup(pasted.contract) || needsBoundBookLookup(sourceType, normalized) || sourceType === "primary_legislation" ? null : compatibleArticleCache(sourceType, normalized, verifiedMatch ?? await findSimilarVerifiedSource(normalized));
         if (similarMatch) {
           setPendingSuggestion({
             suggestion: similarMatch,
@@ -1406,7 +1406,7 @@ const Index = () => {
                             }
 
                             // Check verified sources first
-                            const verifiedMatch = editPasted.country || needsNeutralDocketLookup(editPasted.contract) || needsBoundBookLookup(sourceType, normalized) ? null : compatibleArticleCache(sourceType, normalized, await findVerifiedSourceMatch(normalized));
+                            const verifiedMatch = editPasted.country || needsNeutralDocketLookup(editPasted.contract) || needsBoundBookLookup(sourceType, normalized) || sourceType === "primary_legislation" ? null : compatibleArticleCache(sourceType, normalized, await findVerifiedSourceMatch(normalized));
                             if (verifiedMatch) {
                               const normalizedSourceName = normalizeAbbreviations(verifiedMatch.source_name).toLowerCase();
                               const comparableInput = sourceType === "foreign_journal_article" ? normalized.toLowerCase() : normalized;

@@ -1,0 +1,172 @@
+[
+  {
+    "record": {
+      "BillID": 147388,
+      "Name": "חוק החוזים האחידים, התשכ\"ד-1964",
+      "StatusID": 118,
+      "PublicationSeriesDesc": "ספר החוקים",
+      "MagazineNumber": 418,
+      "PageNumber": 58,
+      "PublicationDate": "1964-02-20T00:00:00"
+    },
+    "documents": [
+      {
+        "BillID": 147388,
+        "GroupTypeDesc": "חוק - פרסום ברשומות",
+        "FilePath": "https://fs.knesset.gov.il//5/law/5_lsr_208379.PDF"
+      }
+    ],
+    "currentIdentity": [
+      {
+        "Name": "חוק החוזים האחידים, התשכ\"ד-1964",
+        "LawValidityDesc": "בטל"
+      }
+    ],
+    "checkedAt": "2026-12-05T16:37:43.808958+00:00"
+  },
+  {
+    "record": {
+      "BillID": 147393,
+      "Name": "חוק החוזים האחידים, התשמ\"ג-1982",
+      "StatusID": 118,
+      "PublicationSeriesDesc": "ספר החוקים",
+      "MagazineNumber": 1068,
+      "PageNumber": 8,
+      "PublicationDate": "1982-12-07T00:00:00"
+    },
+    "documents": [
+      {
+        "BillID": 147393,
+        "GroupTypeDesc": "חוק - פרסום ברשומות",
+        "FilePath": "https://fs.knesset.gov.il//10/law/10_lsr_208383.PDF"
+      }
+    ],
+    "currentIdentity": [
+      {
+        "Name": "חוק החוזים האחידים, התשמ\"ג-1982",
+        "LawValidityDesc": "תקף"
+      }
+    ],
+    "checkedAt": "2026-12-05T16:37:43.808971+00:00"
+  },
+  {
+    "record": {
+      "BillID": 400509,
+      "Name": "חוק החוזים האחידים (תיקון מס' 5), התשע\"ה-2014",
+      "StatusID": 118,
+      "PublicationSeriesDesc": "ספר החוקים",
+      "MagazineNumber": 2484,
+      "PageNumber": 109,
+      "PublicationDate": "2014-12-17T00:00:00"
+    },
+    "documents": [
+      {
+        "BillID": 400509,
+        "GroupTypeDesc": "חוק - פרסום ברשומות",
+        "FilePath": "https://fs.knesset.gov.il//19/law/19_lsr_306610.pdf"
+      }
+    ],
+    "currentIdentity": [],
+    "checkedAt": "2026-12-05T16:37:43.808977+00:00"
+  },
+  {
+    "record": {
+      "BillID": 148763,
+      "Name": "חוק השליחות, התשכ\"ה-1965",
+      "StatusID": 118,
+      "PublicationSeriesDesc": "ספר החוקים",
+      "MagazineNumber": 462,
+      "PageNumber": 220,
+      "PublicationDate": "1965-07-23T00:00:00"
+    },
+    "documents": [
+      {
+        "BillID": 148763,
+        "GroupTypeDesc": "חוק - פרסום ברשומות",
+        "FilePath": "https://fs.knesset.gov.il//5/law/5_lsr_209709.PDF"
+      }
+    ],
+    "currentIdentity": [
+      {
+        "Name": "חוק השליחות, התשכ\"ה-1965",
+        "LawValidityDesc": "תקף"
+      }
+    ],
+    "checkedAt": "2026-12-05T16:37:43.808980+00:00"
+  },
+  {
+    "record": {
+      "BillID": 149914,
+      "Name": "חוק המתנה, התשכ\"ח-1968",
+      "StatusID": 118,
+      "PublicationSeriesDesc": "ספר החוקים",
+      "MagazineNumber": 529,
+      "PageNumber": 102,
+      "PublicationDate": "1968-06-28T00:00:00"
+    },
+    "documents": [
+      {
+        "BillID": 149914,
+        "GroupTypeDesc": "חוק - פרסום ברשומות",
+        "FilePath": "https://fs.knesset.gov.il//6/law/6_lsr_210199.PDF"
+      }
+    ],
+    "currentIdentity": [
+      {
+        "Name": "חוק המתנה, התשכ\"ח-1968",
+        "LawValidityDesc": "תקף"
+      }
+    ],
+    "checkedAt": "2026-12-05T16:37:43.808983+00:00"
+  },
+  {
+    "record": {
+      "BillID": 148755,
+      "Name": "חוק השומרים, התשכ\"ז-1967",
+      "StatusID": 118,
+      "PublicationSeriesDesc": "ספר החוקים",
+      "MagazineNumber": 496,
+      "PageNumber": 52,
+      "PublicationDate": "1967-04-21T00:00:00"
+    },
+    "documents": [
+      {
+        "BillID": 148755,
+        "GroupTypeDesc": "חוק - פרסום ברשומות",
+        "FilePath": "https://fs.knesset.gov.il//6/law/6_lsr_209701.PDF"
+      }
+    ],
+    "currentIdentity": [
+      {
+        "Name": "חוק השומרים, התשכ\"ז-1967",
+        "LawValidityDesc": "תקף"
+      }
+    ],
+    "checkedAt": "2026-12-05T16:37:43.808988+00:00"
+  },
+  {
+    "record": {
+      "BillID": 147468,
+      "Name": "חוק הירושה, התשכ\"ה-1965",
+      "StatusID": 118,
+      "PublicationSeriesDesc": "ספר החוקים",
+      "MagazineNumber": 446,
+      "PageNumber": 63,
+      "PublicationDate": "1965-02-10T00:00:00"
+    },
+    "documents": [
+      {
+        "BillID": 147468,
+        "GroupTypeDesc": "חוק - פרסום ברשומות",
+        "FilePath": "https://fs.knesset.gov.il//5/law/5_lsr_208455.PDF"
+      }
+    ],
+    "currentIdentity": [
+      {
+        "Name": "חוק הירושה, התשכ\"ה-1965",
+        "LawValidityDesc": "תקף"
+      }
+    ],
+    "checkedAt": "2026-12-05T16:37:43.808991+00:00"
+  }
+]

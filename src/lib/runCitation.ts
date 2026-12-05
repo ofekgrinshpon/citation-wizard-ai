@@ -270,7 +270,7 @@ export async function runCitation(opts: RunCitationOptions): Promise<RunCitation
   // 1) Verified-source store first — a direct hit costs no credit.
   let verifiedMatch: VerifiedSourceMatch | null = null;
   // AU/CA completion requests never read the verified store (pasted safety precedes cache).
-  if (opts.useVerifiedStore !== false && !needsNeutralDocketLookup(pasted.contract) && !pasted.countryLookup && !parseUkSupremeLocator(pasted.contract.rawInput) && !needsBoundBookLookup(sourceType, normalized)) {
+  if (opts.useVerifiedStore !== false && !needsNeutralDocketLookup(pasted.contract) && !pasted.countryLookup && !parseUkSupremeLocator(pasted.contract.rawInput) && !needsBoundBookLookup(sourceType, normalized) && sourceType !== "primary_legislation") {
     try {
       verifiedMatch = await findVerifiedSourceMatch(normalized);
     } catch {

@@ -1,3 +1,4 @@
+import { resolveClassifiedIsraeliLaw } from "../../supabase/functions/_shared/israeliLaw/resolver.ts";
 import { readHebrewBookChoice, selectHebrewBook, hebrewBookPartial, isHebrewBookTitleQuery, type HebrewBookChoice } from "../../supabase/functions/_shared/citationPure/hebrewBookChoice.ts";
 export type { HebrewBookChoice } from "../../supabase/functions/_shared/citationPure/hebrewBookChoice.ts";
 import { needsNeutralDocketLookup } from "../../supabase/functions/_shared/pastedCitation";
@@ -157,6 +158,10 @@ export function needsBoundBookLookup(st: SourceType | null, raw: string): boolea
 export function planLocalCitation(p: LocalPlanInput, caps: CitationHostCapabilities): { origin: LocalOrigin; resolution: CitationResolution } | { origin: null; statutePrep: StatutePreparation | null } {
   const { pasted } = p.evidence;
   const st = p.sourceType;
+  if (st === "primary_legislation" || st === null) {
+    const law = resolveClassifiedIsraeliLaw(p.evidence.pasted.contract.rawInput, st === "primary_legislation");
+    if (law) return { origin: "statute_local", resolution: { ...law, sourceType: "primary_legislation" } };
+  }
   if (needsNeutralDocketLookup(pasted.contract)) return { origin: null, statutePrep: null };
   // Bounded AU/CA completion: the typed request is the only next step.
   if (pasted.countryLookup) return { origin: null, statutePrep: null };

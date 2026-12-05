@@ -1,3 +1,4 @@
+import { resolveClassifiedIsraeliLaw } from "../_shared/israeliLaw/resolver.ts";
 import { ADAR_BENCHMARK_UNTIL, authorizeAdarBenchmark, makeAdarBenchmark } from "../_shared/adarArticleBenchmark.ts";
 import { parseUkSupremeLocator } from "../_shared/citationPure/ukSupremeLocator.ts";
 import { parseUsReporterLocator } from "../_shared/citationPure/usReporterLocator.ts";
@@ -1971,6 +1972,11 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
       );
     }
 
+    // Re-derive identity from raw input, never cached legislation facts or provider summaries.
+    const primaryLawRaw = articleRawInput(userInput, rawInput);
+    const primaryLawClass = userInput.match(/\[סיווג אוטומטי:\s*([^\]]+)\]/)?.[1];
+    const primaryLaw = !foreignLookupRequest && (!primaryLawClass || primaryLawClass === "חקיקה ראשית")
+      ? resolveClassifiedIsraeliLaw(primaryLawRaw, primaryLawClass === "חקיקה ראשית") : null;
     let verifiedHint = "";
     let hasVerifiedCandidates = false;
     const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
@@ -1979,7 +1985,7 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
     const earlyBookClass = userInput.match(/\[סיווג אוטומטי:\s*([^\]]+)\]/)?.[1];
     const earlyBookRaw = userInput.replace(/\[סיווג אוטומטי:\s*[^\]]+\]\s*/, "").replace(/\n?══ מנוע אזכור[\s\S]*?══════════════════════════════════\n?/m, "").trim();
     const titleBookNeedsLookup = !articleRequest && !!earlyBookClass && /ספרות|ספר/.test(earlyBookClass) && !/מאמר|פרק/.test(earlyBookClass) && isHebrewBookTitleQuery(earlyBookRaw);
-    if (!titleBookNeedsLookup && pastedContract.route !== "foreign" && SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY && userInput.length >= 2 && !["journal_article", "book", "book_chapter"].includes(foreignLookupRequest?.kind) && !statuteRequest) {
+    if (!primaryLaw && !titleBookNeedsLookup && pastedContract.route !== "foreign" && SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY && userInput.length >= 2 && !["journal_article", "book", "book_chapter"].includes(foreignLookupRequest?.kind) && !statuteRequest) {
       try {
         const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
         const searchTerm = articleRequest?.raw || userInput
@@ -2131,6 +2137,14 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
         status: error === "INSUFFICIENT_CREDITS" ? 402 : conflict ? 409 : 503,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
+    }
+
+    if (primaryLaw) {
+      return completeResponse(new Response(JSON.stringify({ content: primaryLaw.reply,
+        sourceType: "primary_legislation", israeliLawPublication: primaryLaw.publication ?? null,
+        publicationVerified: primaryLaw.publicationVerified }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      }));
     }
 
     // ── Milestone 2B: grounded foreign source lookup ─────────────────────
@@ -3555,7 +3569,7 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
     let legislationHint = "";
     let hasTrustedLegislationPage = false;
     const isLegislation = classMatch && /חקיקה|חוק יסוד|חקיקת משנה/.test(classMatch[1]);
-    if (isLegislation && !hasVerifiedCandidates) {
+    if (isLegislation && !/חקיקה ראשית/.test(classMatch?.[1] ?? "") && !hasVerifiedCandidates) {
       try {
         const PERPLEXITY_API_KEY = Deno.env.get("PERPLEXITY_API_KEY");
         if (PERPLEXITY_API_KEY) {

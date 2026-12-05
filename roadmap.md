@@ -177,3 +177,9 @@
 - [x] Rule hints follow the source type: year hint (18.7) only on Israeli rulings; foreign sources get no Israeli hints.
 - [x] Foreign classification card shows the main identification instead of a contradicting "not identified".
 - [ ] Publish the site so these reach relexlm.com — awaits owner.
+
+## Israeli primary-law publication accuracy (2026-12-05; review only)
+- [x] Verify official catalog/PDF access and exact publication field mapping; seven enacted tuples, reusable numeric-ID import verified.
+- [x] Implement one evidence-bound resolver across chat, bibliography, Word, and citation-chat; preserve short cites and supplied text.
+- [x] Run authoritative-case and real-entrypoint offline tests; 47 task + 66 neighboring tests pass; review report in reports/israeli-legislation/REVIEW.md. Existing typecheck error and 170 legacy differential failures reproduced/untouched.
+- [ ] Production rollout/runtime trial — blocked pending independent review and explicit owner authorization.
