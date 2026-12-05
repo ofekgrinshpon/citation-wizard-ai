@@ -65,3 +65,7 @@ Automatic diagnostics still report the **pre-existing** `src/test/foreignArticle
 - Current-original status is a dated catalog snapshot, not real-time temporal-validity verification; refresh/review before later releases. An unspecified original with multiple editions is deliberately unresolved.
 - One leading numeric section/range with optional subdivision is supported. Complex/trailing/multiple pinpoints, unsupported wording, basic-law locators without a Gregorian year, new/consolidated versions, unnamed amendments, multiple laws, and URL-bearing inputs are safely preserved rather than guessed. No grammar expansion for unrelated instruments was included.
 - Supplied publication citations are deliberately preserved and marked not independently verified, including incorrect supplied pages. This task corrects generated publication completion, not silent editing of existing citations.
+
+## Preview-required test-only follow-up
+
+The legislation package above was committed as `8f207f59376c8b5cc71597c9fc7803906902d0fa`. After that commit, the preview required fixing the pre-existing PR #47 type error before finishing. A separate follow-up adds an explicit missing-fields guard and passes the narrowed `parsedFields` object in the Digital Commons test only; no production article logic changes. All 12 Digital Commons tests passed again; the automatic preview diagnostic at 2026-12-05T16:45:55Z reports `build OK`. The 170 reproduced legacy differential failures still remain outside this task.

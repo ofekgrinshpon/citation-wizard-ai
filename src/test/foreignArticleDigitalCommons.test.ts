@@ -39,7 +39,8 @@ describe("Digital Commons article metadata", () => {
       fields: { journal: "Washington Law Review", firstPage: "119" },
       provenance: { firstPage: { sourceUrl: url, basis: "structured_metadata" } },
     });
-    expect(renderForeignArticleLookup(test.plan, result)).toMatchObject({
+    if (!test.plan.parsedFields) throw new Error("Expected parsed article fields in the offline request");
+    expect(renderForeignArticleLookup({ parsedFields: test.plan.parsedFields }, result)).toMatchObject({
       citation: "Helen Nissenbaum, ##Privacy as Contextual Integrity##, 79 ^^Wash. L. Rev.^^ 119 (2004).",
       status: "valid",
     });
