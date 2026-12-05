@@ -156,9 +156,37 @@ describe("Israeli legislation — real app entrypoints, mocked IO only", () => {
     expect(findVerifiedSourceMatch).not.toHaveBeenCalled(); expect(m.invoke).not.toHaveBeenCalled();
     expect(localAccounting).toHaveBeenCalledTimes(1);
   });
-  it("Word creates proposals only; export includes only the explicitly approved note", async () => {
+  const outside = "חוק העונשין 1977 פרסום מקורי";
+  const returned = 'חוק העונשין, התשל"ז–1977, ס"ח 226.';
+  function answerOfficial() {
+    m.invoke.mockResolvedValueOnce({ data: { content: returned, sourceType:"primary_legislation",
+      israeliLawPublication:{ issue:864, firstPage:226 }, publicationVerified:true } });
+  }
+  function expectOfficialCall() {
+    expect(m.invoke).toHaveBeenCalledTimes(1);
+    expect(m.invoke).toHaveBeenCalledWith("citation-chat",expect.objectContaining({rawInput:outside}),expect.anything());
+    expect(findVerifiedSourceMatch).not.toHaveBeenCalled();
+  }
+  it("Quick Cite sends an unseeded primary law to citation-chat", async () => {
+    answerOfficial(); await mountChat(); await send(outside);
+    await waitFor(() => expect(m.bubble.mock.calls.map(([msg]) => msg).filter(msg => msg.role === "assistant").at(-1)?.content).toContain("226"));
+    expectOfficialCall();
+  });
+  it("Bibliography sends an unseeded law to the same server entrypoint", async () => {
+    answerOfficial();
+    render(<TooltipProvider><BibliographyProvider><BibliographyGenerator /></BibliographyProvider></TooltipProvider>);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: outside } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /שלח לבדיקה/ })));
+    const add = await screen.findByRole("button", { name: /הוסף הכל לביבליוגרפיה/ });
+    await act(async () => fireEvent.click(add));
+    const entries = Object.keys(localStorage).filter(k => k.startsWith("bibliography_entries")).flatMap(k => JSON.parse(localStorage.getItem(k) ?? "[]"));
+    expect(entries.some(e => e.fullCitation?.includes("226"))).toBe(true);
+    expectOfficialCall();
+  });
+  it.each([false,true])("Word proposal and approved-only export (unseeded=%s)", async (remote) => {
     const second = 'חוק השליחות 1965 פרסום מקורי';
-    word.inspect.mockResolvedValue({ notes: [law, second].map((text, i) => ({ id: String(i + 1), text, editableRanges: [{ start: 0, end: text.length }], paragraphRanges: [{ start: 0, end: text.length }] })), skippedNotes: [] });
+    if (remote) answerOfficial();
+    word.inspect.mockResolvedValue({ notes: [remote ? outside : law, second].map((text, i) => ({ id: String(i + 1), text, editableRanges: [{ start: 0, end: text.length }], paragraphRanges: [{ start: 0, end: text.length }] })), skippedNotes: [] });
     word.embed.mockResolvedValue(new Uint8Array([1]));
     URL.createObjectURL = vi.fn(() => "blob:synthetic"); URL.revokeObjectURL = vi.fn();
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
@@ -173,8 +201,9 @@ describe("Israeli legislation — real app entrypoints, mocked IO only", () => {
     fireEvent.click(screen.getByRole("button", { name: /המשך להורדה · 1/ }));
     fireEvent.click(screen.getByRole("button", { name: /הורדת עותק מתוקן/ }));
     await waitFor(() => expect(word.embed).toHaveBeenCalledTimes(1));
-    expect(word.embed.mock.calls[0][1]).toEqual([expect.objectContaining({ id: "1", approved: true, replacement: expect.stringContaining(page) })]);
+    expect(word.embed.mock.calls[0][1]).toEqual([expect.objectContaining({ id: "1", approved: true, replacement: expect.stringContaining(remote ? "226" : page) })]);
     expect(word.embed.mock.calls[0][1].some(p => p.id === "2")).toBe(false);
-    expect(localAccounting).toHaveBeenCalledTimes(2); expect(m.invoke).not.toHaveBeenCalled();
+    expect(localAccounting).toHaveBeenCalledTimes(remote ? 1 : 2);
+    if (remote) expectOfficialCall(); else expect(m.invoke).not.toHaveBeenCalled();
   });
 });

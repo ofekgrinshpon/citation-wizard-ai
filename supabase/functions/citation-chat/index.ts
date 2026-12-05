@@ -1,4 +1,5 @@
-import { resolveClassifiedIsraeliLaw } from "../_shared/israeliLaw/resolver.ts";
+import { lookupOfficialIsraeliLaw } from "../_shared/israeliLaw/officialLookup.ts";
+import { resolveClassifiedIsraeliLaw, resolveIsraeliPrimaryLaw } from "../_shared/israeliLaw/resolver.ts";
 import { ADAR_BENCHMARK_UNTIL, authorizeAdarBenchmark, makeAdarBenchmark } from "../_shared/adarArticleBenchmark.ts";
 import { parseUkSupremeLocator } from "../_shared/citationPure/ukSupremeLocator.ts";
 import { parseUsReporterLocator } from "../_shared/citationPure/usReporterLocator.ts";
@@ -2140,9 +2141,11 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
     }
 
     if (primaryLaw) {
-      return completeResponse(new Response(JSON.stringify({ content: primaryLaw.reply,
-        sourceType: "primary_legislation", israeliLawPublication: primaryLaw.publication ?? null,
-        publicationVerified: primaryLaw.publicationVerified }), {
+      const records = primaryLaw.lookupTarget ? await lookupOfficialIsraeliLaw(primaryLaw.lookupTarget, fetch) : [];
+      const resolved = records.length ? resolveIsraeliPrimaryLaw(primaryLawRaw, records) ?? primaryLaw : primaryLaw;
+      return completeResponse(new Response(JSON.stringify({ content: resolved.reply,
+        sourceType: "primary_legislation", israeliLawPublication: resolved.publication ?? null,
+        publicationVerified: resolved.publicationVerified }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       }));
     }

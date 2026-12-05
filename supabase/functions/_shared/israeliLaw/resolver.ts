@@ -4,7 +4,9 @@ import { escapeCitationLiteral } from "../citationPure/segments.ts";
 export const OFFICIAL_LAW_CATALOG: readonly LawPublication[] = Object.freeze(catalog.flatMap(row => {
   const record = ingestOfficialLawRecord(row); return record ? [Object.freeze(record)] : [];
 }));
+export interface IsraeliLawLookupTarget { name: string; year: number | null; amendment: number | null; }
 export interface IsraeliLawResolution {
+  lookupTarget?: IsraeliLawLookupTarget;
   citation: string; reply: string; status: "valid" | "warning"; warningMsg?: string;
   publication?: LawPublication; publicationVerified: boolean; pinpoint: string | null;
 }
@@ -41,11 +43,12 @@ export function resolveIsraeliPrimaryLaw(raw: string, records: readonly LawPubli
   if (!year && !amendment && !original) candidates = candidates.filter(r => r.currentOriginal);
   if (!year && !amendment && candidates.length === 1 && !candidates[0].currentOriginal) candidates = [];
   if (candidates.length !== 1) {
-    if (pinpoint && !original && !year && !amendment && candidates.length === 0) return warning(raw, "אזכור קצר לפי הפרטים שסופקו; זהות החוק לא אומתה.", pinpoint);
-    return warning(`${raw} [חסר: פרסום רשמי מאומת]`, candidates.length > 1 ? "נמצאו כמה מהדורות; נדרשת שנת החוק המדויקת." : "אין ברשומות הזמינות פרסום רשמי תואם; לא הושלם עמוד משוער.", pinpoint);
+    const lookupTarget = candidates.length === 0 && !/[\r\n/:]|https?/i.test(name) ? { name, year: year ? Number(year) : null, amendment: amendment ? Number(amendment[1]) : null } : undefined;
+    if (pinpoint && !original && !year && !amendment && candidates.length === 0) return { ...warning(raw, "אזכור קצר לפי הפרטים שסופקו; זהות החוק לא אומתה.", pinpoint), lookupTarget };
+    return { ...warning(`${raw} [חסר: פרסום רשמי מאומת]`, candidates.length > 1 ? "נמצאו כמה מהדורות; נדרשת שנת החוק המדויקת." : "אין ברשומות הזמינות פרסום רשמי תואם; לא הושלם עמוד משוער.", pinpoint), lookupTarget };
   }
   const r = candidates[0];
-  const title = `${match[1]}, ${r.hebrewYear}–${r.year}`;
+  const title = r.title.replace(/[-–](?=\d{4}$)/, "–");
   // Rule 4.2: section references to current law stay short; original requests ALWAYS carry publication.
   const short = !!pinpoint && !original && !amendment && r.currentOriginal;
   const citation = escapeCitationLiteral(`${pinpoint ? `ס' ${pinpoint} ל` : ""}${title}${short ? "" : `, ${r.series} ${r.firstPage}`}.`);

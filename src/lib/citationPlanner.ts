@@ -160,6 +160,7 @@ export function planLocalCitation(p: LocalPlanInput, caps: CitationHostCapabilit
   const st = p.sourceType;
   if (st === "primary_legislation" || st === null) {
     const law = resolveClassifiedIsraeliLaw(p.evidence.pasted.contract.rawInput, st === "primary_legislation");
+    if (law?.lookupTarget) return { origin: null, statutePrep: null };
     if (law) return { origin: "statute_local", resolution: { ...law, sourceType: "primary_legislation" } };
   }
   if (needsNeutralDocketLookup(pasted.contract)) return { origin: null, statutePrep: null };

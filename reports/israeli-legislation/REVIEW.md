@@ -69,3 +69,9 @@ Automatic diagnostics still report the **pre-existing** `src/test/foreignArticle
 ## Preview-required test-only follow-up
 
 The legislation package above was committed as `8f207f59376c8b5cc71597c9fc7803906902d0fa`. After that commit, the preview required fixing the pre-existing PR #47 type error before finishing. A separate follow-up adds an explicit missing-fields guard and passes the narrowed `parsedFields` object in the Digital Commons test only; no production article logic changes. All 12 Digital Commons tests passed again; the automatic preview diagnostic at 2026-12-05T16:45:55Z reports `build OK`. The 170 reproduced legacy differential failures still remain outside this task.
+
+## Runtime discovery after the review gate
+
+Unseeded exact primary-law requests now reach the server from Quick Cite, Bibliography and Word. The old seven-record snapshot is only the local fast path. Runtime lookup queries the public Knesset catalog by title and version; a matching enacted bill requires its Gazette document, while a consolidated enactment follows the IsraelLawName relation to KNS_Law and KNS_DocumentLaw. Partial, oversized, redirected, mismatched, ambiguous or unavailable responses do not donate publication fields. No runtime request is sent for an unparseable or supplied locator. No migration or new credentials.
+
+The reusable smoke check read live Knesset records for Penal Law (1977), Gazette 864 p. 226; Contracts (General Part), Gazette 694 p. 118; and Penal Law Amendment 137, Gazette 2779 p. 230. The app entrypoints and compiled server handler were checked offline at their transport boundaries. Word still exports only approved notes. This is not a production smoke test. Exact Hebrew-title coverage, KNS_Bill primary laws/amendments, and KNS_Law type 6002/subtype 6041 are intentionally bounded; secondary legislation and additional KNS_Law subtypes are not claimed.
