@@ -1,3 +1,4 @@
+import * as lawLookup from "../../supabase/functions/_shared/israeliLaw/officialLookup";
 import * as lawResolver from "../../supabase/functions/_shared/israeliLaw/resolver";
 import * as adarBenchmark from "../../supabase/functions/_shared/adarArticleBenchmark";
 import * as ukSupreme from "../../supabase/functions/_shared/citationPure/ukSupremeLocator";
@@ -58,6 +59,14 @@ type Hit = { title: string; url: string; snippet: string };
 type Handler = (req: Request) => Promise<Response>;
 
 let handler: Handler;
+const contracts = 'חוק החוזים (חלק כללי), התשל"ג-1973';
+const officialCalls: string[] = [];
+const contractOfficial: Record<string, unknown[]> = {
+  KNS_Bill: [{ BillID:147391, Name:contracts, StatusID:118, PublicationSeriesDesc:"ספר החוקים", MagazineNumber:694, PageNumber:118, PublicationDate:"1973-04-19T00:00:00" }],
+  KNS_IsraelLawName: [{ Name:contracts, LawID:147391, LawTypeID:2, IsraelLawID:2000292 }],
+  KNS_IsraelLaw: [{ Name:contracts, IsraelLawID:2000292, LawValidityDesc:"תקף" }],
+  KNS_DocumentBill: [{ BillID:147391, GroupTypeDesc:"חוק - פרסום ברשומות", FilePath:"https://fs.knesset.gov.il/7/law/7_lsr_208381.PDF" }],
+};
 const calls: Array<{ url: string; body: string }> = [];
 const finishes: Record<string, unknown>[] = [];
 let script: { hits: Hit[]; secondHits?: Hit[]; page: string | null; throwOnSearch: number | null; searches: number; interruptBody: boolean; continental?: Record<string,{body:string|Uint8Array<ArrayBuffer>;mime:string;status?:number}>; irish?: { search: string; record: string } };
@@ -65,6 +74,7 @@ let script: { hits: Hit[]; secondHits?: Hit[]; page: string | null; throwOnSearc
 function installHandler() {
   const modules: Record<string, unknown> = {
     "../_shared/israeliLaw/resolver.ts": lawResolver,
+    "../_shared/israeliLaw/officialLookup.ts": lawLookup,
     "../_shared/adarArticleBenchmark.ts": adarBenchmark,
     "../_shared/citationPure/ukSupremeLocator.ts": ukSupreme,
     "../_shared/citationPure/usReporterLocator.ts": usReporter,
@@ -139,12 +149,19 @@ function installHandler() {
     return modules[name];
   }, console: { log: () => {}, error: () => {}, warn: () => {} }, URL, Request, Response, Headers, crypto: webcrypto, TextEncoder,
   Deno: { env: { get: (name: string) => name === "CITATION_CHAT_OPENWEB_FALLBACK" ? "off" : "mock-only" } },
-  fetch: () => { throw new Error("Unmocked network is prohibited"); },
+  fetch: async (target: URL) => {
+    if (target.origin !== "https://knesset.gov.il") throw new Error("Unmocked network is prohibited");
+    const entity = target.pathname.split("/").at(-1)!;
+    const filter = target.searchParams.get("$filter") ?? "";
+    officialCalls.push(entity);
+    const matching = filter.includes("חוק החוזים (חלק כללי)") || filter.includes("147391") || filter.includes("2000292");
+    return Response.json({ value: matching ? contractOfficial[entity] ?? [] : [] });
+  },
   }));
 }
 
 function reset(next: Partial<typeof script> = {}) {
-  calls.length = 0; finishes.length = 0;
+  calls.length = 0; finishes.length = 0; officialCalls.length = 0;
   script = { hits: [], page: null, throwOnSearch: null, searches: 0, interruptBody: false, ...next };
 }
 
@@ -192,6 +209,14 @@ describe("Israeli primary laws through actual citation-chat with all external IO
   it("supplied page stays unchanged and is never independently verified", async () => {
     reset(); const raw = 'חוק השומרים, התשכ"ז-1967, ס"ח 63.'; const r = await post(raw, null);
     expect(r.body.content).toContain(raw); expect(r.body.publicationVerified).toBe(false); expect(calls).toHaveLength(0);
+  });
+  it("resolves an unseeded law through the claimed production handler and only official transport", async () => {
+    reset(); const r = await post("חוק החוזים (חלק כללי) 1973 פרסום מקורי", null);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({publicationVerified:true, israeliLawPublication:{issue:694,firstPage:118}});
+    expect(officialCalls).toContain("KNS_DocumentBill");
+    expect(calls).toHaveLength(0);
+    expect(finishes).toHaveLength(1);
   });
   it("unknown original terminates incomplete, without Sonar or generic formatter", async () => {
     reset(); const r = await post("חוק אחר 1965 פרסום מקורי", null);
