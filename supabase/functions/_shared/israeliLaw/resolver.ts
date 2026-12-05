@@ -52,6 +52,12 @@ export function resolveIsraeliPrimaryLaw(raw: string, records: readonly LawPubli
   // Rule 4.2: section references to current law stay short; original requests ALWAYS carry publication.
   const short = !!pinpoint && !original && !amendment && r.currentOriginal;
   const citation = escapeCitationLiteral(`${pinpoint ? `ס' ${pinpoint} ל` : ""}${title}${short ? "" : `, ${r.series} ${r.firstPage}`}.`);
+  if (pinpoint && !short) {
+    const warningMsg = "פרטי הפרסום אומתו; לא אומת שהסעיף מופיע בנוסח הפרסום הזה.";
+    const preserved = escapeCitationLiteral(raw);
+    return { citation: preserved, reply: `${preserved}\n⚠️ ${warningMsg}`, status: "warning", warningMsg,
+      publication: r, publicationVerified: true, pinpoint };
+  }
   return { citation, reply: citation, status: "valid", publication: r, publicationVerified: !short, pinpoint };
 }
 

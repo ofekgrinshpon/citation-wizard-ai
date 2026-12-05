@@ -33,6 +33,17 @@ describe("official Israeli law runtime discovery", () => {
     expect(final).toMatchObject({ pinpoint: "301ג", publicationVerified: false, status: "valid" });
     expect(final.citation).not.toContain("226");
   });
+  it("does not verify a later section against the 1977 opening-page record", async () => {
+    const query = "סעיף 301ג לחוק העונשין 1977 פרסום מקורי";
+    const local = resolveIsraeliPrimaryLaw(query)!;
+    const result = resolveIsraeliPrimaryLaw(query, await lookupOfficialIsraeliLaw(local.lookupTarget!, get()))!;
+    expect(result).toMatchObject({status:"warning",publicationVerified:true,pinpoint:"301ג",publication:{issue:864,firstPage:226}});
+    expect(result.citation).toBe(query);
+    expect(result.reply).toContain("לא אומת שהסעיף מופיע בנוסח הפרסום הזה");
+  });
+  it("does not reinterpret a government bill as enacted law", () => {
+    expect(resolveIsraeliPrimaryLaw("הצעת חוק העונשין (תיקון מס׳ 124) 2015")).toBeNull();
+  });
   it("rejects another law's document and a same-page bill", async () => {
     const wrong = { ...baseRows.KNS_DocumentLaw[0] as Record<string, unknown>, LawID: 40 };
     expect(await lookupOfficialIsraeliLaw(target, get({ KNS_DocumentLaw: { value: [wrong] } }))).toEqual([]);

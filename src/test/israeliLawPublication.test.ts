@@ -34,7 +34,9 @@ describe('official Israeli primary-law publication resolution', () => {
   it('explicit original section request returns page 8, not section 2', () => {
     const r = resolveIsraeliPrimaryLaw('סעיף 2 לחוק החוזים האחידים 1982 פרסום מקורי');
     expect(r?.publicationVerified).toBe(true); expect(r?.publication?.firstPage).toBe(8);
-    expect(r?.citation).toContain('ס\' 2 ל'); expect(r?.citation).toContain('ס"ח 8');
+    expect(r?.citation).toBe('סעיף 2 לחוק החוזים האחידים 1982 פרסום מקורי');
+    expect(r?.status).toBe('warning');
+    expect(r?.reply).toContain('לא אומת שהסעיף מופיע בנוסח הפרסום הזה');
   });
   it('does not silently substitute the current edition for an unspecified original', () => {
     const r = resolveIsraeliPrimaryLaw('חוק החוזים האחידים פרסום מקורי');
