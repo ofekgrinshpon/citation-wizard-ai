@@ -22,7 +22,9 @@ export function bindUkSupremeRecord(raw: string, url: string, title: string): Re
   const suffix = ` [${key.year}] ${key.neutral}`;
   if (!title.endsWith(suffix)) return null;
   const caseName = title.slice(0, -suffix.length);
-  if (caseName.length > 250 || !/^[^<>\p{Cc}\p{Cf}]+\s+v\.?\s+[^<>\p{Cc}\p{Cf}]+$/iu.test(caseName)) return null;
+  // The official record's exact URL and neutral identifier bind the case.
+  // References and judicial reviews can have legitimate captions without "v".
+  if (caseName.length > 250 || !/\p{L}/u.test(caseName) || /[<>\p{Cc}\p{Cf}]/u.test(caseName)) return null;
   return { caseName, year: key.year, neutral: key.neutral };
 }
 
