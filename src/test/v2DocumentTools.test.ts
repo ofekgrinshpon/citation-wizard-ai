@@ -1,3 +1,6 @@
+// @vitest-environment node
+// This suite exercises server-side Blob.arrayBuffer(), absent from jsdom.
+
 import { describe, expect, it } from "vitest";
 import { assembleUserDocument, locatorForOffset, validateAttachment, V2_DOCUMENT_LIMITS } from "../../supabase/functions/_shared/userDocumentsCore";
 import { extractUserDocuments } from "../../supabase/functions/_shared/userDocuments";

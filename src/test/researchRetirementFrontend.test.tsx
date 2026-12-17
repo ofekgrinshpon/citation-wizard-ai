@@ -178,9 +178,13 @@ describe("current V2 routes remain available", () => {
       attachments, use_as_source: true, client_request_id: expect.any(String),
     }) });
     boundary.invoke.mockResolvedValueOnce({ data: { ok: true }, error: null });
-    await resumeClarification("fixture-v2-job", "הבהרה חדשה");
+    const reply = { ...message, id: "reply-id", content: "הבהרה חדשה" };
+    await resumeClarification("fixture-v2-job", reply, "pause-id", attachments);
     expect(boundary.invoke).toHaveBeenNthCalledWith(2, "legal-research-v2", {
-      body: { action: "answer_clarification", job_id: "fixture-v2-job", user_message: "הבהרה חדשה" },
+      body: {
+        action: "answer_clarification", job_id: "fixture-v2-job", user_message: reply.content,
+        trigger_message_id: reply.id, client_request_id: reply.id, clarification_message_id: "pause-id", attachments,
+      },
     });
   });
 

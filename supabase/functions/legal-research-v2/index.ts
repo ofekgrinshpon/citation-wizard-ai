@@ -7,7 +7,7 @@ import { attestUsageFailure, isDefinitiveInsertFailure } from "../_shared/legacy
 //            → Drafter → Deterministic Citation Renderer → Answer
 //
 // Public chat and authenticated evaluations share the V2 verification pipeline.
-// The additional task planner is enabled by a server-side user allowlist.
+// The assistant is restricted to admins. The server can narrow the planner cohort further.
 // =========================================================================
 
 import { withCostTelemetry, setCostCorrelation } from "../_shared/costTelemetry.ts";
@@ -39,7 +39,7 @@ import { routeModel, answerDirectChat, OUT_OF_SCOPE_REPLY_HE } from "./beta/mode
 import { CHAT_FAILURE_HE, ownedAttachments, recoverAssistantMessage } from "./beta/conversation.ts";
 import { preloadReplyDocuments } from "./beta/replyDocuments.ts";
 import { assessDocumentCoverage } from "./evidence/documentTools.ts";
-import { plannerEnabled } from "./beta/taskPlan.ts";
+import { assistantAccess } from "./beta/adminAccess.ts";
 import { planTurn, performEdit, unmetRequirements } from "./beta/plannedTurn.ts";
 import type { DirectChatResult, ModelRoute } from "./beta/modelRouter.ts";
 import { clarificationMessageText, loadOwnedConversationContext, postAssistantMessage } from "./beta/conversation.ts";
@@ -2032,6 +2032,10 @@ async function handleRequest(req: Request): Promise<Response> {
       const { data: u } = await userClient.auth.getUser();
       if (!u?.user) return json({ error: "unauthorized" }, 401);
       userId = u.user.id;
+      const access = await assistantAccess(admin, u.user.id);
+      if (!access.allowed) return json({
+        error: access.status === 403 ? "assistant_admin_required" : "role_check_unavailable",
+      }, access.status);
     }
     let runId = typeof body.run_id === "string" ? body.run_id : null;
     if (!runId && typeof body.job_id === "string") {
@@ -2131,6 +2135,12 @@ async function handleRequest(req: Request): Promise<Response> {
     const { data: userData } = await (userClient as any).auth.getUser();
     const user = userData?.user as { id: string } | undefined;
     if (!user) return json({ error: "unauthorized" }, 401);
+    // Enforce the same role as the app even for direct function requests.
+    // Always check before reading a job, using a model, or consuming credits.
+    const access = await assistantAccess(admin, user.id, Deno.env.get("V2_TASK_PLANNER_USERS"));
+    if (!access.allowed) return json({
+      error: access.status === 403 ? "assistant_admin_required" : "role_check_unavailable",
+    }, access.status);
     if (body.action === "restore_message") {
       if (typeof body.job_id !== "string") return json({ error: "invalid_job" }, 400);
       const id = await recoverAssistantMessage(admin, body.job_id, user.id);
@@ -2203,8 +2213,7 @@ async function handleRequest(req: Request): Promise<Response> {
       return json({ error: "trigger_attachments_mismatch" }, 409);
     }
     // Server enrollment only. Explicit legacy modes retain their current semantics.
-    const pilot = !!conv.conversationId && !sourceSearch && !academicContext &&
-      plannerEnabled(user.id, Deno.env.get("V2_TASK_PLANNER_USERS"));
+    const pilot = access.plan && !!conv.conversationId && !sourceSearch && !academicContext;
     const planned = pilot ? await planTurn(question, conv, current) : null;
     if (pilot && !planned) return json({ error: "planning_failed", retryable: true }, 503);
     const plan = planned?.turn.plan;
@@ -2301,10 +2310,9 @@ async function handleRequest(req: Request): Promise<Response> {
 
     if (plan) betaIntake.task_plan = plan;
     if (plan?.kind === "paper") {
-      // Full-length runs are admin-only while cost and quality are being evaluated.
-      const { data: role } = await admin.from("user_roles").select("role")
-        .eq("user_id", user.id).eq("role", "admin").maybeSingle();
-      if (!role || !academicWritingEnabled()) {
+      // Chat papers use a separate admin-only switch. The existing academic
+      // chapter product and its public availability setting are unchanged.
+      if (!access.plan || Deno.env.get("V2_ADMIN_PAPERS") === "false") {
         return json({ error: "academic_writing_unavailable", message: "כתיבת עבודה מלאה עדיין בשלב ניסוי." }, 503);
       }
       const revise = !!plan.edit_section || !!plan.edit_sections?.length || !!plan.order?.length;
