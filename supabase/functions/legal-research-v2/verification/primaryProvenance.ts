@@ -14,7 +14,8 @@
 
 import type { EvidenceSource, SupportProvenance, VerifiedEvidencePack } from "../types.ts";
 import type { EvidenceStore } from "../evidence/evidenceStore.ts";
-import { hostOf, normalizeDocketText } from "../shared/primitives.ts";
+import { assessPrimaryDocumentDocket, canonicalDocketIdsOf, hostOf } from "../shared/primitives.ts";
+import { assessCaptionStructure } from "../vendor/judgmentBodyForm.ts";
 
 const AUTHORITATIVE_HOSTS = [
   "court.gov.il",
@@ -27,9 +28,17 @@ const AUTHORITATIVE_HOSTS = [
 
 /** Is this document itself the requested authority (its own official text)? */
 export function isPrimaryRepresentation(source: EvidenceSource, docketDisplay: string): boolean {
-  const d = normalizeDocketText(docketDisplay);
-  if (!d) return false;
-  return normalizeDocketText(source.title).includes(d);
+  if (source.fetch_status !== "ok" || !source.is_actual_document) return false;
+  const [id] = canonicalDocketIdsOf(docketDisplay);
+  const body = source.body_identity ?? assessPrimaryDocumentDocket(source.extracted_text);
+  // Neither a filename nor a later reference, even on an official site,
+  // identifies a judgment. Require a judicial caption in the body itself.
+  if (!id || body.ambiguous || body.primary_docket_ids[0] !== id) return false;
+  const head = source.extracted_text.slice(0, body.identity_zone_chars);
+  const number = id.split(":")[1];
+  if (!number) return false;
+  return assessCaptionStructure("", head, number).self_identifying ||
+    (body.reversed_pdf_detected && /טפשמה תיב|ןידה תיב/.test(head) && /ןיד קספ|הטלחה|טפושה/.test(head));
 }
 
 /**
@@ -43,10 +52,10 @@ export function isAuthoritativeDerivative(
 ): boolean {
   if (source.fetch_status !== "ok" || !source.is_actual_document) return false;
   const host = source.url ? hostOf(source.url) : "";
-  if (!AUTHORITATIVE_HOSTS.some((h) => host.endsWith(h))) return false;
-  const d = normalizeDocketText(docketDisplay);
-  const body = normalizeDocketText(`${source.title}\n${source.extracted_text}`);
-  if (!d || !body.includes(d)) return false;
+  if (!AUTHORITATIVE_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) return false;
+  const [id] = canonicalDocketIdsOf(docketDisplay);
+  const body = source.body_identity ?? assessPrimaryDocumentDocket(source.extracted_text);
+  if (!id || !body.body_docket_ids.includes(id)) return false;
   // It must be a document in its own right, not the requested one.
   return !isPrimaryRepresentation(source, docketDisplay);
 }
@@ -54,10 +63,10 @@ export function isAuthoritativeDerivative(
 export function classifyProvenance(
   source: EvidenceSource,
   docketDisplay: string,
-): SupportProvenance {
+): SupportProvenance | undefined {
   return isPrimaryRepresentation(source, docketDisplay)
     ? "primary_direct"
-    : "authoritative_derivative";
+    : isAuthoritativeDerivative(source, docketDisplay) ? "authoritative_derivative" : undefined;
 }
 
 export interface PrimaryGapReport {
@@ -99,6 +108,14 @@ export function shouldAttemptDerivativeFallback(report: PrimaryGapReport): boole
   return report.unreadable.some((d) => !report.derivative.includes(d));
 }
 
+/** A fallback must resolve at least one missing authority and preserve earlier coverage. */
+export function improvesAuthorityCoverage(before: PrimaryGapReport, after: PrimaryGapReport): boolean {
+  const quality = (gap: PrimaryGapReport, docket: string) =>
+    !gap.unreadable.includes(docket) ? 2 : gap.derivative.includes(docket) ? 1 : 0;
+  return before.obligations.every((d) => quality(after, d) >= quality(before, d)) &&
+    before.unreadable.some((d) => quality(before, d) === 0 && quality(after, d) > 0);
+}
+
 export function buildDerivativeFallbackMessage(dockets: string[]): string {
   return `לא הושג טקסט קריא של פסק הדין המקורי: ${dockets.join(", ")}.
 
@@ -115,7 +132,7 @@ export function buildDerivativeFallbackMessage(dockets: string[]): string {
 export function buildDerivativeDisclosure(dockets: string[]): string {
   return `לא הצלחתי לאמת ישירות טקסט קריא של פסק הדין המקורי (${
     dockets.join(", ")
-  }); הקביעות להלן מבוססות על האופן שבו ההלכה מוצגת בפסיקה מאוחרת של בית המשפט העליון.`;
+  }). ההתייחסות אליו מבוססת על המקורות העקיפים המצוינים בהערות השוליים.`;
 }
 
 /** Annotate verified refs with their provenance relative to a named authority. */

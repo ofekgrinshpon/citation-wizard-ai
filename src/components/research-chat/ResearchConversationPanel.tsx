@@ -19,6 +19,8 @@ import {
   fetchJobState,
   loadConversation,
   resumeClarification,
+  restoreAssistantMessage,
+  type Attachment,
   sendUserMessage,
   startResearchForMessage,
   trackConversationEvent,
@@ -35,7 +37,6 @@ const EXAMPLES = [
   "מה הדין לגבי חובת תום הלב במשא ומתן?",
 ];
 
-/** A job's reply has landed when the thread ends with its assistant message. */
 /**
  * Autoscroll policy. A NEW research answer brings its start into view, but
  * only when the reader is still following along (near the bottom); a reader
@@ -60,6 +61,18 @@ export function replyLanded(messages: MessageRow[], job: JobState): boolean {
   return job.status === AWAITING_USER ? last.kind === "clarification" : last.kind !== "clarification";
 }
 
+/** A transport failure may happen after the server accepted the turn.
+ * Retry that immutable row instead of storing a second message or re-uploading. */
+export function retryableTurn(messages: MessageRow[], job: JobState | null) {
+  const last = messages[messages.length - 1];
+  if (last?.role !== "user" || last.metadata?.request_version !== 1) return null;
+  if (job && ACTIVE_JOB_STATUSES.includes(job.status)) return null;
+  if (last.metadata.clarification_message_id) {
+    return job?.status === AWAITING_USER && last.metadata.job_id === job.id ? last : null;
+  }
+  return job?.trigger_message_id === last.id || job?.status === AWAITING_USER ? null : last;
+}
+
 export function ResearchConversationPanel() {
   const { conversationId } = useParams<{ conversationId?: string }>();
   const navigate = useNavigate();
@@ -70,7 +83,11 @@ export function ResearchConversationPanel() {
   const [messages, setMessages] = useState<MessageRow[]>([]);
   const [job, setJob] = useState<JobState | null>(null);
   const [sending, setSending] = useState(false);
+  const [settling, setSettling] = useState(false);
+  const [retry, setRetry] = useState<MessageRow | null>(null);
+  const sendRef = useRef(false);
   const [loadingConv, setLoadingConv] = useState(false);
+  const [composerKey, setComposerKey] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [insufficient, setInsufficient] = useState<{ open: boolean; required: number; remaining: number }>({ open: false, required: CREDIT_COSTS.research, remaining: 0 });
@@ -86,7 +103,7 @@ export function ResearchConversationPanel() {
     if (pollRef.current) window.clearInterval(pollRef.current);
     pollRef.current = null;
   };
-  useEffect(() => stopPoll, []);
+  useEffect(() => () => { stopPoll(); convIdRef.current = null; }, []);
 
   const scrollToBottom = (force = false) => {
     const el = scrollRef.current;
@@ -101,31 +118,59 @@ export function ResearchConversationPanel() {
 
   /** Reload messages until the job's assistant reply appears (bounded). */
   const settle = useCallback(async (cid: string, j: JobState) => {
-    for (let i = 0; i < 6; i++) {
-      const { messages: msgs } = await loadConversation(cid);
-      if (convIdRef.current !== cid) return;
-      setMessages(msgs);
-      if (replyLanded(msgs, j)) { setNotice(null); return; }
-      await new Promise((r) => setTimeout(r, 1500));
-    }
-    if (j.status !== AWAITING_USER && j.status !== "done") {
-      setNotice("המחקר לא הושלם בגלל תקלה. אם נוצל שימוש, הוא הוחזר. אפשר לשלוח את ההודעה שוב.");
+    setSettling(true);
+    try {
+      for (let i = 0; i < 6; i++) {
+        if (convIdRef.current !== cid) return;
+        if (i === 4 && [AWAITING_USER, "done", "error"].includes(j.status)) {
+          // This endpoint only replays a persisted result, never a paid run.
+          await restoreAssistantMessage(j.id);
+        }
+        const { messages: msgs } = await loadConversation(cid);
+        if (convIdRef.current !== cid) return;
+        setMessages(msgs);
+        if (replyLanded(msgs, j)) { setNotice(null); setRetry(null); return; }
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      if (convIdRef.current === cid) setNotice(j.status === "done" || j.status === AWAITING_USER
+        ? "התשובה טרם הופיעה בשיחה. אפשר לרענן את הדף בלי לשלוח שוב."
+        : "הפעולה לא הושלמה. כדאי לבדוק את מצב השיחה לפני שליחה נוספת.");
+    } catch {
+      if (convIdRef.current === cid) setNotice("לא הצלחנו לטעון את התשובה. נסו לרענן את השיחה.");
+    } finally {
+      if (convIdRef.current === cid) setSettling(false);
     }
   }, []);
 
   const poll = useCallback((cid: string, jobId: string) => {
     stopPoll();
-    pollRef.current = window.setInterval(async () => {
-      const j = await fetchJobState(jobId);
-      if (!j || convIdRef.current !== cid) return;
-      setJob(j);
-      if (!ACTIVE_JOB_STATUSES.includes(j.status)) {
-        stopPoll();
-        await settle(cid, j);
-        setTimeout(() => composerRef.current?.focus({ preventScroll: true }), 0);
+    let busy = false;
+    let misses = 0;
+    const timer = window.setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const j = await fetchJobState(jobId).catch(() => null);
+        if (convIdRef.current !== cid || pollRef.current !== timer) return;
+        if (!j) {
+          if (++misses === 3) setNotice("החיבור נקטע. מנסים להתחבר מחדש בלי להפעיל שוב את המשימה.");
+          return;
+        }
+        misses = 0;
+        setNotice(null);
+        setJob(j);
+        if (!ACTIVE_JOB_STATUSES.includes(j.status)) {
+          stopPoll();
+          await settle(cid, j);
+          void credits.refresh();
+          if (convIdRef.current === cid) setTimeout(() => composerRef.current?.focus({ preventScroll: true }), 0);
+        }
+      } finally {
+        busy = false;
       }
     }, POLL_MS);
-  }, [settle]);
+    pollRef.current = timer;
+  }, [settle, credits]);
 
   // Switching project leaves the open conversation behind: start a fresh chat.
   const projectRef = useRef<string | null | undefined>(undefined);
@@ -139,6 +184,12 @@ export function ResearchConversationPanel() {
 
   // Load the conversation named in the URL (refresh, deep link, sidebar).
   useEffect(() => {
+    if (convIdRef.current === conversationId) return; // newly created locally
+    // Keep the current draft through a newly created chat's first upload.
+    setComposerKey(k => k + 1);
+    setSettling(false);
+    setRetry(null);
+    setLoadingConv(false);
     if (!conversationId) {
       stopPoll();
       convIdRef.current = null;
@@ -148,10 +199,12 @@ export function ResearchConversationPanel() {
       setNotice(null);
       return;
     }
-    if (convIdRef.current === conversationId) return; // just created locally
     convIdRef.current = conversationId;
     stopPoll();
     setNotice(null);
+    setConversation(null);
+    setMessages([]);
+    setJob(null);
     setLoadingConv(true);
     (async () => {
       const { conversation: c, messages: msgs, latestJob } = await loadConversation(conversationId);
@@ -167,10 +220,18 @@ export function ResearchConversationPanel() {
       scrollToBottom(true);
       trackConversationEvent("conversation_resumed", { conversation_id: c.id, conversation_messages_count: msgs.length });
       if (latestJob && ACTIVE_JOB_STATUSES.includes(latestJob.status)) poll(c.id, latestJob.id);
+      else if (retryableTurn(msgs, latestJob)) {
+        setRetry(retryableTurn(msgs, latestJob));
+        setNotice("ההודעה נשמרה. אפשר לנסות לשלוח אותה שוב.");
+      }
       else if (latestJob && !replyLanded(msgs, latestJob) && !latestJob.response_message_id) {
         void settle(c.id, latestJob);
       }
-    })();
+    })().catch(() => {
+      if (convIdRef.current !== conversationId) return;
+      setLoadingConv(false);
+      setNotice("לא הצלחנו לטעון את השיחה. בדקו את החיבור ורעננו את הדף.");
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationId]);
 
@@ -190,79 +251,110 @@ export function ResearchConversationPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages.length, isActive]);
 
-  const handleSend = async (text: string, files: File[]): Promise<boolean> => {
-    if (!text && files.length === 0) return false;
-    if (isActive || sending) return false;
+  const handleSend = async (text: string, files: File[], replay?: MessageRow): Promise<boolean> => {
+    if (!text && !files.length && !replay) return false;
+    if (isActive || sending || sendRef.current || settling || loadingConv || (conversationId && !conversation)) return false;
+    if (replay && replay.conversation_id !== conversation?.id) return false;
     const replying = awaitingReply && !!job;
-    if (!replying && !credits.hasEnough(CREDIT_COSTS.research)) {
-      setInsufficient({
-        open: true,
-        required: CREDIT_COSTS.research,
-        remaining: Number.isFinite(credits.totalCreditsAvailable) ? credits.totalCreditsAvailable : 0,
-      });
-      return false;
-    }
+    const clarification = replying
+      ? [...messages].reverse().find((m) => m.role === "assistant" && m.kind === "clarification" && m.job_id === job.id)
+      : null;
+    if (replying && !clarification) return false;
+    const serverPauseId = typeof clarification?.metadata?.clarification_id === "string"
+      ? clarification.metadata.clarification_id : null;
+    const pauseId = serverPauseId ?? clarification?.id ?? "";
+    if (replay && replying && (replay.metadata?.job_id !== job.id || replay.metadata?.clarification_message_id !== pauseId)) return false;
+    sendRef.current = true;
     setSending(true);
     setNotice(null);
+    let saved = replay;
+    let cid = convIdRef.current;
     try {
       let conv = conversation;
       if (!conv) {
         conv = await createConversation(currentProject?.id ?? null);
+        if (cid !== convIdRef.current) return false;
+        cid = conv.id;
         convIdRef.current = conv.id;
         setConversation(conv);
         navigate(`/app/chat/${conv.id}`, { replace: !conversationId });
       }
-      const attachments = !replying && files.length ? await uploadChatFiles(files) : [];
-      const content = text || "מצורף קובץ";
-      const msg = await sendUserMessage(conv, content, attachments);
+      const attachments = replay ? (replay.attachments ?? []).filter((file): file is Attachment =>
+        !!file.storage_path && !!file.mime_type && typeof file.size === "number")
+        : await uploadChatFiles(files);
+      if (replay && (replay.attachments?.length ?? 0) !== attachments.length) {
+        throw new Error("פרטי הקובץ חסרים. יש לצרף אותו מחדש.");
+      }
+      if (cid !== convIdRef.current) return false;
+      const content = replay?.content ?? (text || "מצורף קובץ");
+      const msg = replay ?? await sendUserMessage(conv, content, attachments,
+        replying ? { job_id: job.id, clarification_message_id: pauseId } : undefined);
+      saved = msg;
+      if (cid !== convIdRef.current) return true;
+      setRetry(null);
       if (!conv.title) setConversation({ ...conv, title: content.slice(0, 60) });
-      setMessages((prev) => [...prev, msg]);
+      if (!replay) setMessages((prev) => [...prev, msg]);
       atBottomRef.current = true;
       scrollToBottom(true);
-      const turnIndex = messages.filter((m) => m.role === "user").length + 1;
-
+      const turnIndex = messages.filter((m) => m.role === "user").length + (replay ? 0 : 1);
       if (replying && job) {
-        const { errorInfo } = await resumeClarification(job.id, content);
+        const { errorInfo } = await resumeClarification(job.id, msg, serverPauseId, attachments);
+        if (cid !== convIdRef.current) return true;
         if (errorInfo) {
-          toast.error(errorInfo.message || "לא הצלחנו לשלוח את התשובה. נסו שוב.");
-          return true;
+          // A lost acknowledgement may follow a successful resume.
+          const latest = await fetchJobState(job.id);
+          if (cid !== convIdRef.current) return true;
+          if (!latest || latest.status === AWAITING_USER) {
+            const fresh = await loadConversation(conv.id);
+            if (cid !== convIdRef.current) return true;
+            if (latest && replyLanded(fresh.messages, latest)) {
+              setMessages(fresh.messages);
+              return true;
+            }
+            setNotice(errorInfo.message || "שליחת ההבהרה נכשלה.");
+            setRetry(msg);
+            return true;
+          }
         }
         trackConversationEvent("clarification_answered", { conversation_id: conv.id, job_id: job.id, message_id: msg.id, conversation_turn_index: turnIndex });
-        const next = { ...job, status: "running", progress_label_he: "חושב..." };
-        setJob(next);
+        setJob({ ...job, status: "running", progress_label_he: "ממשיך בבדיקה" });
         poll(conv.id, job.id);
         return true;
       }
 
       const { jobId, errorInfo } = await startResearchForMessage({
-        conversationId: conv.id,
-        message: msg,
-        projectId: currentProject?.id ?? conv.project_id ?? null,
-        attachments,
+        conversationId: conv.id, message: msg, projectId: conv.project_id, attachments,
       });
+      if (cid !== convIdRef.current) return true;
       if (errorInfo || !jobId) {
+        setRetry(msg);
         if (errorInfo?.isInsufficientCredits) {
-          await credits.refresh();
-          setInsufficient({ open: true, required: errorInfo.required ?? CREDIT_COSTS.research, remaining: 0 });
-        } else if (errorInfo?.isOperationInProgress) {
-          setNotice(errorInfo.message || "כבר מתבצעת פעולה בחשבון. נסו שוב בעוד רגע.");
-        } else {
-          setNotice(errorInfo?.message || "לא הצלחנו להתחיל. נסו לשלוח שוב.");
+          void credits.refresh();
+          const balance = Number(errorInfo.body?.remaining_included ?? 0) + Number(errorInfo.body?.remaining_topup ?? 0);
+          setInsufficient({ open: true, required: errorInfo.required ?? CREDIT_COSTS.research, remaining: balance });
         }
+        setNotice(errorInfo?.message || "ההודעה נשמרה. לא התקבל אישור על תחילת העבודה.");
         return true;
       }
       trackConversationEvent("turn_started", {
         conversation_id: conv.id, message_id: msg.id, job_id: jobId, trigger_message_id: msg.id,
-        conversation_turn_index: turnIndex, conversation_messages_count: messages.length + 1,
+        conversation_turn_index: turnIndex, conversation_messages_count: messages.length + (replay ? 0 : 1),
         project_id: conv.project_id,
       });
       setJob({ id: jobId, status: "running", progress_label_he: null, error: null, response_message_id: null, created_at: new Date().toISOString() });
       poll(conv.id, jobId);
       return true;
     } catch (e) {
+      if (cid !== convIdRef.current) return !!saved;
+      if (saved) {
+        setRetry(saved);
+        setNotice("ההודעה נשמרה. בדקו את החיבור ונסו שוב.");
+        return true;
+      }
       toast.error(e instanceof Error ? e.message : "שגיאה בשליחה");
       return false;
     } finally {
+      sendRef.current = false;
       setSending(false);
     }
   };
@@ -304,7 +396,7 @@ export function ResearchConversationPanel() {
           </div>
         )}
 
-        {!loadingConv && messages.length === 0 && (
+        {!loadingConv && !notice && messages.length === 0 && (
           <div className="flex flex-col items-center justify-center text-center py-10 px-4">
             <div className="mb-4"><ReLexLogo size={48} /></div>
             <h2 className="text-lg font-bold text-foreground mb-1">במה אפשר לעזור?</h2>
@@ -329,8 +421,8 @@ export function ResearchConversationPanel() {
           <div key={m.id} data-msg-id={m.id}>
             <ResearchChatMessage
               message={m}
-              optionsEnabled={awaitingReply && !sending && m.id === lastMessage?.id}
-              onOptionClick={(o) => void handleSend(o, [])}
+              optionsEnabled={awaitingReply && !sending && !settling && m.id === lastMessage?.id}
+              onOptionClick={(o) => composerRef.current?.submitOption(o)}
             />
           </div>
         ))}
@@ -347,9 +439,13 @@ export function ResearchConversationPanel() {
           </div>
         )}
 
-        {notice && !isActive && (
+        {notice && (
           <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive mb-4">
             {notice}
+            {retry && !isActive && (
+              <Button variant="outline" size="sm" className="mx-2" disabled={sending || settling}
+                onClick={() => void handleSend("", [], retry)}>ניסיון חוזר</Button>
+            )}
           </div>
         )}
       </div>
@@ -357,11 +453,11 @@ export function ResearchConversationPanel() {
       <div className="pt-2 pb-3">
         <ConversationComposer
           ref={composerRef}
-          disabled={isActive}
+          key={composerKey}
+          disabled={isActive || sending || settling || loadingConv || (!!conversationId && !conversation) || (awaitingReply && !messages.some(m => m.kind === "clarification" && m.job_id === job?.id))}
           sending={sending}
-          allowFiles={!awaitingReply}
           placeholder={
-            isActive ? "ReLex עובד על זה..." : awaitingReply ? "כתבו תשובה..." : messages.length ? "כתבו הודעה..." : "שאלו את ReLex..."
+            settling ? "טוען את התשובה..." : isActive ? "ReLex עובד על זה..." : awaitingReply ? "כתבו תשובה..." : messages.length ? "כתבו הודעה..." : "שאלו את ReLex..."
           }
           onSend={handleSend}
         />

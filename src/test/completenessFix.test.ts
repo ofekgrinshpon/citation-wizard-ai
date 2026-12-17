@@ -28,7 +28,16 @@ describe("answer completeness status", () => {
   it("unknown central coverage is null and never 'complete' by default", () => {
     const r = assessAnswerCompleteness({ ...base, memo: memo(), pack: pack(), coverage: undefined });
     expect(r.central_issue_covered).toBeNull();
+    expect(r.completeness_status).toBe("unknown");
     expect(assessAnswerCompleteness({ ...base, reflectionCompleted: false, memo: memo(), pack: pack(), coverage: cov(true) }).completeness_status).toBe("unknown");
+  });
+  it("a confirmed document or issue gap wins over a positive narrowing check", () => {
+    const checked = { ...base, memo: memo(), pack: pack(), requirementsCovered: true };
+    expect(assessAnswerCompleteness(checked).completeness_status).toBe("complete");
+    expect(assessAnswerCompleteness({ ...checked, coverage: cov(true), requirementsCovered: false })
+      .completeness_status).toBe("partial");
+    expect(assessAnswerCompleteness({ ...checked, coverage: cov(true, false) })
+      .completeness_status).toBe("partial");
   });
   it("explicit partial: declared incomplete, unresolved gaps, unsupported core, lost coverage", () => {
     for (const r of [

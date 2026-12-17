@@ -3,10 +3,10 @@
  *
  * Attachments are not a second pipeline: they are read once, before research
  * starts, and appended to the same append-only EvidenceStore every fetched
- * body lands in. From that point on nothing downstream is attachment-aware
- * except provenance (origin = "user_document") and locator formatting.
+ * body lands in. Per-unit progress travels separately on the intake manifest.
  */
 
+import { readUploadPdf } from "./uploadPdf.ts";
 import type { EvidenceStore } from "./evidenceStore.ts";
 import type { EvidenceSource, Intake } from "../types.ts";
 import { extractPdfPagesBounded, detectDockets, type SupabaseClient } from "../shared/primitives.ts";
@@ -45,13 +45,16 @@ export function headExcerpt(text: string, max = 260): string {
 
 export function manifestEntryFor(
   source: EvidenceSource,
-  doc: { file_name: string; kind: "pdf" | "docx"; pages: unknown[]; truncated: boolean; docket_match: boolean },
+  doc: Pick<ExtractedUserDocument, "file_name" | "kind" | "truncated" | "docket_match" | "total_units" | "unreadable_units" | "partial_units"> & {pages: unknown[]},
 ): AttachmentManifestEntry {
   return {
     source_id: source.source_id,
     file_name: doc.file_name,
     kind: doc.kind,
     page_count: doc.pages.length,
+    total_units: doc.total_units ?? doc.pages.length,
+    unreadable_units: doc.unreadable_units ?? [],
+    partial_units: doc.partial_units ?? [],
     head: headExcerpt(source.extracted_text),
     docket_match: doc.docket_match,
     truncated: doc.truncated,
@@ -75,9 +78,15 @@ export async function preloadExtractedDocuments(
   const allErrors = [...errors];
 
   for (const doc of documents) {
-    if (doc.error) continue;
-    if (!doc.text.trim()) {
-      allErrors.push({ file_name: doc.file_name, message: "empty_extraction" });
+    if (doc.error || !doc.text.trim()) {
+      truncated = true;
+      if (!doc.error) allErrors.push({ file_name: doc.file_name, message: "empty_extraction" });
+      manifest.push({
+        source_id: "", file_name: doc.file_name, kind: doc.kind, page_count: 0,
+        total_units: doc.total_units, unreadable_units: doc.unreadable_units,
+        head: "", docket_match: false, truncated: true,
+        error: !doc.error ? "no_text" : doc.error === "budget_exhausted" ? "budget_exhausted" : "extract_failed",
+      });
       continue;
     }
     const source = await store.appendUserDocument({
@@ -135,16 +144,9 @@ export async function preloadUserDocuments(
     attachments,
     {
       detectDockets, priorityDocketNumbers: priority,
-      extractPdfPages: async (bytes, deadlineAt) => {
-        const result = await extractPdfPagesBounded(bytes, {
-          maxPages: 24, maxChars: 200_000, deadlineMs: 12_000, deadlineAt,
-        });
-        if (!result.text) throw new Error(`pdf_empty_extraction:${result.stopped_reason}`);
-        // Empty/error pages retain their physical index. Partial acquisition
-        // is explicitly marked in the existing attachment manifest/telemetry.
-        const pages = result.pages.map((page) => result.text.slice(page.start, page.end));
-        return { pages, truncated: result.stopped_reason !== "document_end" || result.pages.some((p) => p.status === "error") };
-      },
+      v2: true,
+      prior_chars: store.all().filter((s) => s.origin === "user_document").reduce((n, s) => n + s.text_length, 0),
+      extractPdfPages: (bytes, deadlineAt) => readUploadPdf(bytes, deadlineAt, extractPdfPagesBounded),
     },
   );
   const { manifest, telemetry } = await preloadExtractedDocuments(

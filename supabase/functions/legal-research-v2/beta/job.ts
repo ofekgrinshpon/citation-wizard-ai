@@ -64,6 +64,9 @@ async function releaseJobLock(
 
 export interface BetaResultShape {
   answer: string;
+  task_kind?: string;
+  gaps?: string[];
+  document_coverage?: unknown;
   footnotes: Array<{
     number: number;
     title: string;
@@ -106,6 +109,9 @@ export function toBetaResult(out: Record<string, unknown>): BetaResultShape {
   }
   return {
     answer: String(out.answer_markdown ?? ""),
+    task_kind: typeof out.task_kind === "string" ? out.task_kind : undefined,
+    gaps: Array.isArray(out.gaps) ? out.gaps.filter(g => typeof g === "string") : [],
+    document_coverage: out.document_coverage ?? null,
     footnotes: footnotes.map((f) => {
       const entries = f.sources?.length
         ? f.sources

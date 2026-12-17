@@ -8,6 +8,9 @@
  * run continues from that checkpoint.
  */
 
+import { ownedAttachments } from "./ownedAttachments.ts";
+import { localCorpusOnly, restrictsExternalSearch, type TaskPlan } from "./taskPlan.ts";
+import { ATTACHMENT_LIMITS, type AttachmentInput, type AttachmentManifestEntry } from "../../_shared/userDocumentsCore.ts";
 import type { ChatMessage } from "../shared/model.ts";
 
 export const AWAITING_USER_STATUS = "awaiting_user";
@@ -63,16 +66,16 @@ export function normalizeReply(raw: unknown): string | null {
 }
 
 // deno-lint-ignore no-explicit-any
-type SavedState = { resume: any; intake: any; job?: any; stage?: any; awaiting_user?: AskUserRequest | null };
+type SavedState = { clarification_id?: string; resume: any; intake: any; job?: any; stage?: any; awaiting_user?: AskUserRequest | null };
 
 export type ReplyDecision =
-  | { ok: true; agent_state: SavedState }
+  | { ok: true; clarificationId?: string; agent_state: SavedState }
   | { ok: false; status: number; error: string };
 
 /**
  * Decide whether a reply may resume a parked run and build the checkpoint the
- * worker will continue from. Everything already in the checkpoint is carried
- * over untouched; only the reply message is appended and the wait is stamped.
+ * worker will continue from. Carry over budgets and evidence, bind new files
+ * and allow a clarification to narrow the original research permissions.
  */
 export function applyUserReply(input: {
   row: { status?: string | null; agent_state?: unknown } | null;
@@ -80,6 +83,8 @@ export function applyUserReply(input: {
   /** Authenticated caller; null = internal/smoke (ownership not enforced). */
   userId: string | null;
   now: number;
+  attachments?: unknown;
+  clarificationId?: unknown;
 }): ReplyDecision {
   const { row, reply, userId, now } = input;
   if (!reply) return { ok: false, status: 400, error: "user_message_required" };
@@ -91,17 +96,78 @@ export function applyUserReply(input: {
   if (row.status !== AWAITING_USER_STATUS) {
     return { ok: false, status: 409, error: `not_awaiting_user:${row.status ?? "unknown"}` };
   }
+  // A delayed duplicate for pause #1 must not consume the reply slot of pause #2.
+  // The handler also CASes on this key when it claims the saved checkpoint.
+  if (saved.clarification_id && userId && saved.clarification_id !== input.clarificationId) {
+    return { ok: false, status: 409, error: "clarification_mismatch" };
+  }
+  const owner = userId ?? saved.intake?.attachment_owner_id;
+  const incoming = ownedAttachments(input.attachments, owner ?? "");
+  if (!incoming || (incoming.length && saved.intake?.attachment_owner_id && owner !== saved.intake.attachment_owner_id)) {
+    return { ok: false, status: 400, error: "invalid_reply_attachment" };
+  }
+  const existing: AttachmentInput[] = saved.intake?.attachments ?? [];
+  const oldManifest: AttachmentManifestEntry[] = saved.intake?.attachment_manifest ?? [];
+  const pending = incoming.filter((a) => !existing.some((e) => e.storage_path === a.storage_path));
+  // Replace a failed upload only if its name uniquely identifies a single failed entry.
+  // Readable versions with identical names must remain available for comparison.
+  const replaced = new Set(pending.map((a) => a.file_name).filter((name) =>
+    existing.filter((e) => e.file_name === name).length === 1 &&
+    oldManifest.some((m) => m.file_name === name && m.error && !m.source_id)
+  ));
+  const kept = existing.filter((e) => !replaced.has(e.file_name));
+  if (kept.length + pending.length > ATTACHMENT_LIMITS.MAX_FILES) {
+    return { ok: false, status: 400, error: "too_many_reply_attachments" };
+  }
+  const local = localCorpusOnly(reply);
+  const restrict = local || restrictsExternalSearch(reply);
+  const narrow = (plan: TaskPlan): TaskPlan => {
+    const next = { ...plan };
+    if (plan.version === 1) next.clarifications = [...(plan.clarifications ?? []), reply];
+    if (restrict) {
+      next.external_search = false;
+      next.public_terms = [];
+      if (local && (plan.external_search || plan.search_scope === "corpus")) next.search_scope = "corpus";
+      else delete next.search_scope;
+    }
+    if (pending.length && plan.document_scope === "none") next.document_scope = "full";
+    return next;
+  };
+  const intake = saved.intake;
+  // A legacy checkpoint may predate task plans. New restrictions must still
+  // take effect before the next agent tool call, including subsequent chapters.
+  const plan: TaskPlan | undefined = intake?.task_plan ?? (restrict ? {
+    version: 1, kind: intake?.output_mode === "sources" ? "sources" : "answer",
+    requirements: [intake?.question || reply], external_search: false, public_terms: [],
+    ...(local ? { search_scope: "corpus" } : {}),
+    document_scope: existing.length ? "full" : "none", jurisdictions: [], as_of: null, chapters: [],
+  } : undefined);
   const messages: ChatMessage[] = [
     ...(saved.resume.agent_state.messages ?? []),
     clarificationReplyMessage(reply),
   ];
   return {
     ok: true,
+    ...(saved.clarification_id ? { clarificationId: saved.clarification_id } : {}),
     agent_state: {
       ...saved,
       awaiting_user: null,
+      clarification_id: undefined,
+      ...(pending.length || restrict || plan?.version === 1 ? {
+        intake: {
+          ...intake,
+          ...(plan ? { task_plan: narrow(plan) } : {}),
+          ...(intake?.paper?.plan ? { paper: { ...intake.paper, plan: narrow(intake.paper.plan) } } : {}),
+          ...(pending.length ? {
+            attachment_owner_id: owner,
+            attachments: [...kept, ...pending],
+            attachment_manifest: oldManifest.filter((m) => !replaced.has(m.file_name)),
+          } : {}),
+        },
+      } : {}),
       resume: {
         ...saved.resume,
+        ...(pending.length ? { pending_attachments: pending } : {}),
         agent_state: { ...saved.resume.agent_state, messages },
         // The wait is user time, measured separately from orchestration gaps.
         awaiting_since: saved.resume.awaiting_since ?? now,
@@ -110,3 +176,4 @@ export function applyUserReply(input: {
     },
   };
 }
+

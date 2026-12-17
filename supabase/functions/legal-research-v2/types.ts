@@ -80,15 +80,10 @@ export interface Intake {
    * Compact, agent-facing description of the preloaded user documents. Filled
    * after preload; survives chunk resume with the rest of the intake.
    */
-  attachment_manifest?: Array<{
-    source_id: string;
-    file_name: string;
-    kind: "pdf" | "docx";
-    page_count: number;
-    head: string;
-    docket_match: boolean;
-    truncated: boolean;
-  }>;
+  attachment_manifest?: import("../_shared/userDocumentsCore.ts").AttachmentManifestEntry[];
+  /** Server-owned and pinned to the run; never accept these from a request body. */
+  task_plan?: import("./beta/taskPlan.ts").TaskPlan;
+  paper?: import("./academic/paper.ts").PaperState;
   budgets: ToolBudgets;
   /**
    * Persisted Research Agent model. New public runs pin the ordinary policy;

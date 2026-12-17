@@ -36,7 +36,7 @@ export type MessageRow = {
   job_id: string | null;
   footnotes: ChatFootnote[] | null;
   used_sources: unknown;
-  attachments: { file_name: string }[] | null;
+  attachments: (Pick<Attachment, "file_name"> & Partial<Attachment>)[] | null;
   metadata: Record<string, unknown> | null;
   created_at: string;
 };
@@ -47,6 +47,7 @@ export type JobState = {
   progress_label_he: string | null;
   error: string | null;
   response_message_id: string | null;
+  trigger_message_id?: string | null;
   created_at: string;
 };
 
@@ -131,19 +132,21 @@ export async function loadConversation(id: string): Promise<{
   messages: MessageRow[];
   latestJob: JobState | null;
 }> {
-  const [{ data: conv }, { data: msgs }, { data: jobs }] = await Promise.all([
+  const [{ data: conv, error: convError }, { data: msgs, error: msgError }, { data: jobs, error: jobError }] = await Promise.all([
     supabase.from("research_conversations").select("*").eq("id", id).maybeSingle(),
-    supabase.from("research_messages").select("*").eq("conversation_id", id).order("created_at", { ascending: true }),
+    supabase.from("research_messages").select("*").eq("conversation_id", id)
+      .order("created_at", { ascending: false }).order("id", { ascending: false }).limit(500),
     supabase
       .from("legal_research_jobs")
-      .select("id, status, progress_label_he, error, response_message_id, created_at")
+      .select("id, status, progress_label_he, error, response_message_id, trigger_message_id, created_at")
       .eq("conversation_id", id)
       .order("created_at", { ascending: false })
       .limit(1),
   ]);
+  if (convError || msgError || jobError) throw new Error("לא הצלחנו לטעון את השיחה.");
   return {
     conversation: (conv as ConversationRow | null) ?? null,
-    messages: (msgs ?? []) as unknown as MessageRow[],
+    messages: (msgs ?? []).reverse() as unknown as MessageRow[],
     latestJob: ((jobs ?? [])[0] as JobState | undefined) ?? null,
   };
 }
@@ -151,7 +154,7 @@ export async function loadConversation(id: string): Promise<{
 export async function fetchJobState(jobId: string): Promise<JobState | null> {
   const { data } = await supabase
     .from("legal_research_jobs")
-    .select("id, status, progress_label_he, error, response_message_id, created_at")
+    .select("id, status, progress_label_he, error, response_message_id, trigger_message_id, created_at")
     .eq("id", jobId)
     .maybeSingle();
   return (data as JobState | null) ?? null;
@@ -161,6 +164,7 @@ export async function sendUserMessage(
   conversation: ConversationRow,
   content: string,
   attachments: Attachment[] = [],
+  clarification?: { job_id: string; clarification_message_id: string },
 ): Promise<MessageRow> {
   const { data, error } = await supabase
     .from("research_messages")
@@ -169,7 +173,9 @@ export async function sendUserMessage(
       role: "user",
       kind: "text",
       content,
-      attachments: attachments.length ? (attachments.map((a) => ({ file_name: a.file_name })) as never) : null,
+      // Each new upload has a fresh immutable path, even for the same filename.
+      attachments: attachments.length ? (attachments as never) : null,
+      metadata: { request_version: 1, ...clarification },
     })
     .select("*")
     .single();
@@ -196,18 +202,30 @@ export async function startResearchForMessage(args: {
       project_id: args.projectId,
       attachments: args.attachments,
       use_as_source: true,
-      client_request_id: crypto.randomUUID(),
+      client_request_id: args.message.id,
     },
     { projectId: args.projectId },
   );
   return { jobId: data?.job_id ?? null, errorInfo: errorInfo ?? null };
 }
 
-export async function resumeClarification(jobId: string, reply: string) {
+export async function resumeClarification(
+  jobId: string, reply: MessageRow, clarificationMessageId: string | null, attachments: Attachment[],
+) {
   return invokeFunction<{ ok: boolean }>(RESEARCH_FUNCTIONS.v2, {
     action: "answer_clarification",
     job_id: jobId,
-    user_message: reply,
+    user_message: reply.content,
+    trigger_message_id: reply.id,
+    client_request_id: reply.id,
+    ...(clarificationMessageId ? { clarification_message_id: clarificationMessageId } : {}),
+    attachments,
+  });
+}
+
+export async function restoreAssistantMessage(jobId: string) {
+  return invokeFunction<{ ok: boolean }>(RESEARCH_FUNCTIONS.v2, {
+    action: "restore_message", job_id: jobId,
   });
 }
 
@@ -221,7 +239,11 @@ export async function archiveConversation(id: string) {
   notifyConversationsChanged();
 }
 
-const UPLOAD_ACCEPT_EXT = /\.(pdf|docx)$/i;
+export function chatMimeType(fileName: string): string {
+  if (/\.docx$/i.test(fileName)) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  if (/\.pdf$/i.test(fileName)) return "application/pdf";
+  throw new Error("אפשר להעלות קובצי PDF או DOCX בלבד.");
+}
 function sanitizeFileName(name: string) {
   return name.replace(/[^\w.\-]+/g, "_").slice(0, 120);
 }
@@ -234,15 +256,16 @@ export async function uploadChatFiles(files: File[]): Promise<Attachment[]> {
   const out: Attachment[] = [];
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
+    const mime = chatMimeType(f.name);
     const path = `${user.id}/research/${token}/${i}-${sanitizeFileName(f.name)}`;
     const { error } = await supabase.storage
       .from("user-documents")
-      .upload(path, f, { contentType: f.type || "application/octet-stream", upsert: false });
+      .upload(path, f, { contentType: mime, upsert: false });
     if (error) throw new Error(`שגיאה בהעלאת ${f.name}: ${error.message}`);
     out.push({
       storage_path: path,
       file_name: f.name,
-      mime_type: f.type || (UPLOAD_ACCEPT_EXT.test(f.name) ? "application/pdf" : "application/octet-stream"),
+      mime_type: mime,
       size: f.size,
     });
   }

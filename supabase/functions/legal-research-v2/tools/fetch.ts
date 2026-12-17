@@ -53,6 +53,7 @@ import {
 } from "../shared/primitives.ts";
 import { decodeResponseText, isUnreadableEncoding } from "../shared/textDecoding.ts";
 import { checkUrlSafety } from "../shared/urlSafety.ts";
+import { isCorpusRead } from "./corpusHandle.ts";
 import { loadLocalDocument, localAttemptKey } from "./localCorpusBody.ts";
 import { AcquisitionLedger, type AuthorityState, authorityKeyOf } from "./acquisitionLedger.ts";
 import { corroborateAuthority } from "./authorityCorroboration.ts";
@@ -522,6 +523,7 @@ export function resolveExpectedIdentity(
 }
 
 export interface FetchOptions {
+  corpusOnly?: boolean;
   admin?: SupabaseClient | null;
   /** Caller owns the unchanged base acquisition budget. */
   reserveHttpAttempt?: () => boolean;
@@ -538,6 +540,9 @@ export async function runFetch(
   ledger?: AcquisitionLedger,
   opts?: FetchOptions,
 ): Promise<FetchOutput> {
+  if (opts?.corpusOnly && !isCorpusRead(input, discovered, store)) {
+    return { ok: false, error: "corpus_handle_required", http_attempts: 0 };
+  }
   let checked = false;
   let attempts = 0;
   let retries = 0;
@@ -748,8 +753,10 @@ async function runFetchBody(
   // Only reachable through a durable lookup candidate: the model cannot name
   // a local_document_id, and identity comes from the candidate, not the call.
   if (discovery?.local_document_id && !input.url) {
-    return await acquireLocalBody(store, discovery, input, ledger, opts?.admin);
+    return await acquireLocalBody(store, discovery, input, ledger, opts?.admin, opts?.corpusOnly);
   }
+
+  if (opts?.corpusOnly) return { ok: false, error: "corpus_handle_required", http_attempts: 0 };
 
   // Deterministic URL hygiene before anything else: backslash path separators
   // and duplicated slashes leak in from PDFs and document text (observed on
@@ -1259,6 +1266,7 @@ async function acquireLocalBody(
   input: FetchInput,
   ledger?: AcquisitionLedger,
   admin?: SupabaseClient | null,
+  corpusOnly = false,
 ): Promise<FetchOutput> {
   const documentId = discovery.local_document_id!;
   const attemptKey = localAttemptKey(documentId);
@@ -1311,7 +1319,8 @@ async function acquireLocalBody(
     ? row.source_url
     : undefined;
   const cached = realUrl && !input.refetch_reason?.trim() ? store.findByUrl(realUrl) : null;
-  if (cached && cached.fetch_status === "ok" && cached.is_actual_document) {
+  if (cached && cached.fetch_status === "ok" && cached.is_actual_document &&
+    (!corpusOnly || cached.origin === "local_corpus")) {
     return clampFetchOutput(alreadyReadPayload(store, cached, input));
   }
 

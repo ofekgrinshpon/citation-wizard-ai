@@ -115,7 +115,10 @@ describe("answer blocks", () => {
       { type: "heading", text: "מבוא", claim_ids: [] },
       { type: "paragraph", text: "פרק זה בוחן את השאלה.", claim_ids: [] },
     ], pack, []);
-    const after = applyBlockCoverage(gate, [{ block_index: 1, coverage: "framing" }]);
+    const after = applyBlockCoverage(gate, [
+      { block_index: 0, coverage: "framing" },
+      { block_index: 1, coverage: "framing" },
+    ]);
     expect(after.accepted).toHaveLength(2);
     expect(after.requires_repair).toHaveLength(0);
   });
@@ -224,6 +227,24 @@ describe("ask_user pause / resume", () => {
 });
 
 describe("statute locator", () => {
+  it("never transfers a pinpoint between claims or overrides an explicitly empty locator map", () => {
+    const mixed = structuredClone(pack);
+    delete mixed.claims[1].sources[0].locator;
+    const gate = gateAnswerBlocks([
+      { type: "paragraph", text: "פסקה ראשונה.", claim_ids: ["C1"] },
+      { type: "paragraph", text: "פסקה שנייה.", claim_ids: ["C2"] },
+      { type: "paragraph", text: "מסקנה.", claim_ids: ["C1", "C2"] },
+    ], mixed, ["C1", "C2"]);
+    const out = renderAnswer(gate.accepted, mixed);
+    expect(out.footnotes[0].locator).toBe("ס' 12");
+    expect(out.footnotes[1].locator).toBeUndefined();
+    expect(out.footnotes[2].locator).toBeUndefined();
+    const bare = { type: "paragraph" as const, text: "תוכן.", source_ids: ["S1"] };
+    expect(renderAnswer([bare], pack).footnotes[0].locator).toBeUndefined();
+    expect(renderAnswer([{ ...bare, source_locators: {} }], {
+      ...pack, claims: [pack.claims[0]],
+    }).footnotes[0].locator).toBeUndefined();
+  });
   it("T15 locator is claim-specific for two sections of the same statute", () => {
     const gate = gateAnswerBlocks([
       { type: "paragraph", text: "על מיצוי.", claim_ids: ["C1"] },
