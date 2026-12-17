@@ -202,7 +202,7 @@ export const CAPS = {
   PERPLEXITY_PER_QUERY: 5,
 } as const;
 
-export type Origin = "local_db" | "perplexity";
+export type Origin = "local" | "local_db" | "perplexity";
 export type RetrievalMethod = "text" | "vector" | "perplexity" | "exact_authority";
 
 export interface Candidate {
@@ -340,6 +340,12 @@ export interface CitationCleanupReport {
     applied: boolean;
     punct_swaps: number;
     discarded_reason?: "marker_validation_failed";
+  };
+  phase3?: {
+    applied: boolean;
+    compound_group_count: number;
+    discarded_reason?: "ambiguous_raw_superscript_run";
+    ambiguous_run_samples?: unknown[];
   };
   clusters: {
     count: number;

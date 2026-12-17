@@ -50,7 +50,6 @@ export interface V1FootnoteRow {
 
 export interface V1UsedSourceRow {
   number: number;
-  [k: string]: unknown;
 }
 
 export interface OccurrenceRenderResult<F extends V1FootnoteRow, U extends V1UsedSourceRow> {
