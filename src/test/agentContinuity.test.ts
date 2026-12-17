@@ -145,7 +145,7 @@ describe("clarifications and retries", () => {
 
   it("R01 binds pending uploads to the right pause and retains previous versions", () => {
     const d = applyUserReply({ ...input, attachments: [file(2)] });
-    if (!d.ok) throw new Error(d.error);
+    if (d.ok === false) throw new Error(d.error);
     assert.equal(d.clarificationId, id(10));
     assert.deepEqual(d.agent_state.resume.pending_attachments, [file(2)]);
     assert.deepEqual(d.agent_state.intake.attachments, [file(1), file(2)]);
@@ -159,7 +159,7 @@ describe("clarifications and retries", () => {
       ...paused.agent_state.intake, attachment_manifest: [{ file_name: file(1).file_name, error: "no_text", source_id: "" }],
     } } };
     const d = applyUserReply({ ...input, row, attachments: [file(2)] });
-    if (!d.ok) throw new Error(d.error);
+    if (d.ok === false) throw new Error(d.error);
     assert.deepEqual(d.agent_state.intake.attachments, [file(2)]);
     assert.deepEqual(d.agent_state.intake.attachment_manifest, []);
   });
@@ -170,13 +170,13 @@ describe("clarifications and retries", () => {
       ...paused.agent_state.intake, task_plan: plan, paper: { plan },
     } } };
     const d = applyUserReply({ ...input, row, reply: "רק לפי המסמך", attachments: [file(2)] });
-    if (!d.ok) throw new Error(d.error);
+    if (d.ok === false) throw new Error(d.error);
     for (const p of [d.agent_state.intake.task_plan, d.agent_state.intake.paper.plan]) {
       assert.deepEqual(p, { document_scope: "full", public_terms: [], external_search: false });
     }
     assert.equal(plan.external_search, true);
     const legacy = applyUserReply({ ...input, reply: "ללא חיפוש" });
-    if (!legacy.ok) throw new Error(legacy.error);
+    if (legacy.ok === false) throw new Error(legacy.error);
     assert.equal(legacy.agent_state.intake.task_plan.external_search, false);
   });
 
