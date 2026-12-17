@@ -16,6 +16,7 @@ import type { ChatMessage } from "../shared/model.ts";
 import type { EvidenceStore } from "../evidence/evidenceStore.ts";
 import type { AcquisitionLedger } from "../tools/acquisitionLedger.ts";
 import type { Intake } from "../types.ts";
+import { documentProgress } from "../evidence/documentTools.ts";
 import { QUOTE_LIMITS } from "../evidence/quotable.ts";
 import type { StopPolicy } from "./stopPolicy.ts";
 
@@ -85,7 +86,7 @@ export function buildResearchStateMessage(input: {
   const { intake, store, ledger, policy } = input;
   const sources = store.all().map((s) => {
     const state = s.fetch_status === "ok" && s.is_actual_document
-      ? "נקרא"
+      ? (s.origin === "user_document" ? "נטען, הכיסוי מפורט בנפרד" : "נקרא")
       : `לא שמיש (${s.not_document_reason ?? s.fetch_error ?? "?"})`;
     const ids = [
       s.identity_fields.dockets.slice(0, 2).join(","),
@@ -128,11 +129,12 @@ export function buildResearchStateMessage(input: {
     Math.max(0, intake.budgets.max_lookup_calls - policy.lookup_calls)
   }.`;
 
+  const progress = documentProgress(intake);
   const parts = [
     CONTEXT.STATE_MARKER,
+    ...(progress ? ["התקדמות הקריאה במסמכים באמצעות read_range", progress] : []),
     `שאלה: ${intake.normalized_question.slice(0, 400)}`,
-    
-    `מקורות שנקראו בריצה זו (הגוף המלא שמור בצד השרת; קריאה ממוקדת: fetch({source_id, query})):\n${
+    `מקורות בריצה זו (הטקסט הזמין שמור בצד השרת, ייתכן חילוץ חלקי):\n${
       sources.join("\n") || "(טרם נקראו מסמכים)"
     }`,
   ];
@@ -184,7 +186,9 @@ export function buildResearchStateMessage(input: {
     );
   }
 
-  parts.push(budgets);
+  parts.push(intake.task_plan?.search_scope === "corpus"
+    ? `מחקר במאגר המקומי בלבד. צעדים שנותרו: ${policy.researchStepsLeft}, חיפושי corpus: ${Math.max(0, intake.budgets.max_search_calls - policy.totalSearchCalls)}, קריאות מקומיות: ${Math.max(0, intake.budgets.max_fetch_calls - policy.fetch_calls)}.`
+    : intake.task_plan?.external_search === false ? `צעדי עבודה שנותרו: ${policy.researchStepsLeft}. השתמש בכלי המסמך בלבד.` : budgets);
   if (input.directive) parts.push(input.directive);
   return parts.join("\n\n");
 }

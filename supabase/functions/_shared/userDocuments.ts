@@ -14,6 +14,7 @@ import mammoth from "npm:mammoth@1.8.0";
 import {
   assembleUserDocument,
   ATTACHMENT_LIMITS,
+  V2_DOCUMENT_LIMITS,
   type AttachmentInput,
   attachmentKind,
   chunkText,
@@ -66,7 +67,12 @@ async function extractDocxText(bytes: Uint8Array): Promise<string> {
 
 export interface ExtractDeps {
   /** V2 supplies an isolated parser; failure must never fall back to inline work. */
-  extractPdfPages?: (bytes: Uint8Array, deadlineAt: number) => Promise<{ pages: string[]; truncated: boolean }>;
+  extractPdfPages?: (bytes: Uint8Array, deadlineAt: number) => Promise<{
+    pages: string[]; truncated: boolean; total_units?: number; partial_units?: number[];
+  }>;
+  /** Enable only for the V2 caller that provides isolated PDF extraction. */
+  v2?: boolean;
+  prior_chars?: number;
 
   /** Canonical docket detector of the calling runtime. */
   detectDockets?: (text: string) => Array<{ docket_id: string; number: string }>;
@@ -90,6 +96,10 @@ export async function extractUserDocuments(
   let totalChars = 0;
   let globalTruncated = false;
 
+  const v2 = deps.v2 === true;
+  const maxChars = v2
+    ? Math.max(0, V2_DOCUMENT_LIMITS.MAX_CHARS_TOTAL - Math.max(0, deps.prior_chars ?? 0))
+    : ATTACHMENT_LIMITS.MAX_CHARS_TOTAL;
   const slice = (attachments ?? []).slice(0, ATTACHMENT_LIMITS.MAX_FILES);
 
   for (let idx = 0; idx < slice.length; idx++) {
@@ -109,9 +119,9 @@ export async function extractUserDocuments(
       matched_dockets: [],
     };
 
-    if (Date.now() - t0 > ATTACHMENT_LIMITS.TOTAL_TIMEOUT_MS) {
-      base.error = "global_timeout";
-      errors.push({ file_name: att.file_name, message: "global_timeout" });
+    if (totalChars >= maxChars || Date.now() - t0 >= ATTACHMENT_LIMITS.TOTAL_TIMEOUT_MS) {
+      base.error = totalChars >= maxChars ? "budget_exhausted" : "global_timeout";
+      errors.push({ file_name: att.file_name, message: base.error });
       globalTruncated = true;
       documents.push(base);
       continue;
@@ -126,11 +136,15 @@ export async function extractUserDocuments(
     }
 
     try {
-      const { data: blob, error: dlErr } = await admin.storage
-        .from("user-documents")
-        .download(att.storage_path);
+      const deadline = Math.min(t0 + ATTACHMENT_LIMITS.TOTAL_TIMEOUT_MS, Date.now() + ATTACHMENT_LIMITS.PER_FILE_TIMEOUT_MS);
+      const remaining = () => Math.max(1, deadline - Date.now());
+      const { data: blob, error: dlErr } = await withTimeout(
+        admin.storage.from("user-documents").download(att.storage_path), remaining(), "download",
+      );
       if (dlErr || !blob) throw new Error(dlErr?.message || "download_failed");
-      const arrBuf = await blob.arrayBuffer();
+      if (blob.size > ATTACHMENT_LIMITS.MAX_BYTES_PER_FILE) throw new Error("file_too_large");
+      const arrBuf = await withTimeout(blob.arrayBuffer(), remaining(), "download");
+      if (Date.now() >= deadline) throw new Error("file_timeout");
       if (arrBuf.byteLength > ATTACHMENT_LIMITS.MAX_BYTES_PER_FILE) {
         throw new Error(`file_too_large (${arrBuf.byteLength} bytes)`);
       }
@@ -138,25 +152,31 @@ export async function extractUserDocuments(
 
       let rawPages: string[];
       let extractionTruncated = false;
+      let total_units: number | undefined;
+      let partial_units: number[] | undefined;
       if (base.kind === "pdf") {
         if (deps.extractPdfPages) {
-          const parsed = await deps.extractPdfPages(bytes, Math.min(
-            t0 + ATTACHMENT_LIMITS.TOTAL_TIMEOUT_MS,
-            Date.now() + ATTACHMENT_LIMITS.PER_FILE_TIMEOUT_MS,
-          ));
+          const parsed = await deps.extractPdfPages(bytes, deadline);
+          total_units = parsed.total_units;
+          partial_units = parsed.partial_units;
           rawPages = parsed.pages;
           extractionTruncated = parsed.truncated;
         } else {
+          if (v2) throw new Error("isolated_parser_required");
           // Compatibility for V1 callers only; V2 always injects isolation.
           rawPages = await withTimeout(extractPdfPages(bytes), ATTACHMENT_LIMITS.PER_FILE_TIMEOUT_MS, "pdf");
         }
       } else {
         const raw = await withTimeout(
           extractDocxText(bytes),
-          ATTACHMENT_LIMITS.PER_FILE_TIMEOUT_MS,
+          remaining(),
           "docx",
         );
-        rawPages = chunkText(raw, ATTACHMENT_LIMITS.CHUNK_CHARS, Infinity);
+        const limit = v2 ? Math.min(maxChars - totalChars, V2_DOCUMENT_LIMITS.MAX_CHARS_PER_FILE) : Infinity;
+        extractionTruncated = raw.length > limit;
+        rawPages = chunkText(raw.slice(0, limit), ATTACHMENT_LIMITS.CHUNK_CHARS,
+          v2 ? V2_DOCUMENT_LIMITS.MAX_CHUNKS_PER_FILE + 1 : Infinity);
+        if (extractionTruncated && rawPages.length) partial_units = [rawPages.length];
       }
 
       // Identity hint: does this file carry a docket the question named?
@@ -177,7 +197,8 @@ export async function extractUserDocuments(
         rawPages,
         docket_match: docketMatch,
         matched_dockets: [...new Set(matched)],
-        remaining_global_chars: ATTACHMENT_LIMITS.MAX_CHARS_TOTAL - totalChars,
+        remaining_global_chars: maxChars - totalChars,
+        v2, total_units, partial_units,
       });
       doc.truncated = doc.truncated || extractionTruncated;
       totalChars += doc.total_chars;
@@ -185,7 +206,7 @@ export async function extractUserDocuments(
       documents.push(doc);
       continue;
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = v2 ? "extract_failed" : e instanceof Error ? e.message : String(e);
       base.error = msg;
       errors.push({ file_name: att.file_name, message: msg });
       documents.push(base);

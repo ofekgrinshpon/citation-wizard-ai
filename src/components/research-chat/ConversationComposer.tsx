@@ -7,7 +7,11 @@ const MAX_FILES = 5;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const ACCEPT_EXT = /\.(pdf|docx)$/i;
 
-export type ComposerHandle = { focus: (opts?: FocusOptions) => void; setText: (t: string) => void };
+export type ComposerHandle = {
+  focus: (opts?: FocusOptions) => void;
+  setText: (t: string) => void;
+  submitOption: (option: string) => void;
+};
 
 export const ConversationComposer = forwardRef<ComposerHandle, {
   disabled?: boolean;
@@ -24,15 +28,16 @@ export const ConversationComposer = forwardRef<ComposerHandle, {
   useImperativeHandle(ref, () => ({
     focus: (opts?: FocusOptions) => taRef.current?.focus(opts),
     setText: (t: string) => { setText(t); setTimeout(() => taRef.current?.focus(), 0); },
+    submitOption: (option: string) => { void submit(option); },
   }));
 
   const canSend = !disabled && !sending && (text.trim().length > 0 || files.length > 0);
 
-  const submit = async () => {
-    if (!canSend) return;
-    const ok = await onSend(text.trim(), files);
+  const submit = async (option?: string) => {
+    if (disabled || sending || (!option && !canSend)) return;
+    const ok = await onSend(option ?? text.trim(), files);
     if (ok) {
-      setText("");
+      if (!option) setText("");
       setFiles([]);
     }
     setTimeout(() => taRef.current?.focus(), 0);
@@ -58,7 +63,7 @@ export const ConversationComposer = forwardRef<ComposerHandle, {
             <span key={i} className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-1 text-xs text-foreground">
               <FileText className="w-3 h-3" />
               <span className="max-w-[160px] truncate">{f.name}</span>
-              <button aria-label="הסר קובץ" onClick={() => setFiles(files.filter((_, j) => j !== i))}>
+              <button aria-label="הסר קובץ" disabled={disabled || sending} onClick={() => setFiles(files.filter((_, j) => j !== i))}>
                 <X className="w-3 h-3" />
               </button>
             </span>

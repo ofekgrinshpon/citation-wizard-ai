@@ -9,6 +9,7 @@ import {
   assessPrimaryGap,
   buildDerivativeDisclosure,
   classifyProvenance,
+  improvesAuthorityCoverage,
   isAuthoritativeDerivative,
   isPrimaryRepresentation,
   shouldAttemptDerivativeFallback,
@@ -49,6 +50,7 @@ describe("safeguard A — temporal claim classification", () => {
       isCurrentStateProposition("בישראל כיום אין עבירה פלילית ייחודית לסחיטת דמי חסות"),
     ).toBe(true);
     expect(isCurrentStateProposition("טרם נחקק הסדר ייעודי בסוגיה")).toBe(true);
+    expect(isCurrentStateProposition("כיום הזכאות מותנית בפנייה בכתב")).toBe(true);
   });
 
   it("does not flag a historical / doctrinal proposition", () => {
@@ -135,6 +137,14 @@ describe("safeguard A — gate", () => {
     expect(out.advisories[0]).toContain("נסתרה");
   });
 
+  it("does not promote conflicting temporal assessments even if the last is positive", () => {
+    const out = applyTemporalGate(pack, [
+      { claim_id: "C1", temporal_status: "contradicted", detail: "", checked_source_ids: [] },
+      { claim_id: "C1", temporal_status: "current_verified", detail: "", checked_source_ids: ["S1"] },
+    ]);
+    expect(out.pack.claims.map((c) => c.claim_id)).toEqual(["C2"]);
+  });
+
   it("leaves old-but-valid doctrinal claims untouched", () => {
     const out = applyTemporalGate(pack, []);
     expect(out.pack.claims).toHaveLength(2);
@@ -146,6 +156,7 @@ describe("safeguard B — unreadable primary fallback", () => {
   const DOCKET = 'בג"ץ 1000/92';
   const original = src({
     source_id: "S1",
+    extracted_text: 'בבית המשפט העליון\nבג"ץ 1000/92\nהעותרת בבלי נגד המשיבים\nפסק דין',
     title: 'בג"ץ 1000/92 בבלי נ\' בית הדין הרבני הגדול',
     url: "https://supremedecisions.court.gov.il/x.pdf",
   });
@@ -163,10 +174,22 @@ describe("safeguard B — unreadable primary fallback", () => {
   });
 
   it("distinguishes the original, an authoritative derivative and a blog", () => {
+    expect(isPrimaryRepresentation({ ...original, title: "scan.pdf" }, DOCKET)).toBe(true);
+    expect(isPrimaryRepresentation({ ...original, extracted_text: "מסמך לא קשור" }, DOCKET)).toBe(false);
+    expect(isPrimaryRepresentation({ ...later, title: original.title }, DOCKET)).toBe(false);
+    expect(isAuthoritativeDerivative({ ...later, url: "https://notnevo.co.il/report" }, DOCKET)).toBe(false);
+    expect(classifyProvenance(blog, DOCKET)).toBeUndefined();
     expect(isPrimaryRepresentation(original, DOCKET)).toBe(true);
     expect(isAuthoritativeDerivative(later, DOCKET)).toBe(true);
     expect(isAuthoritativeDerivative(blog, DOCKET)).toBe(false);
     expect(classifyProvenance(later, DOCKET)).toBe("authoritative_derivative");
+  });
+
+  it("accepts indirect evidence only when it actually closes a gap without losing primary evidence", () => {
+    const before = { obligations: ["A", "B"], unreadable: ["B"], derivative: [] };
+    expect(improvesAuthorityCoverage(before, before)).toBe(false);
+    expect(improvesAuthorityCoverage(before, { ...before, derivative: ["B"] })).toBe(true);
+    expect(improvesAuthorityCoverage(before, { ...before, unreadable: ["A", "B"], derivative: ["B"] })).toBe(false);
   });
 
   it("triggers fallback only when the original text was never verified", () => {

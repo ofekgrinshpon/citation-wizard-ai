@@ -30,6 +30,7 @@ import {
 import { bodyIdentityOf } from "../evidence/evidenceStore.ts";
 import { createSpanMatcher } from "./spanMatch.ts";
 import { verifySupport, type SupportInput } from "./supportVerifier.ts";
+import { uniqueById } from "./uniqueById.ts";
 import {
   isLegalPropositionClaim,
   locatorForOffset,
@@ -149,6 +150,24 @@ function contextAround(text: string, span: string): string {
   return text.slice(Math.max(0, idx - 400), idx + span.length + 400);
 }
 
+/** Never fall back to a model's page number. Use the same matching policy
+ * as verification, including PDF line breaks. Omit ambiguous/cross-page hits. */
+function verifiedUploadLocator(
+  source: EvidenceSource,
+  span: string,
+  match: ReturnType<typeof createSpanMatcher>,
+): string | undefined {
+  const doc = source.user_document;
+  if (!doc) return undefined;
+  let locator: string | undefined;
+  for (const p of doc.page_map) {
+    if (p.start < 0 || p.end > source.extracted_text.length || p.end <= p.start) continue;
+    if (!match(source.extracted_text.slice(p.start, p.end), span).matched) continue;
+    if (locator) return undefined;
+    locator = locatorForOffset({ kind: doc.kind, pages: [{ ...p, text: "" }] }, p.start);
+  }
+  return locator;
+}
 export async function verifyMemo(opts: {
   memo: ResearchMemo;
   store: EvidenceStore;
@@ -192,10 +211,21 @@ export async function verifyMemo(opts: {
 
   // Pass-scoped: normalized/dense body forms reused across spans, keyed by text.
   const spanMatcher = createSpanMatcher();
+  const claimsById = uniqueById(opts.memo.claims, (c) => c.claim_id);
   for (const claim of opts.memo.claims) {
     for (const ev of claim.evidence) {
       counters.total_evidence_pairs += 1;
       const pair_id = `${claim.claim_id}|${ev.source_id}|${counters.total_evidence_pairs}`;
+      if (!claim.claim_id.trim() || !claimsById.has(claim.claim_id)) {
+        rejected.push({
+          claim_id: claim.claim_id,
+          source_id: ev.source_id,
+          reason: "identity_mismatch",
+          detail: "ambiguous claim_id: assign one distinct id to each proposition",
+          stage: "identity",
+        });
+        continue;
+      }
       const source = opts.store.get(ev.source_id);
 
       // CHECK 2 first: without a real body nothing else is meaningful.
@@ -291,21 +321,20 @@ export async function verifyMemo(opts: {
   }
 
   // CHECK 4 — one batched support call.
-  const propositionOf = new Map(opts.memo.claims.map((c) => [c.claim_id, c.proposition]));
   const inputs: SupportInput[] = survivors.map((s) => ({
     pair_id: s.pair_id,
-    proposition: propositionOf.get(s.claim_id) ?? "",
+    proposition: claimsById.get(s.claim_id)!.proposition,
     span: s.span,
     context: contextAround(s.source.extracted_text, s.span).slice(0, 1_200),
   }));
   const { verdicts, error } = await verifySupport(inputs, { model: opts.model, usage: opts.usage });
-  const verdictById = new Map(verdicts.map((v) => [v.pair_id, v]));
+  const verdictById = uniqueById(verdicts, (v) => v.pair_id);
 
   const byClaim = new Map<string, VerifiedSourceRef[]>();
   for (const s of survivors) {
     const v = verdictById.get(s.pair_id);
     if (!v) {
-      const detail = error ?? "no verdict returned for this pair";
+      const detail = error ?? "missing or duplicate verdict for this pair";
       rejected.push({
         claim_id: s.claim_id,
         source_id: s.source.source_id,
@@ -317,15 +346,20 @@ export async function verifyMemo(opts: {
       continue;
     }
     counters.support_verdicts[v.support] += 1;
-    if (v.support === "does_not_support") {
+    if (v.support !== "supports") {
+      // A partial quote is a lead for narrowing the claim, never evidence of
+      // the full proposition. Keep independent, fully supported pairs intact.
+      const detail = v.support === "supports_partially"
+        ? `supports_partially: ${v.reason}. צמצם או פצל את הטענה ואמת כל חלק מחדש.`
+        : v.reason;
       rejected.push({
         claim_id: s.claim_id,
         source_id: s.source.source_id,
         reason: "support_does_not_support",
-        detail: v.reason,
+        detail,
         stage: "support",
       });
-      fail(s.source.source_id, "support", "support_does_not_support", v.reason);
+      fail(s.source.source_id, "support", "support_does_not_support", detail);
       continue;
     }
     stageOf(s.source.source_id).support = true;
@@ -343,12 +377,7 @@ export async function verifyMemo(opts: {
         : s.source.title,
       url: ud ? undefined : s.source.url,
       verified_span: s.span,
-      locator: ud
-        ? locatorForOffset(
-          { kind: ud.kind, pages: ud.page_map.map((p) => ({ ...p, text: "" })) },
-          s.source.extracted_text.indexOf(s.span),
-        ) ?? s.locator
-        : s.locator,
+      locator: ud ? verifiedUploadLocator(s.source, s.span, spanMatcher) : s.locator,
       support: v.support,
       // Identification/attribution only — never evidence of a proposition.
       bibliographic: ud ? undefined : s.source.bibliographic,
@@ -367,9 +396,7 @@ export async function verifyMemo(opts: {
         proposition: c.proposition,
         importance: c.importance,
         current_state_claim: c.current_state_claim === true,
-        support_status: sources.some((s) => s.support === "supports")
-          ? "supported"
-          : "partially_supported",
+        support_status: "supported",
         sources,
       });
     } else {

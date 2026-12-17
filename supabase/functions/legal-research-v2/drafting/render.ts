@@ -105,7 +105,11 @@ export function renderAnswer(
   const infoBySource = new Map<string, CitationInfo>();
   for (const c of pack.claims) {
     for (const s of c.sources) {
-      if (!infoBySource.has(s.source_id)) {
+      const prior = infoBySource.get(s.source_id);
+      if (prior) {
+        // A source-wide fallback is safe only when every claim agrees.
+        if (prior.locator !== s.locator) prior.locator = undefined;
+      } else {
         infoBySource.set(s.source_id, {
           display_title: s.display_title,
           url: s.url,
@@ -133,8 +137,10 @@ export function renderAnswer(
       }
       // The locator is claim-specific: a block supported by the claim about
       // s. 37 cites s. 37, never the first section seen for that statute.
-      const claimLocator = block.type === "heading" ? undefined : block.source_locators?.[id];
-      const info = claimLocator ? { ...baseInfo, locator: claimLocator } : baseInfo;
+      // An explicit empty map means this claim has no verified pinpoint.
+      const info = block.source_locators
+        ? { ...baseInfo, locator: block.source_locators[id] || undefined }
+        : baseInfo;
       group.push({
         source_id: id,
         full_citation: formatCitation(info),

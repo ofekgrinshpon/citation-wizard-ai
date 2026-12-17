@@ -23,6 +23,7 @@ import type {
 import type { EvidenceStore } from "../evidence/evidenceStore.ts";
 import { chat, parseJsonLoose, type UsageLedger } from "../shared/model.ts";
 import { hostOf } from "../shared/primitives.ts";
+import { uniqueById } from "./uniqueById.ts";
 import {
   buildClaimTemporalEvidence,
   renderClaimEvidence,
@@ -34,7 +35,7 @@ import {
  * per claim and either signal is enough.
  */
 const CURRENT_STATE_CUES: RegExp[] = [
-  /\bכיום\b/u,
+  /(?:^|[^\p{L}])כיום(?!\p{L})/u,
   /נכון להיום/u,
   /נכון למועד/u,
   /המצב המשפטי הנוכחי/u,
@@ -292,29 +293,25 @@ export async function assessTemporalValidity(opts: {
     costStage: "v2_temporal_validity",
   });
 
-  const parsed = res.ok
+  const parsed = res.ok && res.tool_calls.length <= 1
     ? parseJsonLoose<{ verdicts?: Array<Record<string, unknown>> }>(
       res.tool_calls[0]?.arguments ?? res.content,
     )
     : null;
-  const byId = new Map<string, { status: TemporalStatus; reason: string }>();
-  for (const v of parsed?.verdicts ?? []) {
-    const status = String(v.temporal_status ?? "");
-    byId.set(String(v.claim_id ?? ""), {
-      status: status === "current_verified" || status === "contradicted"
-        ? status as TemporalStatus
-        : "unresolved",
-      reason: String(v.reason ?? ""),
-    });
-  }
+  const verdicts = Array.isArray(parsed?.verdicts)
+    ? parsed.verdicts.filter((v) => typeof v?.claim_id === "string")
+    : [];
+  const byId = uniqueById(verdicts, (v) => String(v.claim_id));
 
   for (const c of checkable) {
     const v = byId.get(c.claim_id);
-    const status: TemporalStatus = v?.status ?? "unresolved";
+    const status: TemporalStatus = v?.temporal_status === "current_verified" || v?.temporal_status === "contradicted"
+      ? v.temporal_status
+      : "unresolved";
     assessments.push({
       claim_id: c.claim_id,
       temporal_status: status,
-      detail: v?.reason || "לא התקבלה פסיקת תוקף עדכני",
+      detail: typeof v?.reason === "string" && v.reason || "לא התקבלה הכרעה יחידה ותקינה על תוקף הדין",
       checked_source_ids: byClaimPacket.get(c.claim_id)?.source_ids ?? [],
     });
     if (status === "current_verified") counters.temporal_current_verified += 1;
@@ -334,14 +331,16 @@ export function applyTemporalGate(
   assessments: TemporalAssessment[],
 ): { pack: VerifiedEvidencePack; advisories: string[] } {
   if (!assessments.length) return { pack, advisories: [] };
-  const byId = new Map(assessments.map((a) => [a.claim_id, a]));
+  const byId = uniqueById(assessments, (a) => a.claim_id);
+  const assessedIds = new Set(assessments.map((a) => a.claim_id));
   const claims: VerifiedClaim[] = [];
   const unsupported = [...pack.unsupported_claims];
   const advisories: string[] = [];
 
   for (const c of pack.claims) {
     const a = byId.get(c.claim_id);
-    if (!a || a.temporal_status === "current_verified") {
+    if (a?.temporal_status === "current_verified" ||
+      (!a && !assessedIds.has(c.claim_id) && !isTemporallySensitive(c))) {
       claims.push(a ? { ...c, temporal_status: "current_verified" } : c);
       continue;
     }
@@ -349,10 +348,10 @@ export function applyTemporalGate(
       claim_id: c.claim_id,
       proposition: c.proposition,
       importance: c.importance,
-      reasons: [`temporal_${a.temporal_status}: ${a.detail}`],
+      reasons: [`temporal_${a?.temporal_status ?? "unresolved"}: ${a?.detail ?? "missing or duplicate verdict"}`],
     });
     advisories.push(
-      a.temporal_status === "contradicted"
+      a?.temporal_status === "contradicted"
         ? `הטענה "${
           c.proposition.slice(0, 120)
         }" נוסחה כמצב הדין הנוכחי אך נסתרה מול מקור רשמי עדכני — אין לכלול אותה בתשובה.`

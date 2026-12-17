@@ -14,6 +14,7 @@
  * no recovery. The agent decides what to do with the list.
  */
 
+import { isCorpusId } from "./corpusHandle.ts";
 import type { SearchResult, SearchScope } from "../types.ts";
 import { buildHebrewFtsQuery, detectDockets, type SupabaseClient } from "../shared/primitives.ts";
 import { nextResultId, resetResultIds } from "./resultIds.ts";
@@ -151,6 +152,7 @@ async function corpusSearch(
   admin: SupabaseClient,
   query: string,
   limit: number,
+  corpusOnly: boolean,
 ): Promise<{ results: SearchResult[]; error?: string }> {
   // `search_legal_chunks_text` builds its OWN tsquery from plain, whitespace
   // separated words. Handing it a tsquery *expression* (parentheses, `|`,
@@ -167,13 +169,22 @@ async function corpusSearch(
     });
     if (error) return { results: [], error: `corpus_rpc_error: ${error.message}` };
     const rows = (Array.isArray(data) ? data : []) as Array<Record<string, unknown>>;
+    // A local-only run must never turn a linked or malformed row into an
+    // HTTP candidate. The public URL on a verified body is citation metadata.
+    const usable = corpusOnly ? rows.filter(row => isCorpusId(row.document_id)) : rows;
     return {
-      results: rows.slice(0, limit).map((row) =>
+      results: usable.slice(0, limit).map((row) =>
         toResult({
           title: String(row.document_title ?? "מסמך מקומי"),
-          url: typeof row.source_url === "string" ? row.source_url : undefined,
+          url: !corpusOnly && typeof row.source_url === "string" ? row.source_url : undefined,
           snippet: typeof row.chunk_content === "string" ? row.chunk_content.slice(0, 600) : undefined,
           origin: "corpus",
+          // Only the server RPC can issue this internal locator. Preserve URL
+          // discovery for linked records, and unlock URL-less local results.
+          ...(isCorpusId(row.document_id) &&
+            (corpusOnly || !(typeof row.source_url === "string" && /^https?:\/\//i.test(row.source_url)))
+            ? { local_document_id: row.document_id, candidate_kind: "local_document" as const }
+            : {}),
           possible_source_type: typeof row.source_type === "string" ? row.source_type : undefined,
         })
       ),
@@ -198,13 +209,17 @@ export interface SearchToolOutput {
 export async function runSearch(
   admin: SupabaseClient,
   input: SearchToolInput,
+  options?: { corpusOnly: boolean },
 ): Promise<SearchToolOutput> {
+  if (options?.corpusOnly && input.scope !== "corpus") {
+    return { results: [], scope: "corpus", error: "corpus_scope_required" };
+  }
   const scope: SearchScope = input.scope ?? "web";
   const limit = Math.max(1, Math.min(10, input.limit ?? 6));
   const query = String(input.query ?? "").trim();
   if (!query) return { results: [], scope, error: "empty_query" };
   const out = scope === "corpus"
-    ? await corpusSearch(admin, query, limit)
+    ? await corpusSearch(admin, query, limit, !!options?.corpusOnly)
     : await perplexitySearch(query, scope, limit);
   return { results: out.results, scope, error: out.error };
 }

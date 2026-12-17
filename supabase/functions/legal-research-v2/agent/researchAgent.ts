@@ -28,6 +28,8 @@ import { EvidenceStore, type EvidenceStoreJson } from "../evidence/evidenceStore
 import type { SupabaseClient } from "../shared/primitives.ts";
 import { chat, type ChatMessage, enforceReplayBudget, parseJsonLoose, reasoningReplayEnabled, type ToolSpec, type UsageLedger } from "../shared/model.ts";
 import { runSearch } from "../tools/search.ts";
+import { DOCUMENT_TOOL_SPECS, runDocumentTool } from "../evidence/documentTools.ts";
+import { checkResearchAction, corpusOnlyPlan, hasPrivateInputs, permittedTool } from "./planTools.ts";
 import { rawQueryKey, runRawWebSearch } from "../tools/rawWebSearch.ts";
 import type { RecoverySearchFn } from "../tools/exactAuthorityRecovery.ts";
 import { runFetch } from "../tools/fetch.ts";
@@ -98,6 +100,7 @@ import { normalizeDraftingBrief } from "../drafting/draftingBrief.ts";
 import { StopPolicy, type StopPolicyJson } from "./stopPolicy.ts";
 import { CommitTracker, obligationsSatisfied } from "./commitPolicy.ts";
 import {
+  CONTEXT,
   buildResearchStateMessage,
   compactAgentMessages,
   dropPriorStateMessages,
@@ -146,6 +149,27 @@ const CONFIRM_MEMO_TOOL: ToolSpec = {
     required: ["handle"],
   },
 } as ToolSpec;
+
+// Declare only the supported operations. The dispatcher and the tools also
+// enforce this restriction independently, including on checkpoint replay.
+function localToolSpec(spec: ToolSpec): ToolSpec {
+  if (spec.name !== "search" && spec.name !== "fetch") return spec;
+  const props = spec.parameters.properties as Record<string, unknown>;
+  if (spec.name === "search") return {
+    name: spec.name,
+    description: "חפש במאגר המקומי בלבד. לבדיקת גוף התוצאה השתמש ב־fetch עם result_id.",
+    parameters: { ...spec.parameters, required: ["query", "scope"],
+      properties: { query: props.query, scope: { type: "string", enum: ["corpus"] }, limit: props.limit } },
+  };
+  return {
+    name: spec.name,
+    description: "קרא תוצאה מהמאגר דרך result_id או קטע ממקור מקומי שכבר נקרא דרך source_id. העבר מזהה אחד בלבד.",
+    parameters: { ...spec.parameters, properties: {
+      result_id: props.result_id, source_id: props.source_id, query: props.query, locator: props.locator,
+      expected_identity: props.expected_identity, find: props.find, want: { type: "string", enum: ["relevant_section"] },
+    } },
+  };
+}
 
 const TOOL_SPECS: ToolSpec[] = [
   {
@@ -213,7 +237,7 @@ const TOOL_SPECS: ToolSpec[] = [
   {
     name: "fetch",
     description:
-      "הבאת גוף מסמך אמיתי וקריאתו — כאן בלבד נוצרת ראיה. הגוף המלא נשמר בצד השרת ואינו מוחזר לשיחה: מוחזרים תקציר וחלונות טקסט. לקריאה ממוקדת בתוך מסמך שכבר נקרא העבר source_id יחד עם query.",
+      "הבאת גוף מסמך אמיתי וקריאתו — כאן בלבד נוצרת ראיה. הגוף המלא נשמר בצד השרת ואינו מוחזר לשיחה: מוחזרים תקציר וחלונות טקסט. לקריאה ממוקדת בתוך מסמך שכבר נקרא העבר source_id יחד עם query. להמשך קריאה ב־PDF ציבורי שכבר הושג העבר source_id עם want=later_pages.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -223,7 +247,7 @@ const TOOL_SPECS: ToolSpec[] = [
         source_id: { type: "string" },
         query: { type: "string" },
         locator: { type: "string" },
-        want: { type: "string", enum: ["relevant_section"] },
+        want: { type: "string", enum: ["relevant_section", "later_pages"] },
         expected_identity: {
           type: "object",
           additionalProperties: false,
@@ -502,6 +526,7 @@ function compactSearchOutput(out: { results: SearchResult[]; scope: SearchScope;
       url: r.url,
       snippet: r.snippet?.slice(0, 220),
       possible_docket: r.possible_docket,
+      local_body_available: r.local_document_id ? true : undefined,
     })),
   };
 }
@@ -577,15 +602,17 @@ export async function runResearchAgent(opts: {
   const timer = opts.timer ?? new RunTimer();
   const chunkCap = opts.maxStepsThisChunk ?? Number.POSITIVE_INFINITY;
   const deadlineAt = opts.deadlineAt ?? Number.POSITIVE_INFINITY;
+  const corpusOnly = corpusOnlyPlan(opts.intake);
+  const externalAllowed = permittedTool(opts.intake, "raw_web_search");
   // Atomic attempt reservation; runFetch calls this only for real HTTP work.
   // Base acquisitions keep their original hard cap; optional retries have a
   // separate, serialized allowance and still share the same HTTP deadline.
   const reserveHttpAttempt = () => {
-    if (Date.now() >= deadlineAt || policy.checkTool("fetch") !== null) return false;
+    if (!externalAllowed || Date.now() >= deadlineAt || policy.checkTool("fetch") !== null) return false;
     policy.note("fetch");
     return true;
   };
-  const reserveHttpRetry = () => Date.now() < deadlineAt && policy.reserveFetchRetry();
+  const reserveHttpRetry = () => externalAllowed && Date.now() < deadlineAt && policy.reserveFetchRetry();
   // Evaluation only: the experiment swaps in the memo tool with answer_blocks.
   const memoTool = opts.intake.agent_authored_answer ? AGENT_ANSWER_MEMO_TOOL : MEMO_TOOL;
   const askUserAllowed = !!opts.intake.ask_user_enabled && opts.allowAskUser !== false;
@@ -595,7 +622,19 @@ export async function runResearchAgent(opts: {
   // Native signed thinking binds tool definitions even during repairs. Keep
   // the declaration stable; the per-turn local allowlist enforces repair policy.
   const keepAskDeclaration = opts.intake.agent_direct_provider?.provider === "anthropic" && !!opts.intake.ask_user_enabled;
-  const toolSpecs: ToolSpec[] = askUserAllowed || keepAskDeclaration ? [...baseSpecs, ASK_USER_TOOL as ToolSpec] : baseSpecs;
+  const privateInputs = hasPrivateInputs(opts.intake);
+  const canDiscover = permittedTool(opts.intake, "search");
+  // Keep specs stable across a run, including repair/resume. The dispatcher
+  // enforces the same policy for replayed or undeclared tool calls.
+  const toolSpecs: ToolSpec[] = [
+    ...baseSpecs,
+    ...(privateInputs ? DOCUMENT_TOOL_SPECS : []),
+    ...(askUserAllowed || keepAskDeclaration ? [ASK_USER_TOOL as ToolSpec] : []),
+  ].filter(t => permittedTool(opts.intake, t.name)).map(t => corpusOnly ? localToolSpec(t) : t);
+  const declared = new Set(toolSpecs.map(t => t.name));
+  const canAcquire = () => externalAllowed && Date.now() < deadlineAt && policy.checkTool("fetch") === null;
+  const boundedFetch: typeof runFetch = (store, results, input, history, options) =>
+    runFetch(store, results, input, history, { ...options, deadlineAt, corpusOnly });
   let awaitingUser: AskUserRequest | null = null;
 
   const replayReasoning = reasoningReplayEnabled();
@@ -649,6 +688,8 @@ export async function runResearchAgent(opts: {
    * through the unchanged fetch / identity / corroboration gates.
    */
   const recoverySearch: RecoverySearchFn = async ({ query, scope, limit }) => {
+    if (!externalAllowed || Date.now() >= deadlineAt || checkResearchAction(opts.intake,
+      scope === "official" ? "search" : "raw_web_search", { query }, discovered)) return [];
     let results: SearchResult[] = [];
     if (scope === "official") {
       if (policy.checkTool("search") !== null) return [];
@@ -901,6 +942,12 @@ export async function runResearchAgent(opts: {
       if (!await checkpointToolTurn()) { paused = true; break; }
     }
 
+    const batch = messages[toolTurn.assistant_index].tool_calls ?? [];
+    const hasDocReads = batch.some(c => DOCUMENT_TOOL_SPECS.some(t => t.name === c.function.name));
+    // Never mark a range read when compaction would remove its text before
+    // the next model turn. No memo may depend on a sibling's unread output.
+    const invalidDocumentBatch = hasDocReads && (batch.length > CONTEXT.KEEP_RECENT_TOOL_MESSAGES ||
+      batch.some(c => c.function.name === memoTool.name || c.function.name === ASK_USER_TOOL.name));
     const readableBefore = toolTurn.readable_before;
     let toolMs = toolTurn.tool_ms;
     let turnAction = toolTurn.turn_action;
@@ -924,6 +971,48 @@ export async function runResearchAgent(opts: {
         // the user, sibling calls of the same turn are skipped, not executed.
         if (awaitingUser) {
           messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ skipped: "awaiting_user" }) });
+          continue;
+        }
+        if (invalidDocumentBatch) {
+          messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({
+            executed: false, error: "invalid_document_batch",
+            advice: "עד ארבע קריאות בתור מסמך. הגש תזכיר או שאלה בנפרד.",
+          }) });
+          continue;
+        }
+        const blockedByPlan = !declared.has(call.name) ? "tool_outside_plan" :
+          checkResearchAction(opts.intake, call.name, args, discovered, opts.store);
+        if (blockedByPlan) {
+          // Don't persist untrusted document/query text in diagnostic traces.
+          trace.push({ step: policy.steps, tool: call.name, input: {}, summary: blockedByPlan });
+          messages.push({
+            role: "tool", tool_call_id: call.id,
+            content: JSON.stringify({
+              error: blockedByPlan, executed: false,
+              advice: corpusOnly
+                ? 'חפש רק באמצעות search({scope:"corpus",query}). קרא רק עם result_id מתוצאת המאגר או source_id של מקור מקומי שנקרא. אין גישה לאינטרנט.'
+                : !canDiscover
+                ? "השתמש במסמכים בלבד. אם חסר מקור ציין זאת במפורש."
+                : "השתמש במונחי דין כלליים בלבד כגון הפרת חוזה, תנאי מקפח או הודעה מוקדמת, ללא פרטי צדדים. לקריאה השתמש במזהה תוצאה, בלי כתובת או סינון דומיין.",
+            }),
+          });
+          continue;
+        }
+        if (DOCUMENT_TOOL_SPECS.some(t => t.name === call.name)) {
+          opts.onActivity?.("reading");
+          const started = Date.now();
+          const output = runDocumentTool(call.name, args, opts.intake, opts.store);
+          // The reader bounds excerpts itself. Slicing JSON would both corrupt
+          // the output and mark text as covered without delivering it.
+          const content = JSON.stringify(output);
+          toolMs += Date.now() - started;
+          stats.largest_tool_response_chars = Math.max(stats.largest_tool_response_chars, content.length);
+          const summary = "error" in output ? "document_read_error" : "document_read";
+          const source_id = typeof args.source_id === "string" && /^S\d+$/.test(args.source_id) ? args.source_id : undefined;
+          trace.push({ step: policy.steps, tool: call.name, input: { source_id }, summary });
+          messages.push({ role: "tool", tool_call_id: call.id, content,
+            digest: JSON.stringify({ tool: call.name, source_id, summary }) });
+          await opts.heartbeat?.();
           continue;
         }
         if (call.name === "ask_user") {
@@ -1021,7 +1110,7 @@ export async function runResearchAgent(opts: {
           const gateKey = !ledger.memoGateUsed() && candidateMemo?.claims.length
             ? pickMemoAcquisitionTarget(ledger, candidateMemo.claims)
             : null;
-          if (gateKey && policy.checkTool("fetch") === null) {
+          if (gateKey && canAcquire()) {
             ledger.markMemoGateUsed();
             stats.authority_memo_gate_used += 1;
             const acq = await runAcquireAuthority(gateKey, {
@@ -1029,7 +1118,8 @@ export async function runResearchAgent(opts: {
               discovered,
               ledger,
               admin: opts.admin,
-              canFetch: () => policy.checkTool("fetch") === null,
+              canFetch: canAcquire,
+              fetchImpl: boundedFetch,
               noteFetch: () => policy.note("fetch"),
               stats,
               recoverySearch,
@@ -1170,7 +1260,7 @@ export async function runResearchAgent(opts: {
         const blocked = cachedRead && policyBlock?.startsWith("budget_exhausted:fetch ")
           ? null : policyBlock;
         if (blocked) {
-          trace.push({ step: policy.steps, tool: call.name, input: args, summary: blocked });
+          trace.push({ step: policy.steps, tool: call.name, input: privateInputs ? {} : args, summary: blocked });
           messages.push({
             role: "tool",
             tool_call_id: call.id,
@@ -1200,7 +1290,7 @@ export async function runResearchAgent(opts: {
             query: String(args.query ?? ""),
             scope,
             limit: typeof args.limit === "number" ? args.limit : undefined,
-          });
+          }, { corpusOnly });
           for (const r of out.results) {
             discovered.set(r.result_id, r);
             // Provenance only — the relay gate still decides eligibility.
@@ -1303,7 +1393,7 @@ export async function runResearchAgent(opts: {
             summary = `dropped_target=${key ?? "none"}`;
             timer.add("lookup", Date.now() - toolStarted);
             if (repeatWarning) payload.repetition_warning = repeatWarning;
-            trace.push({ step: policy.steps, tool: call.name, input: args, summary });
+            trace.push({ step: policy.steps, tool: call.name, input: privateInputs ? {} : args, summary });
             messages.push({
               role: "tool",
               tool_call_id: call.id,
@@ -1380,7 +1470,8 @@ export async function runResearchAgent(opts: {
             discovered,
             ledger,
             admin: opts.admin,
-            canFetch: () => policy.checkTool("fetch") === null,
+            canFetch: canAcquire,
+            fetchImpl: boundedFetch,
             noteFetch: () => policy.note("fetch"),
             stats,
             recoverySearch,
@@ -1409,7 +1500,7 @@ export async function runResearchAgent(opts: {
               refetch_reason: typeof args.refetch_reason === "string" ? args.refetch_reason : undefined,
             },
             ledger,
-            { admin: opts.admin, deadlineAt, reserveHttpAttempt, reserveHttpRetry },
+            { admin: opts.admin, deadlineAt, reserveHttpAttempt, reserveHttpRetry, corpusOnly },
           );
           timer.add("fetch", Date.now() - toolStarted);
           // The deadline can also expire inside asynchronous preflight, before
@@ -1438,6 +1529,9 @@ export async function runResearchAgent(opts: {
           // A body that arrived but is not a usable document is just as much an
           // acquisition failure as a refused request, so both are covered.
           if (
+            // Secondary enrichment may use model-authored search hints.
+            // Never expose this network path to an uploaded document.
+            !privateInputs && canAcquire() &&
             out.alternative_copy_worth_trying && !out.already_read &&
             typeof args.source_id !== "string"
           ) {
@@ -1513,6 +1607,8 @@ export async function runResearchAgent(opts: {
                 failure_class: out.failure_class,
                 already_attempted_urls: failedUrl ? [failedUrl] : [],
                 search: async (query, limit) => {
+                  if (Date.now() >= deadlineAt ||
+                    checkResearchAction(opts.intake, "search", { query }, discovered)) return [];
                   const register = (rs: typeof discovered extends Map<string, infer R> ? R[] : never) => {
                     for (const r of rs) {
                       discovered.set(r.result_id, r);
@@ -1531,7 +1627,7 @@ export async function runResearchAgent(opts: {
                   // ordinary discovery tool is the same kind of discovery: it
                   // still cannot bind anything, and equivalence is still decided
                   // deterministically below.
-                  if (policy.checkTool("search") !== null) return [];
+                  if (Date.now() >= deadlineAt || policy.checkTool("search") !== null) return [];
                   policy.note("search", "web");
                   const w = await runSearch(opts.admin, { query, scope: "web", limit });
                   return register(w.results);
@@ -1554,7 +1650,7 @@ export async function runResearchAgent(opts: {
                       find: Array.isArray(args.find) ? args.find.map((f) => String(f)) : undefined,
                     },
                     ledger,
-                    { admin: opts.admin, deadlineAt, reserveHttpAttempt, reserveHttpRetry },
+                    { admin: opts.admin, deadlineAt, reserveHttpAttempt, reserveHttpRetry, corpusOnly },
                   );
                   if (!retry.already_read && !retry.fetch_budget_accounted) policy.note("fetch");
                   lastRetry = retry;
@@ -1658,7 +1754,7 @@ export async function runResearchAgent(opts: {
         toolMs += Date.now() - toolStarted;
 
         if (repeatWarning) payload.repetition_warning = repeatWarning;
-        trace.push({ step: policy.steps, tool: call.name, input: args, summary });
+        trace.push({ step: policy.steps, tool: call.name, input: privateInputs ? {} : args, summary });
         const content = JSON.stringify(payload).slice(0, 12_000);
         stats.largest_tool_response_chars = Math.max(stats.largest_tool_response_chars, content.length);
         messages.push({

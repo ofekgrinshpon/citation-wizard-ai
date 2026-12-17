@@ -71,6 +71,7 @@ export function createProgressSink(
    * heartbeat loop is needed.
    */
   lock: { userId: string; operationId: string; beat: () => Promise<void> } | null = null,
+  labelOverride?: string,
 ): ProgressSink & { trace: Array<{ at: number; stage: ProgressStage }> } {
   let current: ProgressStage | null = initial;
   const trace: Array<{ at: number; stage: ProgressStage }> = [];
@@ -84,7 +85,7 @@ export function createProgressSink(
       lastBeatAt = Date.now();
       await admin.from("legal_research_jobs").update({
         current_stage: stage,
-        progress_label_he: stage ? progressLabels(mode)[stage] : null,
+        progress_label_he: stage ? labelOverride ?? progressLabels(mode)[stage] : null,
         completed_stages: done,
         last_progress_at: new Date().toISOString(),
       }).eq("id", jobId);

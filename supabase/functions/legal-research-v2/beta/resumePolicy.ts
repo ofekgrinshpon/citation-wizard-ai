@@ -51,7 +51,7 @@ export interface WatchdogRow {
   run_id: string;
   status: string | null;
   /** The persisted checkpoint envelope: `{ resume, intake, job?, stage? }`. */
-  agent_state: { resume?: unknown; stage?: string | null; intake?: unknown } | null;
+  agent_state: { resume?: unknown; stage?: string | null; intake?: unknown; paper_handoff?: string } | null;
   last_beat_at: string | null;
   created_at: string | null;
   auto_resume_count: number | null;
@@ -67,6 +67,20 @@ export interface ResumeDecision {
   automatic_resume_terminal_failure: boolean;
   manual_resume_required: boolean;
   duplicate_resume_prevented: boolean;
+}
+
+/** Between chapters a new agent starts, so there is intentionally no agent
+ * transcript to restore. The authenticated job, remaining queue and unique
+ * handoff ID constitute the checkpoint. */
+export function isPaperHandoff(value: unknown, runId: string): boolean {
+  const state = value as {
+    paper_handoff?: string; job?: { user_id?: string }; resume?: unknown;
+    intake?: { run_id?: string; paper?: { phase?: string; document?: { owner?: string; run_id?: string }; queue?: number[] } };
+  } | null;
+  const paper = state?.intake?.paper;
+  return !!state && !!state.job?.user_id && !!state.paper_handoff && state.resume === null &&
+    state.intake?.run_id === runId && paper?.phase === "chapter" && paper.document?.run_id === runId &&
+    paper.document.owner === state.job.user_id && Array.isArray(paper.queue) && paper.queue.length > 0;
 }
 
 /** Statuses a watchdog may ever touch. Anything else is finished business. */
@@ -93,7 +107,7 @@ export function classifyStall(row: WatchdogRow, now: number): StallClass {
   // remains pinned and its checkpoint/cost ledger must be reconciled before
   // any operator authorizes another run. This decision performs no takeover.
   if (isDirectPilotState(row.agent_state)) return "direct_pilot_requires_review";
-  if (!row.agent_state?.resume) return "no_checkpoint";
+  if (!row.agent_state?.resume && !isPaperHandoff(row.agent_state, row.run_id)) return "no_checkpoint";
   const created = ms(row.created_at);
   if (created !== null && now - created > RESUME_WATCHDOG.MAX_RUN_AGE_MS) {
     return "abandoned_too_old";

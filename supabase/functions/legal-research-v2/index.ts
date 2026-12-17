@@ -6,8 +6,8 @@ import { attestUsageFailure, isDefinitiveInsertFailure } from "../_shared/legacy
 //            → Research Memo → Verification (4 checks) → Verified Evidence
 //            → Drafter → Deterministic Citation Renderer → Answer
 //
-// V1 remains deployed and untouched. This function is invoked explicitly
-// (internal / smoke) and carries no production traffic.
+// Public chat and authenticated evaluations share the V2 verification pipeline.
+// The additional task planner is enabled by a server-side user allowlist.
 // =========================================================================
 
 import { withCostTelemetry, setCostCorrelation } from "../_shared/costTelemetry.ts";
@@ -36,7 +36,12 @@ import { repairCheckpointOption, repairCheckpointFields, ordinaryRepairResumeErr
 import { withOrdinaryReceipts } from "./shared/ordinaryReceipts.ts";
 import { ORDINARY_RESEARCH_SETTINGS, ORDINARY_RESEARCH_MODEL, resolveOrdinaryTransport } from "./shared/ordinaryResearchPolicy.ts";
 import { routeModel, answerDirectChat, OUT_OF_SCOPE_REPLY_HE } from "./beta/modelRouter.ts";
-import type { ModelRoute } from "./beta/modelRouter.ts";
+import { CHAT_FAILURE_HE, ownedAttachments, recoverAssistantMessage } from "./beta/conversation.ts";
+import { preloadReplyDocuments } from "./beta/replyDocuments.ts";
+import { assessDocumentCoverage } from "./evidence/documentTools.ts";
+import { plannerEnabled } from "./beta/taskPlan.ts";
+import { planTurn, performEdit, unmetRequirements } from "./beta/plannedTurn.ts";
+import type { DirectChatResult, ModelRoute } from "./beta/modelRouter.ts";
 import { clarificationMessageText, loadOwnedConversationContext, postAssistantMessage } from "./beta/conversation.ts";
 import { AWAITING_USER_STATUS, applyUserReply, type AskUserRequest, normalizeReply } from "./beta/clarification.ts";
 import { EvidenceStore } from "./evidence/evidenceStore.ts";
@@ -66,6 +71,7 @@ import {
   assessPrimaryGap,
   buildDerivativeDisclosure,
   buildDerivativeFallbackMessage,
+  improvesAuthorityCoverage,
   shouldAttemptDerivativeFallback,
 } from "./verification/primaryProvenance.ts";
 import { createProgressSink, type ProgressSink, type ProgressStage } from "./beta/progress.ts";
@@ -84,6 +90,7 @@ import {
 import { resolveOwnedProjectId } from "./beta/projectOwnership.ts";
 import {
   decideAutoResume,
+  isPaperHandoff,
   RESUME_WATCHDOG,
   type ResumeDecision,
   type WatchdogRow,
@@ -102,7 +109,9 @@ import { renderAnswer } from "./drafting/render.ts";
 import {
   buildAgentAnswerRepairMessage,
   applyBlockCoverage,
+  canReplaceAnswer,
   checkAnswerBlockCoverage,
+  citedClaimIds,
   gateAnswerBlocks,
   wordCount as agentAnswerWordCount,
 } from "./drafting/draft.ts";
@@ -141,6 +150,7 @@ import { ACADEMIC_BODY_GUIDE_VERSION, buildAcademicWritingGuide } from "./academ
 import { academicGuideRole, isAcademicDeliverable } from "./drafting/draftingBrief.ts";
 
 import { buildChapterMemory } from "./academic/chapterMemory.ts";
+import { advancePaper, assemblePaper, canEditPaper, failedPaper, loadPreviousPaper, paperProgress, startPaper } from "./academic/paper.ts";
 import { SOURCE_SCOUTING_CONTRACT, SOURCE_SEARCH_BUDGETS } from "./sources/contract.ts";
 import { buildSourcePack } from "./sources/sourcePack.ts";
 
@@ -235,6 +245,7 @@ export const CHUNK = {
 };
 
 export interface ResumeState {
+  pending_attachments?: Intake["attachments"];
   agent_state: AgentStateJson;
   chunk_index: number;
   usage: UsageLedger;
@@ -309,7 +320,7 @@ async function runPipeline(
 > {
   const resume = opts.resume ?? null;
   const started = resume?.started_at ?? Date.now();
-  const usage = resume?.usage ?? newUsageLedger();
+  const usage = resume?.usage ?? intake.paper?.usage ?? newUsageLedger();
   if (opts.liveUsage) opts.liveUsage.current = usage;
   if (isDirectPilotState({ intake }) && !intake.agent_direct_provider) {
     throw new Error("invalid_direct_provider");
@@ -342,8 +353,15 @@ async function runPipeline(
       throw new Error(error ?? "direct_provider_pilot_disabled");
     }
   }
+  if (intake.paper?.phase === "assemble") {
+    if (resume || intake.agent_direct_provider) throw new Error("invalid_paper_assembly");
+    return { ok: true, run_id: intake.run_id, ...assemblePaper(intake.paper) };
+  }
   const prior = resume ? deserializeAgentState(intake, resume.agent_state) : null;
-  const store = prior?.store ?? new EvidenceStore();
+  const uploads = !prior && intake.paper?.documents;
+  const store = prior?.store ?? (uploads ? EvidenceStore.fromJSON(uploads) : new EvidenceStore());
+  // The normal agent checkpoint now owns the document bodies, avoid storing them twice.
+  if (intake.paper) delete intake.paper.documents;
   const chunk_index = (resume?.chunk_index ?? 0) + 1;
   const timer = RunTimer.fromJSON(resume?.timing);
   // Time spent between a paused chunk and the worker that picks it up is
@@ -366,7 +384,7 @@ async function runPipeline(
   // Only on the first chunk: a resumed run restores them from the serialized
   // EvidenceStore, so a preloaded attachment survives worker handover.
   let attachments = EMPTY_ATTACHMENT_TELEMETRY;
-  if (!resume && (intake.attachments?.length ?? 0) > 0) {
+  if (!resume && !uploads && (intake.attachments?.length ?? 0) > 0) {
     try {
       attachments = await preloadUserDocuments(admin, intake, store);
     } catch (e) {
@@ -379,7 +397,9 @@ async function runPipeline(
         }],
       };
     }
-  } else if (resume) {
+  } else if (resume?.pending_attachments?.length && prior) {
+    attachments = await preloadReplyDocuments(admin, intake, store, prior.messages, resume.pending_attachments);
+  } else if (resume || uploads) {
     attachments = {
       ...EMPTY_ATTACHMENT_TELEMETRY,
       attachment_count: intake.attachments?.length ?? 0,
@@ -674,10 +694,22 @@ async function runPipeline(
     authority_promotions: verification?.authority_promotions ?? [],
       phase_ms: timer.totalsMs(),
     };
+    const document_coverage = assessDocumentCoverage(intake, intake.task_plan?.document_scope === "full");
+    const sourceRequirements = intake.task_plan && source_pack.recommended.length
+      ? await unmetRequirements(intake.task_plan, intake.question, JSON.stringify(source_pack.recommended), models.verifier, usage)
+      : [];
+    const gaps = [...new Set([
+      ...(source_pack.recommended.length ? [] : ["לא אותרו מקורות שניתן היה לקרוא ולאמת."]),
+      ...sourceRequirements, ...(agent.memo?.unresolved_questions ?? []),
+      ...(document_coverage.notice ? [document_coverage.notice] : []),
+    ])];
     return {
       ok: true,
       run_id: intake.run_id,
       output_mode: "sources",
+      task_kind: "sources", gaps, document_coverage,
+      completeness_status: !source_pack.recommended.length ? "insufficient" : gaps.length ? "partial"
+        : intake.task_plan && agent.memo?.research_complete === true ? "complete" : "unknown",
       source_pack,
       answer_markdown: "",
       footnotes: [],
@@ -804,29 +836,31 @@ async function runPipeline(
           model: models.verifier,
           usage,
         }));
-      const reGap = assessPrimaryGap(reVerified.pack, store, obligations);
-      if (reVerified.pack.claims.length >= verification.pack.claims.length) {
+      const reTemporal = await timer.time("temporal_model", () =>
+        assessTemporalValidity({ pack: reVerified.pack, store, model: models.verifier, usage }));
+      const gated = applyTemporalGate(reVerified.pack, reTemporal.assessments);
+      const reGap = assessPrimaryGap(gated.pack, store, obligations);
+      if (gated.pack.claims.length >= verification.pack.claims.length &&
+        improvesAuthorityCoverage(gapReport, reGap) &&
+        (!intake.agent_authored_answer || !!fallback.memo.answer_blocks?.length)) {
         agent = { ...fallback, trace: [...agent.trace, ...fallback.trace] };
-        verification = reVerified;
+        verification = { ...reVerified, pack: gated.pack };
+        temporalCounters = { ...reTemporal.counters, temporal_repairs: temporalCounters.temporal_repairs };
+        advisories.splice(0, advisories.length, ...gated.advisories);
         gapReport = reGap;
       }
     }
   }
 
-  let derivative_disclosure_shown = false;
   if (verification) {
     verification = {
       ...verification,
       pack: annotateProvenance(verification.pack, store, obligations),
     };
-    if (gapReport.derivative.length) {
-      derivative_disclosure_shown = true;
-      advisories.push(
-        `${
-          buildDerivativeDisclosure(gapReport.derivative)
-        } פתח את התשובה במשפט גילוי זה, ואל תייחס ציטוט לפסק הדין המקורי.`,
-      );
-    }
+    // A deterministic disclosure is added once, after any further repairs.
+    if (gapReport.derivative.length) advisories.push(
+      "ייחס את הקביעה למקור העקיף ואל תייחס ציטוט לפסק הדין המקורי. גילוי נפרד יתווסף אוטומטית.",
+    );
   }
 
   await opts.progress?.advance("writing");
@@ -887,6 +921,7 @@ async function runPipeline(
   };
   let draft: Awaited<ReturnType<typeof runDrafter>>;
   let answerValidationIncomplete = false;
+  let finalCitedClaims: Set<string> | undefined;
   if (intake.agent_authored_answer) {
     const initialBlocks = agent.memo?.answer_blocks ?? [];
     const claimGate = gateAnswerBlocks(
@@ -912,6 +947,7 @@ async function runPipeline(
     const uniqueSources = new Set<string>();
     for (const id of uniqueClaims) for (const s of memoClaimSources.get(id) ?? []) uniqueSources.add(s);
     let finalBlocks = initialGate.accepted;
+    finalCitedClaims = citedClaimIds(initialGate);
     let repairTriggered = false;
     let repairResearchCalls = 0;
     let repairBlocksChanged = 0;
@@ -956,14 +992,10 @@ async function runPipeline(
         // provenance annotation. Nothing new is published unverified.
         let reVerified = await timer.time("verification_model", () =>
           verifyMemo({ memo: repaired.memo!, store, expected, model: models.verifier, usage }));
-        if (reVerified.pack.claims.length) {
-          const reTemporal = await timer.time("temporal_model", () =>
-            assessTemporalValidity({ pack: reVerified.pack, store, model: models.verifier, usage }));
-          if (reTemporal.assessments.length) {
-            reVerified = { ...reVerified, pack: applyTemporalGate(reVerified.pack, reTemporal.assessments).pack };
-          }
-        }
-        reVerified = { ...reVerified, pack: annotateProvenance(reVerified.pack, store, obligations) };
+        const reTemporal = await timer.time("temporal_model", () =>
+          assessTemporalValidity({ pack: reVerified.pack, store, model: models.verifier, usage }));
+        const gated = applyTemporalGate(reVerified.pack, reTemporal.assessments);
+        reVerified = { ...reVerified, pack: annotateProvenance(gated.pack, store, obligations) };
         const reClaimGate = gateAnswerBlocks(
           repaired.memo.answer_blocks,
           reVerified.pack,
@@ -974,7 +1006,6 @@ async function runPipeline(
         const reCoverage = await timer.time("verification_model", () =>
           checkAnswerBlockCoverage({ gate: reClaimGate, pack: reVerified.pack, model: models.verifier, usage }));
         const reGate = applyBlockCoverage(reClaimGate, reCoverage.verdicts);
-        answerValidationIncomplete = !!reCoverage.error;
         repairCoverageOverclaims = reCoverage.verdicts.filter((v) =>
           v.coverage === "overclaims" || v.coverage === "substantive"
         ).length;
@@ -982,13 +1013,20 @@ async function runPipeline(
         repairBlocksChanged = repaired.memo.answer_blocks.filter((b) => !before.has(b.text)).length;
         const refsAfter = new Set(repaired.memo.answer_blocks.flatMap((b) => b.claim_ids));
         repairRemovedClaimRefs = [...uniqueClaims].filter((id) => !refsAfter.has(id)).length;
-        finalBlocks = reGate.accepted;
-        blocksDroppedUnrepaired = reGate.requires_repair.length;
         repairWordsAfter = agentAnswerWordCount(reGate.accepted);
-        agent = { ...repaired, trace: [...agent.trace, ...repaired.trace] };
-        verification = reVerified;
-        pack = reVerified.pack;
-        repairOutcome = "repaired_and_reverified";
+        if (canReplaceAnswer(initialGate, pack, reGate, reVerified.pack)) {
+          answerValidationIncomplete = !!reCoverage.error;
+          finalBlocks = reGate.accepted;
+          finalCitedClaims = citedClaimIds(reGate);
+          blocksDroppedUnrepaired = reGate.requires_repair.length;
+          agent = { ...repaired, trace: [...agent.trace, ...repaired.trace] };
+          verification = reVerified;
+          pack = reVerified.pack;
+          temporalCounters = { ...reTemporal.counters, temporal_repairs: temporalCounters.temporal_repairs };
+          repairOutcome = "repaired_and_reverified";
+        } else {
+          repairOutcome = "retained_verified_blocks";
+        }
       } else {
         repairOutcome = repaired.error ? `repair_failed:${repaired.error.slice(0, 80)}` : "repair_no_answer";
       }
@@ -1030,10 +1068,7 @@ async function runPipeline(
       repair_words_after: repairWordsAfter,
       repair_removed_claim_refs: repairRemovedClaimRefs,
       blocks_dropped_unverified: blocksDroppedUnrepaired,
-      final_verified_claims_used: new Set(
-        (agent.memo?.answer_blocks ?? initialBlocks).flatMap((b) => b.claim_ids)
-          .filter((id) => pack.claims.some((c) => c.claim_id === id)),
-      ).size,
+      final_verified_claims_used: finalCitedClaims.size,
     };
   } else {
     draft = await timer.time("drafting_model", () =>
@@ -1050,6 +1085,18 @@ async function runPipeline(
       }));
   }
 
+  // Only published claims can discharge obligations or require a disclosure.
+  // The emergency drafter has source IDs but no claim IDs.
+  const draftSources = new Set(draft.blocks.flatMap((b) => b.source_ids));
+  const citedEvidencePack = {
+    ...pack,
+    claims: pack.claims
+      .filter((c) => !finalCitedClaims || finalCitedClaims.has(c.claim_id))
+      .map((c) => ({ ...c, sources: c.sources.filter((s) => draftSources.has(s.source_id)) }))
+      .filter((c) => c.sources.length > 0),
+  };
+  gapReport = assessPrimaryGap(citedEvidencePack, store, obligations);
+  const derivative_disclosure_shown = gapReport.derivative.length > 0;
   const blocks = derivative_disclosure_shown
     ? [
       {
@@ -1061,27 +1108,41 @@ async function runPipeline(
     ]
     : draft.blocks;
   const renderStarted = Date.now();
-  const rendered = renderAnswer(blocks, pack, {
+  const rendered = renderAnswer(blocks, citedEvidencePack, {
     footnote_offset: intake.footnote_offset ?? 0,
   });
   timer.add("rendering", Date.now() - renderStarted);
 
 
-  // Assess the final pack after accepted repairs and all evidence gates. This
-  // is pure bookkeeping: it cannot reopen research or create evidence.
-  const finalCoverage = verification ? decideResearchRepair({ ...verification, pack }, {
-    question: intake.question,
+  // Evaluate what actually survived verification and rendering. Chapter checks
+  // apply to one section. The whole request is checked again after assembly.
+  const scope = intake.paper && intake.task_plan
+    ? intake.task_plan.requirements.join(" • ") : intake.question;
+  const document_coverage = assessDocumentCoverage(intake, intake.task_plan?.document_scope === "full");
+  const missing = intake.task_plan && intake.paper?.phase !== "outline"
+    ? await unmetRequirements(intake.task_plan, scope, rendered.answer_markdown, models.verifier, usage) : [];
+  const gaps = [...new Set([
+    ...missing, ...(agent.memo?.unresolved_questions ?? []),
+    ...(document_coverage.notice ? [document_coverage.notice] : []),
+    ...gapReport.unreadable.map((authority) => "לא נקרא המקור הראשוני של " + authority),
+    ...(rendered.invariant_errors.length ? ["לא ניתן היה לאמת את כל ההפניות בתוצר."] : []),
+    ...(answerValidationIncomplete || Number(agentAnswerTelemetry.blocks_dropped_unverified ?? 0) > 0
+      ? ["חלק מהטענות לא קיבלו ביסוס מספיק."] : []),
+  ])];
+  const finalCoverage = verification ? decideResearchRepair({ ...verification, pack: citedEvidencePack }, {
+    question: scope,
     issue_summary: agent.memo?.issue_summary,
     assess_empty_core_sufficiency: true,
   }).coverage : undefined;
   const completeness = assessAnswerCompleteness({
     memo: agent.memo,
-    pack,
+    pack: citedEvidencePack,
     coverage: finalCoverage,
+    requirementsCovered: intake.task_plan ? !gaps.length && document_coverage.complete : undefined,
     reflectionCompleted: agent.stats.memo_coverage_check_triggered > 0,
     hasCitedAnswer: rendered.footnotes.length > 0 && draft.blocks.some((b) =>
       !!b.text?.trim() && b.source_ids.length > 0),
-    answerGaps: answerValidationIncomplete || !!draft.error ||
+    answerGaps: gaps.length > 0 || answerValidationIncomplete || !!draft.error ||
       draft.dropped_source_ids.length > 0 ||
       Number(agentAnswerTelemetry.blocks_dropped_unverified ?? 0) > 0,
   });
@@ -1410,6 +1471,12 @@ async function runPipeline(
 
   };
 
+  if (intake.paper && intake.attachment_manifest?.length) {
+    // Preserve document identity, page ranges and reading progress within this
+    // operation. A chapter must earn its own quote handles and verified claims.
+    const { seq, sources } = store.toJSON();
+    intake.paper.documents = { seq, sources: sources.filter(s => s.origin === "user_document"), quotes: [] };
+  }
   return {
     ok: true,
     run_id: intake.run_id,
@@ -1417,11 +1484,17 @@ async function runPipeline(
       ? `${PARTIAL_ANSWER_NOTICE}\n\n${rendered.answer_markdown}`
       : rendered.answer_markdown,
     ...completeness,
+    task_kind: intake.task_plan?.kind,
+    gaps, document_coverage,
+    ...(intake.paper ? {
+      paper_blocks: blocks, paper_outline: draftingBrief?.structure,
+      paper_origins: Object.fromEntries(store.all().map(s => [s.source_id, s.sha256])),
+    } : {}),
     footnotes: rendered.footnotes,
     invariant_errors: rendered.invariant_errors,
     unresolved_questions: agent.memo?.unresolved_questions ?? [],
     issue_summary: agent.memo?.issue_summary ?? "",
-    verified_evidence: pack,
+    verified_evidence: intake.paper ? citedEvidencePack : pack,
     rejected_evidence: verification?.rejected ?? [],
     agent_error: agent.error ?? null,
     drafter_error: draft.error ?? null,
@@ -1465,14 +1538,6 @@ function createRunBeat(admin: SupabaseClient, run_id: string, directPilot = fals
 }
 
 /**
- * Run one chunk of a persisted run and either finish it or hand it to a new
- * worker. The chunk budget and MAX_CHUNKS bound the total work; the next hop
- * fires only when research actually remains.
- */
-const CHAT_FAILURE_HE =
-  "לא הצלחתי להשלים את המחקר הפעם בגלל תקלה. אפשר לבדוק את מצב ההרצה לפני ניסיון נוסף.";
-
-/**
  * Background run wrapper: one isolated cost-telemetry context per run chunk
  * (request id = run UUID, batch id = fresh invocation UUID). Events are
  * flushed via waitUntil AFTER the chunk's work, never on handler return.
@@ -1505,7 +1570,7 @@ async function driveRunInner(
   const progress = createProgressSink(
     job ? (admin as unknown as Parameters<typeof createProgressSink>[0]) : null,
     job?.id ?? null,
-    initialStage,
+    intake.paper && !resume ? null : initialStage,
     outputMode,
     job?.operation_id
       ? {
@@ -1514,6 +1579,7 @@ async function driveRunInner(
         beat: () => heartbeatOperationLock(admin, job.user_id, job.operation_id!),
       }
       : null,
+    intake.paper ? paperProgress(intake.paper) : undefined,
   );
   // Every progress beat also proves to the watchdog that this worker is alive.
   const beat = createRunBeat(admin, intake.run_id, !!intake.agent_direct_provider);
@@ -1533,6 +1599,7 @@ async function driveRunInner(
   let directPausePublicationStarted = false;
   const liveUsage: { current?: UsageLedger } = {};
   try {
+    if (intake.paper && !resume) await liveProgress.advance(intake.paper.phase === "outline" ? "searching" : "writing");
     const out = await withProviderLiveness(() => liveProgress.heartbeat(), () => runPipeline(admin, intake, {
       resume,
       chunked: true,
@@ -1541,6 +1608,7 @@ async function driveRunInner(
       liveUsage,
     }));
     if ("paused" in out && out.paused && out.awaiting_user) {
+      const clarificationId = crypto.randomUUID();
       // Parked for the user: full checkpoint kept, no self-invoke, no charge.
       // The watchdog and the stale-job reaper only look at running/paused/
       // queued rows, so this state is never resumed or timed out on its own.
@@ -1553,6 +1621,7 @@ async function driveRunInner(
           job,
           stage: progress.current(),
           awaiting_user: out.awaiting_user,
+          clarification_id: clarificationId,
           ...(intake.agent_direct_provider ? { direct_pause_id: crypto.randomUUID() } : {}),
         },
         last_beat_at: new Date().toISOString(),
@@ -1566,15 +1635,48 @@ async function driveRunInner(
             run_id: intake.run_id,
             output_mode: "answer",
             clarification: out.awaiting_user,
+            clarification_id: clarificationId,
           },
         }).eq("id", job.id).in("status", ["running", "queued"]);
         await postAssistantMessage(admin, job.id, {
           kind: "clarification",
           content: clarificationMessageText(out.awaiting_user),
-          metadata: { run_id: intake.run_id, options: out.awaiting_user.options ?? [], ask_user: true },
+          metadata: { run_id: intake.run_id, clarification_id: clarificationId, options: out.awaiting_user.options ?? [], ask_user: true },
         });
       }
       return;
+    }
+    // A chapter transition is a durable pause on the SAME job and lock. No
+    // nested requests, new credit consumption or intermediate chat messages.
+    if (intake.paper && job && (out.paused || !gatewayFailure(out))) {
+      const step = out.paused
+        ? { next: intake, result: undefined }
+        : intake.paper.phase === "assemble" ? null : advancePaper(intake, out);
+      if (step?.next) {
+        const next = step.next;
+        if (!out.paused) next.paper!.usage = liveUsage.current;
+        const paper_handoff = crypto.randomUUID();
+        const checkpoint = {
+          resume: out.paused ? out.resume : null, intake: next, job,
+          stage: out.paused ? progress.current() : null, paper_handoff,
+        };
+        // A lost response may already have started a successor. In that case
+        // recovery belongs to the bounded watchdog, never to this worker.
+        try {
+          const { data, error } = await admin.from("v2_eval_runs").update({
+            status: "paused", agent_state: checkpoint, last_beat_at: new Date().toISOString(),
+          }).eq("run_id", intake.run_id).eq("status", "running").select("run_id").maybeSingle();
+          if (error || !data) {
+            console.warn(JSON.stringify({ event: "paper_checkpoint_not_saved", run_id: intake.run_id }));
+            return;
+          }
+          await selfInvokeResume(intake.run_id, supabaseUrl, serviceKey);
+        } catch {
+          console.warn(JSON.stringify({ event: "paper_handoff_unconfirmed", run_id: intake.run_id }));
+        }
+        return;
+      }
+      if (step?.result) Object.assign(out, step.result);
     }
     if ("paused" in out && out.paused) {
       directPausePublicationStarted = !!intake.agent_direct_provider;
@@ -1603,6 +1705,44 @@ async function driveRunInner(
       void ack;
       return;
     }
+    if (intake.paper && !gatewayFailure(out)) {
+      out.task_kind = "paper";
+      delete out.paper_blocks;
+      delete out.paper_outline;
+      delete out.paper_origins;
+      if (out.paper_snapshot && out.academic) {
+        const missing = await withProviderLiveness(() => liveProgress.heartbeat(), () => unmetRequirements(
+          intake.paper!.plan, intake.question,
+          String(out.answer_markdown ?? "") + "\n" + JSON.stringify({ measured: out.academic,
+            notes: Array.isArray(out.footnotes) ? out.footnotes.map(f => f.citation) : [] }),
+          modelConfig().verifier, liveUsage.current ?? newUsageLedger(),
+        ));
+        const coverage = assessDocumentCoverage(intake, intake.paper.plan.document_scope === "full");
+        out.document_coverage = coverage;
+        const gaps = [...new Set([...(Array.isArray(out.gaps) ? out.gaps : []), ...missing,
+          ...(coverage.notice ? [coverage.notice] : [])])];
+        out.unresolved_questions = out.gaps = gaps;
+        if (gaps.length) {
+          if (out.completeness_status !== "partial") {
+            out.answer_markdown = "**טיוטה חלקית**\n\n" + String(out.answer_markdown ?? "");
+          }
+          out.completeness_status = "partial";
+          out.research_complete = false;
+        }
+        const summary = out.academic as { words: number; sections: unknown[] };
+        out.telemetry = {
+          ...(out.telemetry ? { last_chapter: out.telemetry } : {}),
+          paper_chapters: summary.sections.length, final_answer_words: summary.words,
+          final_footnotes: Array.isArray(out.footnotes) ? out.footnotes.length : 0,
+          final_unique_sources: Array.isArray(out.cited_source_ids) ? out.cited_source_ids.length : 0,
+        };
+        // An unsuccessful revision must never silently replace a trusted draft.
+        if (intake.paper.document.parent_run_id && (missing.length || !coverage.complete)) {
+          Object.assign(out, failedPaper("לא ניתן היה לאמת את כל התיקונים. הגרסה הקודמת נשמרה."));
+          out.gaps = out.unresolved_questions = gaps;
+        }
+      }
+    }
     // The user-facing job row is finalized FIRST: an edge worker can be shut
     // down at any moment, and the answer must never be the thing that is lost.
     if (job) {
@@ -1619,10 +1759,14 @@ async function driveRunInner(
         if (!terminal.skipped) {
           await postAssistantMessage(admin, job.id, {
             kind: "research_answer",
-            content: String(br.answer ?? "").trim() || CHAT_FAILURE_HE,
+            content: String(br.answer ?? "").trim() || (br.source_pack ? "מקורות למחקר" : CHAT_FAILURE_HE),
             footnotes: br.footnotes ?? null,
             used_sources: br.used_sources ?? null,
-            metadata: { run_id: intake.run_id, output_mode: br.output_mode ?? "answer", credits_refunded: terminal.refunded },
+            metadata: {
+              run_id: intake.run_id, output_mode: br.output_mode ?? "answer", credits_refunded: terminal.refunded,
+              task_kind: br.task_kind, source_pack: br.source_pack, academic: br.academic,
+              gaps: br.gaps, document_coverage: br.document_coverage, completeness_status: br.completeness_status,
+            },
           });
           await progress.finish();
         }
@@ -1784,7 +1928,7 @@ async function handleRequest(req: Request): Promise<Response> {
   const clarificationReply = body.action === "answer_clarification";
   const pdfBoundaryCheck = body.action === "pdf_boundary_check";
   const question = String(body.question ?? "").trim();
-  if (!question && !resumeRunId && !watchdogTick && !clarificationReply && !pdfBoundaryCheck) {
+  if (!question && !resumeRunId && !watchdogTick && !clarificationReply && !pdfBoundaryCheck && body.action !== "restore_message") {
     return json({ error: "question_required" }, 400);
   }
 
@@ -1792,7 +1936,7 @@ async function handleRequest(req: Request): Promise<Response> {
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
   if (!supabaseUrl || !serviceKey) return json({ error: "backend_not_configured" }, 500);
 
-  // Internal / smoke invocation only — V2 carries no production traffic yet.
+  // Internal smoke options require a distinct authenticated request.
   const authHeader = req.headers.get("Authorization") ?? "";
   const smokeTokens = [
     Deno.env.get("V2_EVAL_TOKEN_E"),
@@ -1906,9 +2050,30 @@ async function handleRequest(req: Request): Promise<Response> {
       directPilotRunError(runId, Deno.env.get("V2_DIRECT_PROVIDER_PILOT_RUN_ID")))) {
       return json({ error: "direct_pilot_reply_requires_review" }, 409);
     }
+    // If the client supplied a persisted reply, bind it to the paused conversation.
+    if (userId && typeof body.trigger_message_id === "string") {
+      const jobId = row?.agent_state?.job?.id;
+      if (!jobId || (body.job_id && body.job_id !== jobId)) return json({ error: "run_not_found" }, 404);
+      const { data: parent } = await admin.from("legal_research_jobs").select("conversation_id")
+        .eq("id", jobId).eq("user_id", userId).maybeSingle();
+      if (!parent?.conversation_id) return json({ error: "run_not_found" }, 404);
+      const { data: reply } = await admin.from("research_messages").select("content, attachments, metadata")
+        .eq("conversation_id", parent.conversation_id).eq("role", "user").eq("id", body.trigger_message_id).maybeSingle();
+      const uploads = ownedAttachments(reply?.attachments, userId);
+      const supplied = ownedAttachments(body.attachments, userId);
+      if (!reply || !uploads || !supplied || uploads.length !== supplied.length ||
+        uploads.some((a, i) => a.storage_path !== supplied[i].storage_path) ||
+        normalizeReply(reply.content) !== normalizeReply(body.user_message) ||
+        (reply.metadata?.job_id && reply.metadata.job_id !== jobId)) {
+        return json({ error: "reply_mismatch" }, 409);
+      }
+      body.attachments = uploads;
+    }
     const decision = applyUserReply({
       row: row as { status?: string; agent_state?: unknown } | null,
       reply: normalizeReply(body.user_message),
+      attachments: body.attachments,
+      clarificationId: body.clarification_message_id,
       userId,
       now: Date.now(),
     });
@@ -1925,6 +2090,9 @@ async function handleRequest(req: Request): Promise<Response> {
       watchdog_claimed_at: null,
     }).eq(directReply ? "id" : "run_id", runId).eq("status", AWAITING_USER_STATUS);
     if (directReply) claimQuery = claimQuery.eq("agent_state->>direct_pause_id", pauseId!);
+    if (decision.clarificationId) {
+      claimQuery = claimQuery.eq("agent_state->>clarification_id", decision.clarificationId);
+    }
     const { data: claimed } = await claimQuery.select("run_id");
     if (!claimed?.length) return json({ error: "not_awaiting_user" }, 409);
     const saved = decision.agent_state;
@@ -1952,9 +2120,7 @@ async function handleRequest(req: Request): Promise<Response> {
   }
 
   // ══ Beta production entry ═══════════════════════════════════════════════
-  // An authenticated beta user request. Routing/config only: the same job
-  // table, the same 5-credit charge, the same refund rules as before — the
-  // research itself is the unchanged V2 pipeline below.
+  // The server selects the task, transport, cost and evidence policy before starting work.
   if (!isSmoke) {
     if (!authHeader.startsWith("Bearer ")) return json({ error: "unauthorized" }, 401);
     const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
@@ -1965,6 +2131,11 @@ async function handleRequest(req: Request): Promise<Response> {
     const { data: userData } = await (userClient as any).auth.getUser();
     const user = userData?.user as { id: string } | undefined;
     if (!user) return json({ error: "unauthorized" }, 401);
+    if (body.action === "restore_message") {
+      if (typeof body.job_id !== "string") return json({ error: "invalid_job" }, 400);
+      const id = await recoverAssistantMessage(admin, body.job_id, user.id);
+      return json({ ok: !!id, response_message_id: id }, id ? 200 : 404);
+    }
     if (question.length < (typeof body.conversation_id === "string" ? 2 : 5)) return json({ error: "question_required" }, 400);
 
     // Academic Writing body chapter: same job table, same refund rules, same
@@ -1986,12 +2157,7 @@ async function handleRequest(req: Request): Promise<Response> {
     }
     // Source search: same V2 agent + evidence + verification, terminating in
     // the Source Renderer. Priced below full research (no drafter phase).
-    const sourceSearch = body.mode === "source_search";
-    const creditCost = academicContext
-      ? ACADEMIC_CHAPTER_CREDIT_COST
-      : sourceSearch
-      ? SOURCE_SEARCH_CREDIT_COST
-      : RESEARCH_CREDIT_COST;
+    let sourceSearch = body.mode === "source_search";
     const footnoteOffset = Number.isFinite(body.footnote_offset)
       ? Math.max(0, Math.floor(Number(body.footnote_offset)))
       : 0;
@@ -2008,51 +2174,70 @@ async function handleRequest(req: Request): Promise<Response> {
     // Idempotency: a retried submit reattaches to the same job, never charges twice.
     const { data: existing } = await admin
       .from("legal_research_jobs")
-      .select("id, status")
+      .select("id, status, question, trigger_message_id, conversation_id")
       .eq("user_id", user.id)
       .eq("client_request_id", clientRequestId)
       .maybeSingle();
     if (existing?.id) {
+      if (existing.question !== question || existing.trigger_message_id !== (body.trigger_message_id ?? null) ||
+        existing.conversation_id !== (body.conversation_id ?? null)) {
+        return json({ error: "request_conflict" }, 409);
+      }
+      if (existing.conversation_id && ["done", "awaiting_user", "error"].includes(existing.status)) {
+        await recoverAssistantMessage(admin, existing.id, user.id);
+      }
       return json({ ok: true, job_id: existing.id, status: existing.status, reused: true }, 202);
     }
 
-    // Attachments travel with the same authenticated request the client
-    // already sends; only the destination function changed. Ownership is
-    // validated at extraction time against this user's storage prefix.
-    const rawAttachments = Array.isArray(body.attachments) ? body.attachments : [];
-    const attachmentInputs = rawAttachments
-      .filter((a): a is Record<string, unknown> => !!a && typeof a === "object")
-      .map((a) => ({
-        storage_path: String(a.storage_path ?? ""),
-        file_name: String(a.file_name ?? ""),
-        mime_type: String(a.mime_type ?? ""),
-        size: typeof a.size === "number" ? a.size : undefined,
-      }))
-      .filter((a) => a.storage_path && a.file_name)
-      .slice(0, 5);
-
-    const conv = await loadOwnedConversationContext(userClient, body.conversation_id);
+    const submitted = ownedAttachments(body.attachments, user.id);
+    if (!submitted) return json({ error: "invalid_attachments" }, 400);
+    const conv = await loadOwnedConversationContext(
+      userClient, body.conversation_id, body.trigger_message_id, user.id, question,
+    );
+    if (conv.error) return json({ error: conv.error }, conv.error === "conversation_read_failed" ? 503 : 400);
     const triggerMessageId = conv.conversationId && typeof body.trigger_message_id === "string"
-      ? body.trigger_message_id
-      : null;
+      ? body.trigger_message_id : null;
+    const current = conv.triggerAttachments.length ? conv.triggerAttachments : submitted;
+    if (conv.triggerAttachments.length && submitted.length &&
+      (current.length !== submitted.length || current.some((a, i) => a.storage_path !== submitted[i].storage_path))) {
+      return json({ error: "trigger_attachments_mismatch" }, 409);
+    }
+    // Server enrollment only. Explicit legacy modes retain their current semantics.
+    const pilot = !!conv.conversationId && !sourceSearch && !academicContext &&
+      plannerEnabled(user.id, Deno.env.get("V2_TASK_PLANNER_USERS"));
+    const planned = pilot ? await planTurn(question, conv, current) : null;
+    if (pilot && !planned) return json({ error: "planning_failed", retryable: true }, 503);
+    const plan = planned?.turn.plan;
+    const attachmentInputs = planned?.turn.attachments ?? current;
     const conversationContext = sourceSearch || academicContext ? null : conv.context;
-    // Classify only the action when needed. All new public research uses the
-    // fixed SOL 6.1 medium policy, including academic and source-search runs.
-    const modelRoute = sourceSearch ? null : await routeModel({
+    if (plan?.kind === "sources" && planned?.turn.action === "research") sourceSearch = true;
+    const creditCost = academicContext ? ACADEMIC_CHAPTER_CREDIT_COST
+      : sourceSearch ? SOURCE_SEARCH_CREDIT_COST : RESEARCH_CREDIT_COST;
+    const modelRoute = planned?.route ?? (sourceSearch ? null : await routeModel({
       question,
       conversation_context: conversationContext,
       has_attachments: attachmentInputs.length > 0,
       academic: !!academicContext,
       allow_direct: !!conv.conversationId,
-    });
+    }));
 
     // ── Direct turns (out_of_scope / chat): no lock, no charge, no research,
     // no verifier, no footnotes. A finished job row carries the reply so the
     // chat's normal job polling picks it up.
     if (modelRoute && modelRoute.action !== "research" && conv.conversationId) {
-      const direct = modelRoute.action === "chat"
-        ? await answerDirectChat({ question, conversation_context: conversationContext })
-        : null;
+      let direct: Partial<DirectChatResult> & { ok: boolean; content: string } | null = null;
+      const editIntake = buildIntake({
+        run_id: crypto.randomUUID(), question, attachments: attachmentInputs, attachment_owner_id: user.id,
+      });
+      if (modelRoute.action === "chat") {
+        direct = planned?.turn.clarification
+          ? { ok: true, content: planned.turn.clarification, ms: 0 }
+          : planned ? await performEdit(admin, editIntake, conv)
+          : await answerDirectChat({ question, conversation_context: conversationContext });
+      }
+      const task_kind = planned?.turn.action === "clarify" || (direct && "needsInput" in direct && direct.needsInput)
+        ? "clarify" : planned?.turn.action === "chat" && direct?.ok ? plan?.kind : undefined;
+      const document_coverage = editIntake.attachment_manifest ? assessDocumentCoverage(editIntake, false) : null;
       const content = modelRoute.action === "out_of_scope"
         ? OUT_OF_SCOPE_REPLY_HE
         : direct?.ok ? direct.content : CHAT_FAILURE_HE;
@@ -2087,21 +2272,50 @@ async function handleRequest(req: Request): Promise<Response> {
         completed_stages: [],
         started_at: now,
         completed_at: now,
-        result: { direct: true, telemetry },
+        result: { direct: true, answer: content, task_kind, document_coverage, telemetry },
       }).select("id").maybeSingle();
       if (djErr || !dj?.id) return json({ error: "job_create_failed", detail: djErr?.message ?? null }, 500);
       await postAssistantMessage(admin, dj.id, {
         kind: "text",
         content,
-        metadata: { direct: true, router_action: modelRoute.action, telemetry },
+        metadata: { direct: true, task_kind, document_coverage, router_action: modelRoute.action },
       });
       return json({ ok: true, job_id: dj.id, status: "done", action: modelRoute.action }, 200);
     }
 
 
+    let betaIntake = buildIntake({
+      ...ORDINARY_RESEARCH_SETTINGS,
+      agent_transport: resolveOrdinaryTransport(),
+      run_id: crypto.randomUUID(),
+      question,
+      model_route: modelRoute,
+      conversation_context: conversationContext,
+      attachment_text: null,
+      attachments: attachmentInputs,
+      attachment_owner_id: user.id,
+      academic_context: academicContext,
+      footnote_offset: footnoteOffset,
+      output_mode: sourceSearch ? "sources" : "answer",
+    });
+
+    if (plan) betaIntake.task_plan = plan;
+    if (plan?.kind === "paper") {
+      // Full-length runs are admin-only while cost and quality are being evaluated.
+      const { data: role } = await admin.from("user_roles").select("role")
+        .eq("user_id", user.id).eq("role", "admin").maybeSingle();
+      if (!role || !academicWritingEnabled()) {
+        return json({ error: "academic_writing_unavailable", message: "כתיבת עבודה מלאה עדיין בשלב ניסוי." }, 503);
+      }
+      const revise = !!plan.edit_section || !!plan.edit_sections?.length || !!plan.order?.length;
+      const previous = revise ? await loadPreviousPaper(admin, user.id, conv.conversationId) : null;
+      if (revise && !canEditPaper(plan, previous)) return json({ error: "paper_revision_not_found" }, 409);
+      betaIntake = startPaper(betaIntake, { previous, conversationId: conv.conversationId });
+    }
+
     // ── Account-level concurrency protection ────────────────────────────
-    // Acquired BEFORE any credit charge: a refused second attempt costs the
-    // user nothing and never reaches a model provider. Answer mode and source
+    // Planning can run before the lock. Only the winner can start research
+    // or reach a credit charge. Answer mode and source
     // search share one lock — both are protected research operations.
     const operationType = academicContext
       ? "academic_chapter"
@@ -2158,25 +2372,11 @@ async function handleRequest(req: Request): Promise<Response> {
     // A replayed debit is not authority to start another provider execution
     // or to attest a failure for the earlier attempt.
     if (cr.replayed === true) {
+      await releaseLockNow("request_already_consumed");
       return json({ error: "REQUEST_ALREADY_CONSUMED", refunded: false, retryable: false }, 409);
     }
     // Admin accounts record a zero-delta consume; those are never refunded.
     const creditRequestId = cr.admin ? null : clientRequestId;
-
-    const betaIntake = buildIntake({
-      ...ORDINARY_RESEARCH_SETTINGS,
-      agent_transport: resolveOrdinaryTransport(),
-      run_id: crypto.randomUUID(),
-      question,
-      model_route: modelRoute,
-      conversation_context: conversationContext,
-      attachment_text: null,
-      attachments: attachmentInputs,
-      attachment_owner_id: user.id,
-      academic_context: academicContext,
-      footnote_offset: footnoteOffset,
-      output_mode: sourceSearch ? "sources" : "answer",
-    });
 
     const { data: jobRow, error: jobErr } = await admin
       .from("legal_research_jobs")
@@ -2213,7 +2413,7 @@ async function handleRequest(req: Request): Promise<Response> {
       credit_request_id: creditRequestId,
       operation_id: lockOperationId,
     };
-    await admin.from("v2_eval_runs").insert({
+    const { error: initError } = await admin.from("v2_eval_runs").insert({
       run_id: betaIntake.run_id,
       label: academicContext
         ? "beta_academic_chapter"
@@ -2223,6 +2423,11 @@ async function handleRequest(req: Request): Promise<Response> {
       question: betaIntake.question,
       status: "running",
     });
+    if (initError) {
+      // No research worker has been launched. Finish this job and release the account lock.
+      const terminal = await finishJobError(admin, job, "run_initialization_failed", true);
+      return json({ error: "run_initialization_failed", job_id: job.id, refunded: terminal.refunded }, 503);
+    }
     const betaTask = driveRun(
       admin,
       betaIntake,
@@ -2242,11 +2447,11 @@ async function handleRequest(req: Request): Promise<Response> {
   if (resumeRunId) {
     const { data: row } = await admin
       .from("v2_eval_runs")
-      .select("id, run_id, status, agent_state")
+      .select("id, run_id, status, agent_state, last_beat_at")
       .eq("run_id", resumeRunId)
       .maybeSingle();
     let saved = (row?.agent_state ?? null) as
-      | { resume: ResumeState; intake: Intake; job?: BetaJob | null; stage?: ProgressStage | null }
+      | { resume: ResumeState | null; intake: Intake; job?: BetaJob | null; stage?: ProgressStage | null; paper_handoff?: string }
       | null;
     if (!row || !saved) return json({ error: "resume_state_not_found" }, 404);
     if (isDirectPilotState(saved)) {
@@ -2274,16 +2479,42 @@ async function handleRequest(req: Request): Promise<Response> {
       if (directProviderConfigError(saved.intake.agent_direct_provider!, saved.intake.agent_model ?? "", saved.intake.agent_reasoning_effort)) {
         return json({ error: "invalid_direct_provider" }, 409);
       }
+    } else if (saved.intake?.paper) {
+      const paper = saved.intake.paper;
+      const beat = Date.parse(row.last_beat_at ?? "");
+      const stale = row.status === "running" && Number.isFinite(beat) &&
+        Date.now() - beat >= RESUME_WATCHDOG.STALE_MS;
+      if ((row.status !== "paused" && !stale) || !saved.job || saved.job.user_id !== paper.document.owner ||
+        paper.document.run_id !== resumeRunId || saved.intake.run_id !== resumeRunId ||
+        (!saved.resume && !isPaperHandoff(saved, resumeRunId))) {
+        return json({ error: "paper_resume_unavailable" }, 409);
+      }
+      // A paused handoff is a single-use claim. A dead worker's mid-chapter
+      // checkpoint may also be claimed, but only if its beat is still stale.
+      let query = admin.from("v2_eval_runs").update({
+        status: "running", last_beat_at: new Date().toISOString(), watchdog_claimed_at: null,
+      }).eq("run_id", resumeRunId).eq("status", row.status).eq("last_beat_at", row.last_beat_at);
+      if (saved.paper_handoff) query = query.eq("agent_state->>paper_handoff", saved.paper_handoff);
+      const { data: claimed, error } = await query.select("run_id,agent_state").maybeSingle();
+      if (error || !claimed?.agent_state) return json({ error: "paper_resume_not_claimed" }, 409);
+      saved = claimed.agent_state as typeof saved;
     } else {
-      // Legacy/public recovery semantics are unchanged.
-      if (row.status !== "paused" && row.status !== "running") {
+      // Competing handoffs may both observe a pause. Execute only the winner
+      // and recover an in-flight run solely when its heartbeat really expired.
+      const beat = Date.parse(row.last_beat_at ?? "");
+      if (!saved.resume || (row.status !== "paused" && !(row.status === "running" &&
+        Number.isFinite(beat) && Date.now() - beat >= RESUME_WATCHDOG.STALE_MS))) {
         return json({ error: `not_resumable:${row.status}` }, 409);
       }
-      await admin.from("v2_eval_runs").update({
+      let query = admin.from("v2_eval_runs").update({
         status: "running",
         last_beat_at: new Date().toISOString(),
         watchdog_claimed_at: null,
-      }).eq("run_id", resumeRunId);
+      }).eq("run_id", resumeRunId).eq("status", row.status);
+      query = row.last_beat_at == null ? query.is("last_beat_at", null) : query.eq("last_beat_at", row.last_beat_at);
+      const { data: claimed, error } = await query.select("agent_state").maybeSingle();
+      if (error || !claimed?.agent_state?.resume) return json({ error: "resume_not_claimed" }, 409);
+      saved = claimed.agent_state as typeof saved;
     }
     const task = driveRun(
       admin,
