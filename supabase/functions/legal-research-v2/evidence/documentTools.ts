@@ -1,5 +1,6 @@
 /** Read-only access to this run's owned preloaded text. No storage paths or URLs accepted. */
 import type { EvidenceStore } from "./evidenceStore.ts";
+import { QUOTE_LIMITS } from "./quotable.ts";
 import type { Intake } from "../types.ts";
 import type { ToolSpec } from "../shared/model.ts";
 import type { AttachmentManifestEntry } from "../../_shared/userDocumentsCore.ts";
@@ -18,7 +19,7 @@ export const DOCUMENT_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "read_range",
-    description: "קריאת עמודי PDF או מקטעי Word לפי מספר מ-1. לסקירה מלאה התחל ב-1 ללא end, המשך לפי next עד null. offset הוא ההיסט במקטע שנמסר ב-next.",
+    description: "קריאת עמודי PDF או מקטעי Word לפי מספר מ-1. לסקירה מלאה התחל ב-1 ללא end, המשך לפי next כולל offset עד null. ב־quote_windows מופיעים מזהי ציטוט והיסטים ביחס לתחילת העמוד או המקטע.",
     parameters: schema({ start: unit, end: unit, offset: { type: "integer", minimum: 0 } }, ["start"]),
   },
   {
@@ -32,6 +33,54 @@ const MAX_READ = 16_000;
 const MAX_HITS = 8;
 const positive = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 type Span = [number, number];
+
+interface ReadUnit {
+  unit: number;
+  offset: number;
+  text: string;
+  quote_id?: string;
+  quote_windows?: Array<{ offset: number; end: number; quote_id: string }>;
+}
+
+// These signals rank excerpts for retention only. They never establish a
+// claim, replace document review or determine whether an exception exists.
+const clauseCue = /למרות|על אף|בכפוף|למעט|אלא אם|חריג|יוצא מן הכלל|\b(?:except|unless|notwithstanding|subject to)\b|\d[\d,.]*\s*(?:ימ(?:ים|י)|שעות|חודשים|שנים|ש״ח|[₪%]|\b(?:days?|months?|years?)\b)/iu;
+
+/**
+ * Preserve the complete read text once. Long slices get overlapping references
+ * into it, never an id that appears to cover more than the served excerpt.
+ * Offsets are UTF-16 offsets within the same physical page or Word segment.
+ */
+function indexReadUnits(units: ReadUnit[], id: string, store: EvidenceStore) {
+  const candidates: Array<{ u: ReadUnit; lo: number; hi: number; focus: boolean }> = [];
+  for (const u of units) {
+    for (let lo = 0; lo < u.text.length;) {
+      let hi = Math.min(u.text.length, lo + QUOTE_LIMITS.MAX_CHARS);
+      if (hi < u.text.length && /[\uD800-\uDBFF]/.test(u.text[hi - 1])) hi--;
+      candidates.push({ u, lo, hi, focus: clauseCue.test(u.text.slice(lo, hi)) });
+      if (hi === u.text.length) break;
+      lo = hi - 120;
+      if (/[\uDC00-\uDFFF]/.test(u.text[lo])) lo--;
+    }
+  }
+  // Bound new references even for a 16k-character slice. Favor operative
+  // passages and direct hits over boilerplate. Missing spans can be located
+  // with find_in_document without re-reading a whole page.
+  const picked = candidates.sort((a, b) => Number(b.focus) - Number(a.focus))
+    .slice(0, QUOTE_LIMITS.MAX_KEPT)
+    .sort((a, b) => a.u.unit - b.u.unit || a.lo - b.lo);
+  for (const { u, lo, hi, focus } of picked) {
+    const [q] = store.serveQuotes(id, [u.text.slice(lo, hi)], undefined, focus);
+    if (!q) continue;
+    if (lo === 0 && hi === u.text.length) u.quote_id = q.quote_id;
+    else (u.quote_windows ??= []).push({ offset: u.offset + lo, end: u.offset + hi, quote_id: q.quote_id });
+  }
+  // Do not advertise evicted references when a prior search has protected slots.
+  for (const u of units) {
+    if (u.quote_id && !store.quote(u.quote_id)) delete u.quote_id;
+    if (u.quote_windows) u.quote_windows = u.quote_windows.filter(w => !!store.quote(w.quote_id));
+  }
+}
 
 /** Merge only literal text spans delivered by read_range; a map or snippet is not a review. */
 function markRange(entry: AttachmentManifestEntry, n: number, start: number, end: number, length: number) {
@@ -92,7 +141,7 @@ export function runDocumentTool(
         if (hits.length === MAX_HITS) continue;
         const offset = Math.max(0, i - 300);
         const excerpt = body.slice(offset, i + query.length + 300);
-        const [quote] = store.serveQuotes(id, [excerpt]);
+        const [quote] = store.serveQuotes(id, [excerpt], undefined, true);
         hits.push({ unit: page, offset, text: excerpt, quote_id: quote?.quote_id });
       }
     }
@@ -105,7 +154,7 @@ export function runDocumentTool(
   if (!positive(start) || !positive(stop) || start > stop || typeof offset !== "number" ||
     !Number.isSafeInteger(offset) || offset < 0 || (offset > 0 && !pages.some((p) =>
       p.page === start && offset < p.end - p.start))) return { ...meta, error: "invalid_range" };
-  const units = [];
+  const units: ReadUnit[] = [];
   let remaining = MAX_READ;
   let next: { start: number; offset: number; end: number } | null = null;
   for (const p of pages) {
@@ -118,10 +167,7 @@ export function runDocumentTool(
     }
     const to = Math.min(length, from + remaining);
     const content = text.slice(p.start + from, p.start + to);
-    // Only advertise ids for complete quote windows. Longer slices can be
-    // cited verbatim, or queried with find_in_document to obtain a quote id.
-    const quote = content.length <= 900 ? store.serveQuotes(id, [content])[0] : undefined;
-    units.push({ unit: p.page, offset: from, text: content, quote_id: quote?.quote_id });
+    units.push({ unit: p.page, offset: from, text: content });
     markRange(entry, p.page, from, to, length);
     remaining -= to - from;
     if (to < length) {
@@ -129,6 +175,7 @@ export function runDocumentTool(
       break;
     }
   }
+  indexReadUnits(units, id, store);
   return {
     ...meta, units, next, reviewed_units: entry.reviewed_units?.length ?? 0,
     ...(units.length ? {} : { error: "no_readable_units_in_range" }),

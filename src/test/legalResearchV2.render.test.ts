@@ -5,7 +5,7 @@ import {
   renderAnswer,
 } from "../../supabase/functions/legal-research-v2/drafting/render";
 import { displayTitleFor } from "../../supabase/functions/legal-research-v2/evidence/evidenceStore";
-import { sanitizeBlocks } from "../../supabase/functions/legal-research-v2/drafting/draft";
+import { applyBlockCoverage, gateAnswerBlocks, sanitizeBlocks } from "../../supabase/functions/legal-research-v2/drafting/draft";
 import type {
   DraftBlock,
   VerifiedEvidencePack,
@@ -77,6 +77,64 @@ describe("deterministic citation renderer", () => {
   it("formats a citation with locator and url, without database suffixes", () => {
     expect(formatCitation({ display_title: "פסק דין כלשהו – נבו", locator: "עמ' 5" }))
       .toBe("פסק דין כלשהו, עמ' 5");
+  });
+});
+
+describe("draft sections after claim verification", () => {
+  it("keeps citations in order and drops titles whose bodies failed either gate", () => {
+    const gate = gateAnswerBlocks([
+      { type: "heading", text: "מסגרת", claim_ids: [] },
+      { type: "paragraph", text: "טענה ראשונה.", claim_ids: ["C1"] },
+      { type: "heading", text: "הצעת תיקון", claim_ids: [] },
+      { type: "paragraph", text: "טענה חלקית.", claim_ids: ["C2"] },
+      { type: "heading", text: "נוסח מאוחד", claim_ids: [] },
+      { type: "list_item", text: "קביעה נוספת.", claim_ids: ["C1"] },
+      { type: "heading", text: "היקף ההכרעה", claim_ids: [] },
+      { type: "list_item", text: "הסבר מאומת.", claim_ids: ["C1"] },
+      { type: "heading", text: "סעיף אחרון", claim_ids: [] },
+    ], pack, ["C1", "C2"]);
+    const checked = applyBlockCoverage(gate, [
+      { block_index: 0, coverage: "framing" },
+      { block_index: 1, coverage: "covered" },
+      { block_index: 2, coverage: "framing" },
+      { block_index: 4, coverage: "framing" },
+      { block_index: 5, coverage: "overclaims" },
+      { block_index: 6, coverage: "framing" },
+      { block_index: 7, coverage: "covered" },
+      { block_index: 8, coverage: "framing" },
+    ]);
+    expect(checked.requires_repair.map(g => g.index)).toEqual([3, 5]);
+    expect(checked.accepted.map(b => b.text)).toEqual([
+      "מסגרת", "טענה ראשונה.", "היקף ההכרעה", "הסבר מאומת.",
+    ]);
+    const out = renderAnswer(checked.accepted, pack, { footnote_offset: 6 });
+    expect(out.answer_markdown).toContain("- הסבר מאומת.⁸");
+    expect(out.footnotes.map(f => f.index)).toEqual([7, 8]);
+    expect(out.invariant_errors).toEqual([]);
+  });
+
+  it("treats even a rejected heading as a boundary without losing the next paragraph", () => {
+    const gate = gateAnswerBlocks([
+      { type: "heading", text: "הבטחה ריקה", claim_ids: [] },
+      { type: "heading", text: "קביעה ללא תמיכה", claim_ids: [] },
+      { type: "paragraph", text: "פסקה עצמאית.", claim_ids: ["C1"] },
+    ], pack, ["C1"]);
+    const checked = applyBlockCoverage(gate, [
+      { block_index: 0, coverage: "framing" },
+      { block_index: 1, coverage: "substantive" },
+      { block_index: 2, coverage: "covered" },
+    ]);
+    expect(checked.accepted.map(b => b.text)).toEqual(["פסקה עצמאית."]);
+    expect(checked.requires_repair.map(g => g.index)).toEqual([1]);
+  });
+
+  it("does not publish a title above only stripped markup in a fallback draft", () => {
+    const result = sanitizeBlocks([
+      { type: "heading", text: "המלצה", source_ids: [] },
+      { type: "paragraph", text: "[^2]", source_ids: [] },
+      { type: "heading", text: "פרק ריק", source_ids: [] },
+    ], pack);
+    expect(result.blocks).toEqual([]);
   });
 });
 

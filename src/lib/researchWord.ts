@@ -1,7 +1,7 @@
 import JSZip from "jszip";
 import { lineDirection } from "@/lib/textDirection";
 import { normalizeAnswerForDisplay } from "@/lib/legalQa/footnoteDisplay";
-import { researchWarnings } from "@/lib/researchPresentation";
+import { researchContent, researchWarnings } from "@/lib/researchPresentation";
 import type { ChatFootnote, MessageRow } from "@/lib/researchConversation";
 
 const w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -62,7 +62,7 @@ export async function researchWordBlob(message: Pick<MessageRow, "content" | "fo
   if (!notes.length && /\[\^\d+\]/.test(message.content)) throw mismatched();
   if (!Number.isSafeInteger(first) || first < 1 || notes.some((n, i) =>
     n.number !== first + i || !noteText(n).trim())) throw mismatched();
-  const content = normalizeAnswerForDisplay(message.content);
+  const content = normalizeAnswerForDisplay(researchContent(message));
   // V2 markers follow punctuation. Keep mathematical exponents (m²) in
   // the text. Retain the older unpunctuated form for legacy answers.
   const punctuated = (content.match(/[.!?,;:״"')\]][⁰¹²³⁴⁵⁶⁷⁸⁹]+/gu)?.length ?? 0) >= notes.length;

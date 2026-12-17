@@ -36,7 +36,10 @@ import { repairCheckpointOption, repairCheckpointFields, ordinaryRepairResumeErr
 import { withOrdinaryReceipts } from "./shared/ordinaryReceipts.ts";
 import { ORDINARY_RESEARCH_SETTINGS, ORDINARY_RESEARCH_MODEL, resolveOrdinaryTransport } from "./shared/ordinaryResearchPolicy.ts";
 import { routeModel, answerDirectChat, OUT_OF_SCOPE_REPLY_HE } from "./beta/modelRouter.ts";
-import { CHAT_FAILURE_HE, ownedAttachments, recoverAssistantMessage } from "./beta/conversation.ts";
+import { applyResearchBudget } from "./beta/researchBudget.ts";
+import { resumeJobAllowed } from "./beta/resumeGuard.ts";
+import { initialResearchHint } from "./beta/documentFocus.ts";
+import { CHAT_FAILURE_HE, ownedAttachments, recoverAssistantMessage, researchFailureMessage } from "./beta/conversation.ts";
 import { preloadReplyDocuments } from "./beta/replyDocuments.ts";
 import { assessDocumentCoverage } from "./evidence/documentTools.ts";
 import { assistantAccess } from "./beta/adminAccess.ts";
@@ -410,6 +413,14 @@ async function runPipeline(
     attachments.attachment_documents_loaded = attachments.attachment_sources_preloaded.length;
   }
 
+  // Never reset policy counters, replay a local lookup or add another user
+  // message when resuming an interrupted tool turn or a paused question.
+  let researchHint: string | undefined;
+  if (!resume && intake.task_plan && !intake.paper) {
+    applyResearchBudget(intake);
+    researchHint = initialResearchHint(intake, store);
+  }
+
   // Egress ledgers are module globals in a reused isolate: a cap or a stop
   // reason from an earlier run must never suppress acquisition in this one.
   // Caps, backoff and the relay host allowlist are untouched.
@@ -463,6 +474,7 @@ async function runPipeline(
     model: agentModel,
     usage,
     priorMessages: prior?.messages,
+    extraUserMessage: researchHint,
     policy: prior?.policy,
     discovered: prior?.discovered,
     commit: prior?.commit,
@@ -1223,6 +1235,8 @@ async function runPipeline(
   });
 
   const telemetry: V2Telemetry & Record<string, unknown> = {
+    research_profile: intake.research_profile ?? "standard",
+    agent_step_ceiling: intake.budgets.max_agent_steps,
     run_id: intake.run_id,
     agent_steps: agent.policy.steps,
     search_calls: agent.policy.search_calls,
@@ -1750,7 +1764,7 @@ async function driveRunInner(
       if (blocked) {
         const terminal = await finishJobError(admin, job, blocked, definitiveGatewayFailure(out as Record<string, unknown>));
         if (!terminal.skipped) {
-          await postAssistantMessage(admin, job.id, { kind: "text", content: CHAT_FAILURE_HE, metadata: { run_id: intake.run_id, failed: true, credits_refunded: terminal.refunded } });
+          await postAssistantMessage(admin, job.id, { kind: "text", content: researchFailureMessage(blocked), metadata: { run_id: intake.run_id, failed: true, credits_refunded: terminal.refunded } });
           await progress.finish();
         }
       } else {
@@ -1793,7 +1807,7 @@ async function driveRunInner(
       // Ordinary direct: refund only a failure proven not sent with no uncertain history.
       const terminal = await finishJobError(admin, job, message, message.startsWith("ordinary_direct_failed:definitive:"));
       if (!terminal.skipped) {
-        await postAssistantMessage(admin, job.id, { kind: "text", content: CHAT_FAILURE_HE, metadata: { run_id: intake.run_id, failed: true, credits_refunded: terminal.refunded } });
+        await postAssistantMessage(admin, job.id, { kind: "text", content: researchFailureMessage(message), metadata: { run_id: intake.run_id, failed: true, credits_refunded: terminal.refunded } });
       }
     }
     // agent_state is never cleared here, so a failed write keeps the checkpoint.
@@ -2193,7 +2207,7 @@ async function handleRequest(req: Request): Promise<Response> {
         existing.conversation_id !== (body.conversation_id ?? null)) {
         return json({ error: "request_conflict" }, 409);
       }
-      if (existing.conversation_id && ["done", "awaiting_user", "error"].includes(existing.status)) {
+      if (existing.conversation_id && ["done", "awaiting_user", "error", "timed_out"].includes(existing.status)) {
         await recoverAssistantMessage(admin, existing.id, user.id);
       }
       return json({ ok: true, job_id: existing.id, status: existing.status, reused: true }, 202);
@@ -2462,6 +2476,10 @@ async function handleRequest(req: Request): Promise<Response> {
       | { resume: ResumeState | null; intake: Intake; job?: BetaJob | null; stage?: ProgressStage | null; paper_handoff?: string }
       | null;
     if (!row || !saved) return json({ error: "resume_state_not_found" }, 404);
+    if (saved.job && !isDirectPilotState(saved) && (saved.intake?.run_id !== resumeRunId ||
+      !await resumeJobAllowed(admin, saved.job, resumeRunId, row.status, row.last_beat_at))) {
+      return json({ error: "job_resume_unavailable" }, 409);
+    }
     if (isDirectPilotState(saved)) {
       if (directProviderConfigError(saved.intake.agent_direct_provider!, saved.intake.agent_model ?? "", saved.intake.agent_reasoning_effort)) {
         return json({ error: "invalid_direct_provider" }, 409);

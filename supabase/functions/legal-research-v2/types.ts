@@ -84,6 +84,7 @@ export interface Intake {
   /** Server-owned and pinned to the run; never accept these from a request body. */
   task_plan?: import("./beta/taskPlan.ts").TaskPlan;
   paper?: import("./academic/paper.ts").PaperState;
+  research_profile?: import("./beta/researchBudget.ts").ResearchProfile;
   budgets: ToolBudgets;
   /**
    * Persisted Research Agent model. New public runs pin the ordinary policy;

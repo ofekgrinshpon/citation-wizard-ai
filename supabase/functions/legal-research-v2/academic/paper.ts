@@ -279,8 +279,11 @@ export function paperProgress(state: PaperState): string {
   if (state.phase === "outline") return "בדיקת מקורות וגיבוש שאלת המחקר ומתווה העבודה";
   if (state.phase === "assemble") return "עריכת העבודה, בדיקת ההפניות והכנת הביבליוגרפיה";
   const index = state.queue[0];
-  return (state.document.parent_run_id ? "עריכת פרק " : "כתיבת פרק ") +
-    (index + 1) + " מתוך " + state.layout.length + " · " + state.layout[index].title;
+  const title = state.layout[index].title;
+  if (state.document.parent_run_id) return "עריכת הפרק · " + title;
+  // The introduction is normally drafted last, so its ordinal is not progress.
+  const written = state.document.sections.filter(Boolean).length;
+  return "כתיבת הפרק " + title + " · הושלמו " + written + " מתוך " + state.layout.length + " פרקים";
 }
 
 function trustedPack(out: Record<string, unknown>): VerifiedEvidencePack {

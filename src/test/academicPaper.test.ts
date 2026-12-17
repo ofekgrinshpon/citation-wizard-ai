@@ -58,7 +58,9 @@ describe("academic paper controller", () => {
     expect(body.paper?.plan.requirements).toEqual(["התייחסות לשתי הזכויות"]);
     expect(body.paper?.priorNotes).toEqual(["השערה"]);
     expect(paperProgress(body.paper!)).toContain("עמדה חדשה");
+    expect(paperProgress(body.paper!)).toContain("הושלמו 0 מתוך 3");
     const after = advancePaper(roundTrip(body), out("עיקר הדברים")).next!;
+    expect(paperProgress(roundTrip(after).paper!)).toContain("הושלמו 1 מתוך 3");
     expect(after.run_id).toBe(first.run_id);
     expect(after.academic_context?.completed_chapters[0].key_points).toEqual(["עיקר הדברים"]);
     expect(after.academic_context?.chapter.role).toBe("conclusion");

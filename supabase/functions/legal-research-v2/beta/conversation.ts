@@ -17,6 +17,15 @@ export { ownedAttachments } from "./ownedAttachments.ts";
 export const CHAT_FAILURE_HE =
   "לא הצלחתי להשלים את המחקר הפעם בגלל תקלה. אפשר לבדוק את מצב ההרצה לפני ניסיון נוסף.";
 
+export const CHAT_TIMEOUT_HE = "זמן הבדיקה הסתיים לפני שהתקבלה תשובה. אפשר לצמצם את הבקשה או לצרף מקור חלופי.";
+
+export function researchFailureMessage(error: unknown): string {
+  const reason = typeof error === "string" ? error.split(":").at(-1) : null;
+  if (reason === "ordinary_spend_day_cap") return "המחקר נעצר כי תקציב המחקר היומי של השירות אינו מספיק להמשך. אפשר לנסות שוב לאחר חידוש התקציב.";
+  if (reason === "ordinary_spend_run_cap") return "המחקר נעצר במגבלת העלות לבקשה זו. אפשר למקד את השאלה או לפצל אותה לכמה חלקים.";
+  return CHAT_FAILURE_HE;
+}
+
 export const CONVERSATION_CONTEXT_LIMITS = {
   MAX_MESSAGES: 12,
   MESSAGE_CHARS: 1500,
@@ -265,7 +274,7 @@ export async function recoverAssistantMessage(
     // deno-lint-ignore no-explicit-any
     const a = admin as any;
     const { data: job, error } = await a.from("legal_research_jobs")
-      .select("conversation_id,status,response_message_id,result")
+      .select("conversation_id,status,response_message_id,result,error")
       .eq("id", jobId).eq("user_id", userId).maybeSingle();
     if (error || !job?.conversation_id) return null;
     if (job.response_message_id) return job.response_message_id;
@@ -285,9 +294,9 @@ export async function recoverAssistantMessage(
         metadata: { ...metadata, options: c.options ?? [], ask_user: true, clarification_id: result.clarification_id },
       });
     }
-    if (job.status === "error" && result.pipeline_version === "v2") {
+    if (job.status === "timed_out" || (job.status === "error" && result.pipeline_version === "v2")) {
       return await postAssistantMessage(admin, jobId, {
-        kind: "text", content: CHAT_FAILURE_HE,
+        kind: "text", content: job.status === "timed_out" ? CHAT_TIMEOUT_HE : researchFailureMessage(job.error),
         metadata: { ...metadata, failed: true },
       });
     }

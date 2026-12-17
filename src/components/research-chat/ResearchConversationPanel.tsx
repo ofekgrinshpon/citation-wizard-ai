@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { ReLexLogo } from "@/components/ReLexLogo";
 import { useProjects } from "@/hooks/useProjects";
 import { useCredits } from "@/hooks/useCredits";
+import { researchFailureNotice } from "@/lib/researchPresentation";
 import { CREDIT_COSTS } from "@/lib/creditCosts";
 import { InsufficientCreditsDialog } from "@/components/InsufficientCreditsDialog";
 import { toast } from "sonner";
@@ -76,7 +77,7 @@ export function retryableTurn(messages: MessageRow[], job: JobState | null) {
 export function ResearchConversationPanel() {
   const { conversationId } = useParams<{ conversationId?: string }>();
   const navigate = useNavigate();
-  const { currentProject } = useProjects();
+  const { currentProject, loading: projectsLoading } = useProjects();
   const credits = useCredits();
 
   const [conversation, setConversation] = useState<ConversationRow | null>(null);
@@ -118,11 +119,15 @@ export function ResearchConversationPanel() {
 
   /** Reload messages until the job's assistant reply appears (bounded). */
   const settle = useCallback(async (cid: string, j: JobState) => {
+    const timedOut = j.status === "timed_out";
     setSettling(true);
     try {
       for (let i = 0; i < 6; i++) {
         if (convIdRef.current !== cid) return;
-        if (i === 4 && [AWAITING_USER, "done", "error"].includes(j.status)) {
+        // A timed-out job is terminal. Restore its safe notice once even if
+        // the reaper completed without linking a message.
+        if ((timedOut && !j.response_message_id) ||
+            (i === 4 && [AWAITING_USER, "done", "error"].includes(j.status))) {
           // This endpoint only replays a persisted result, never a paid run.
           await restoreAssistantMessage(j.id);
         }
@@ -130,13 +135,14 @@ export function ResearchConversationPanel() {
         if (convIdRef.current !== cid) return;
         setMessages(msgs);
         if (replyLanded(msgs, j)) { setNotice(null); setRetry(null); return; }
+        if (timedOut) break;
         await new Promise((r) => setTimeout(r, 1500));
       }
-      if (convIdRef.current === cid) setNotice(j.status === "done" || j.status === AWAITING_USER
+      if (convIdRef.current === cid) setNotice(researchFailureNotice(j) ?? (j.status === "done" || j.status === AWAITING_USER
         ? "התשובה טרם הופיעה בשיחה. אפשר לרענן את הדף בלי לשלוח שוב."
-        : "הפעולה לא הושלמה. כדאי לבדוק את מצב השיחה לפני שליחה נוספת.");
+        : "הפעולה לא הושלמה. כדאי לבדוק את מצב השיחה לפני שליחה נוספת."));
     } catch {
-      if (convIdRef.current === cid) setNotice("לא הצלחנו לטעון את התשובה. נסו לרענן את השיחה.");
+      if (convIdRef.current === cid) setNotice(researchFailureNotice(j) ?? "לא הצלחנו לטעון את התשובה. נסו לרענן את השיחה.");
     } finally {
       if (convIdRef.current === cid) setSettling(false);
     }
@@ -175,12 +181,15 @@ export function ResearchConversationPanel() {
   // Switching project leaves the open conversation behind: start a fresh chat.
   const projectRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
+    // A deep link can resolve before the initial project list.
+    // Record the first settled project as the baseline, including null.
+    if (projectsLoading) return;
     const pid = currentProject?.id ?? null;
     if (projectRef.current === undefined) { projectRef.current = pid; return; }
     if (projectRef.current === pid) return;
     projectRef.current = pid;
     if (conversationId) navigate("/app");
-  }, [currentProject?.id, conversationId, navigate]);
+  }, [projectsLoading, currentProject?.id, conversationId, navigate]);
 
   // Load the conversation named in the URL (refresh, deep link, sidebar).
   useEffect(() => {
@@ -224,7 +233,7 @@ export function ResearchConversationPanel() {
         setRetry(retryableTurn(msgs, latestJob));
         setNotice("ההודעה נשמרה. אפשר לנסות לשלוח אותה שוב.");
       }
-      else if (latestJob && !replyLanded(msgs, latestJob) && !latestJob.response_message_id) {
+      else if (latestJob && !replyLanded(msgs, latestJob) && (!latestJob.response_message_id || researchFailureNotice(latestJob))) {
         void settle(c.id, latestJob);
       }
     })().catch(() => {
@@ -360,6 +369,7 @@ export function ResearchConversationPanel() {
   };
 
   const lastMessage = messages[messages.length - 1];
+  const failure = job?.status === "error" ? researchFailureNotice(job) : null;
 
   return (
     <div className="h-full flex flex-col" dir="rtl">
@@ -420,7 +430,8 @@ export function ResearchConversationPanel() {
         {messages.map((m) => (
           <div key={m.id} data-msg-id={m.id}>
             <ResearchChatMessage
-              message={m}
+              message={failure && m.role === "assistant" && m.job_id === job?.id && m.metadata?.failed === true
+                ? { ...m, content: failure } : m}
               optionsEnabled={awaitingReply && !sending && !settling && m.id === lastMessage?.id}
               onOptionClick={(o) => composerRef.current?.submitOption(o)}
             />

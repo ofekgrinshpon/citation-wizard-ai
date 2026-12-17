@@ -48,11 +48,14 @@ export interface ServedQuote {
   source_id: string;
   /** What the agent was looking for when this excerpt was served. */
   issue?: string;
+  /** Keep a bounded number of private matches available during public research. */
+  document_focus?: boolean;
   text: string;
 }
 
 export const QUOTE_LIMITS = {
   MAX_KEPT: 24,
+  DOCUMENT_FOCUS: 6,
   MAX_CHARS: 900,
   /** Quotes re-surfaced in the rolling research state each turn. */
   STATE_QUOTES: 6,

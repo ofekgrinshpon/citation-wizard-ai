@@ -8,7 +8,7 @@ import { renderAnswerMarkdown } from "@/lib/legalQa/renderAnswerMarkdown";
 import { normalizeAnswerForDisplay } from "@/lib/legalQa/footnoteDisplay";
 import { normalizeHebrewNumberRanges } from "@/lib/hebrewNumberRange";
 import { copyPlainText } from "@/lib/clipboard";
-import { researchWarnings } from "@/lib/researchPresentation";
+import { researchContent, researchWarnings } from "@/lib/researchPresentation";
 import type { MessageRow, ChatFootnote } from "@/lib/researchConversation";
 
 function publicUrl(value?: string | null) {
@@ -142,6 +142,7 @@ export function ResearchChatMessage({
   const footnotes = Array.isArray(message.footnotes) ? message.footnotes : [];
   const options = Array.isArray(message.metadata?.options) ? (message.metadata!.options as string[]) : [];
   const isAnswer = message.kind === "research_answer";
+  const content = isAnswer ? researchContent(message) : message.content;
   const pack = displayPack(message.metadata?.source_pack);
   const sourceOnly = message.metadata?.output_mode === "sources" && !!pack;
   const handleWord = async () => {
@@ -161,7 +162,7 @@ export function ResearchChatMessage({
     const parts: string[] = [];
     const { title, missing } = researchWarnings(message);
     if (title) parts.push(title, ...missing, "");
-    parts.push(normalizeAnswerForDisplay(message.content).trim());
+    parts.push(normalizeAnswerForDisplay(content).trim());
     if (footnotes.length) {
       parts.push("", "הערות שוליים:");
       footnotes.forEach((fn) => parts.push(`${fn.number}. ${footnoteText(fn)}`));
@@ -180,8 +181,8 @@ export function ResearchChatMessage({
         <ReviewDetails message={message} />
         <div className="text-sm text-foreground leading-relaxed whitespace-pre-wrap">
           {isAnswer
-            ? renderAnswerMarkdown(normalizeAnswerForDisplay(message.content))
-            : message.content}
+            ? renderAnswerMarkdown(normalizeAnswerForDisplay(content))
+            : content}
         </div>
         {pack && <div className="mt-3"><SourcePackView pack={pack} /></div>}
         {options.length > 0 && (
@@ -202,7 +203,7 @@ export function ResearchChatMessage({
         )}
         {footnotes.length > 0 && <Footnotes footnotes={footnotes} />}
         {(isAnswer || message.metadata?.task_kind === "edit" || message.metadata?.task_kind === "draft") &&
-          !sourceOnly && !message.metadata?.failed && message.content.trim() && (
+          !sourceOnly && !message.metadata?.failed && content.trim() && (
           <div className="mt-2 flex flex-wrap items-center gap-1">
             <Button variant="ghost" size="sm" className="h-7 gap-1 text-xs text-muted-foreground" onClick={handleCopy}>
               {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}

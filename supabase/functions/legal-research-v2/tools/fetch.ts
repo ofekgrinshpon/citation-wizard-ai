@@ -157,12 +157,12 @@ export async function extractByContentType(
   bytes: Uint8Array,
   execution?: { signal?: AbortSignal; deadlineAt?: number },
 ): Promise<ExtractResult> {
-  if (!runtimeDiagnosticsActive()) return extractByContentTypeInner(url, contentType, bytes, execution);
+  if (!runtimeDiagnosticsActive()) return checkpointSafeExtraction(await extractByContentTypeInner(url, contentType, bytes, execution));
   const started = performance.now();
   runtimeDiagnostic("source_extract_begin", { input_bytes: bytes.length });
   let ok = false, outputChars = 0;
   try {
-    const result = await extractByContentTypeInner(url, contentType, bytes, execution);
+    const result = checkpointSafeExtraction(await extractByContentTypeInner(url, contentType, bytes, execution));
     ok = !result.error; outputChars = result.text.length;
     return result;
   } finally {
@@ -170,12 +170,30 @@ export async function extractByContentType(
   }
 }
 
+// All extraction paths, including parsed PDF/DOCX text and generated HTML metadata,
+// flow into a JSONB checkpoint. Never silently splice a corrupted body into evidence.
+function containsNul(value: unknown): boolean {
+  if (typeof value === "string") return value.includes("\0");
+  return !!value && typeof value === "object" && Object.values(value).some(containsNul);
+}
+
+function checkpointSafeExtraction(result: ExtractResult): ExtractResult {
+  return containsNul(result) ? { text: "", error: "unsupported_binary_content" } : result;
+}
+
+const OLE_HEADER = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+
 async function extractByContentTypeInner(
   url: string,
   contentType: string,
   bytes: Uint8Array,
   execution?: { signal?: AbortSignal; deadlineAt?: number },
 ): Promise<ExtractResult> {
+  // Some official .doc links are in fact HTML or text. Detect the container by
+  // bytes rather than rejecting their extension or trusting the server's MIME.
+  if (OLE_HEADER.every((byte, i) => bytes[i] === byte)) {
+    return { text: "", error: "unsupported_ole_document" };
+  }
   const ct = contentType.toLowerCase();
   const isPdf = ct.includes("pdf") || /\.pdf(\?|$)/i.test(url) ||
     (bytes.length > 4 && bytes[0] === 0x25 && bytes[1] === 0x50);
@@ -225,6 +243,8 @@ async function extractByContentTypeInner(
   try {
   const decoded = decodeResponseText(bytes, contentType);
   const raw = decoded.text;
+  // Reject binary fallthrough before HTML parsing, including mislabeled files.
+  if (raw.includes("\0")) return { text: "", error: "unsupported_binary_content" };
   const decode = {
     charset_declared: decoded.charset_declared,
     charset_used: decoded.charset_used,
@@ -307,7 +327,7 @@ export interface FetchInput {
 
 export interface FetchOutput {
   ok: boolean;
-  /** Internal accounting: HTTP budget was checked/debited inside this call. */
+  /** Caller must not debit the HTTP budget again, including explicit zero-attempt outcomes. */
   fetch_budget_accounted?: boolean;
   /** Base acquisition plus its possible 504 retry; excludes existing landing follow-ups. */
   http_attempts?: number;
@@ -328,7 +348,7 @@ export interface FetchOutput {
    * research memo must be copied from here, character for character.
    */
   exact_source_text?: Array<{ quote_id: string; text: string }>;
-  /** True when the body was already in the evidence store (no new HTTP call). */
+  /** Served from a cached body or cached failure without a new HTTP call. */
   deduped?: boolean;
   already_read?: boolean;
   instruction?: string;
@@ -415,11 +435,23 @@ export interface FetchOutput {
   error?: string;
 }
 
+// A failed URL is cached to prevent a duplicate request. It has no readable
+// body, even if the next call addresses its source ID directly.
+function cachedFetchFailure(src: EvidenceSource): FetchOutput {
+  return {
+    ok: false, error: src.fetch_error ?? src.not_document_reason ?? "fetch_failed",
+    source_id: src.source_id, deduped: true, dead_path: true, no_new_evidence: true,
+    http_attempts: 0, fetch_budget_accounted: true,
+    instruction: "הקריאה במקור נכשלה ואין מסמך קריא. בחר מקור חלופי או ציין את הפער.",
+  };
+}
+
 function alreadyReadPayload(
   store: EvidenceStore,
   cached: EvidenceSource,
   input: FetchInput,
 ): FetchOutput {
+  if (cached.fetch_status === "error") return cachedFetchFailure(cached);
   const terms = [
     ...(input.find ?? []),
     ...(input.query ? [input.query] : []),
@@ -429,7 +461,7 @@ function alreadyReadPayload(
   const served = serveExactText(store, cached.source_id, raw, input.query ?? input.locator);
   const windows = served.windows;
   return {
-    ok: cached.fetch_status === "ok",
+    ok: true,
     already_read: true,
     deduped: true,
     source_id: cached.source_id,
@@ -442,12 +474,11 @@ function alreadyReadPayload(
     windows: windows?.length ? windows : undefined,
     exact_source_text: served.exact_source_text,
     text_head: windows?.length ? undefined : cached.extracted_text.slice(0, FETCH_LIMITS.HEAD_CHARS),
-    instruction: cached.fetch_status === "ok" && cached.is_actual_document
+    instruction: cached.is_actual_document
       ? `מקור זה כבר נקרא בריצה זו. אל תביא אותו שוב אלא אם נדרשת הבאה שונה מהותית. לקריאה ממוקדת בתוכו: fetch({source_id, query}).${
         windows?.length ? QUOTE_RULE : ""
       }`
       : `נתיב זה כבר נוסה בריצה זו ולא הניב מסמך קריא (${cached.not_document_reason ?? cached.fetch_error ?? "unusable"}). אל תחזור עליו — פנה למקור רשמי אחר או לנוסח משולב אמין.`,
-    error: cached.fetch_status === "ok" ? undefined : cached.fetch_error,
   };
 }
 
@@ -525,12 +556,28 @@ export function resolveExpectedIdentity(
 export interface FetchOptions {
   corpusOnly?: boolean;
   admin?: SupabaseClient | null;
+  /** Only for a real public read, after local/cached paths and URL policy. */
+  beforePublicFetch?: () => Promise<"start" | "pause" | "skip">;
   /** Caller owns the unchanged base acquisition budget. */
   reserveHttpAttempt?: () => boolean;
   /** Caller owns a separate bounded retry allowance; no callback means no retry. */
   reserveHttpRetry?: () => boolean;
   deadlineAt?: number;
   signal?: AbortSignal;
+}
+
+/** Stop a repeatedly interrupted read without treating it as a successful source. */
+async function checkPublicFetch(opts?: FetchOptions): Promise<FetchOutput | null> {
+  const decision = await opts?.beforePublicFetch?.();
+  if (decision === "pause") {
+    return { ok: false, error: "fetch_checkpoint_failed", http_attempts: 0, fetch_budget_accounted: true };
+  }
+  if (decision !== "skip") return null;
+  return {
+    ok: false, error: "fetch_interrupted_twice", dead_path: true, http_attempts: 0,
+    fetch_budget_accounted: true,
+    instruction: "הקריאה במקור נקטעה פעמיים. בחר מקור חלופי או ציין את הפער. אל תסתמך על תוצאת החיפוש לבדה.",
+  };
 }
 
 export async function runFetch(
@@ -578,6 +625,7 @@ async function runFetchBody(
   if (input.source_id && !input.url && !input.result_id) {
     const src = store.get(input.source_id);
     if (!src) return { ok: false, error: `unknown_source_id:${input.source_id}` };
+    if (src.fetch_status === "error") return cachedFetchFailure(src);
 
     // ── Targeted section retrieval ────────────────────────────────────────
     // A long consolidated statute is not limited to its first text window:
@@ -802,9 +850,9 @@ async function runFetchBody(
 
   // Per-run fetch dedupe: an already-read URL is served from the evidence
   // store and does not consume fetch budget, unless a refetch reason is given.
-  if (!input.refetch_reason?.trim()) {
-    const cached = store.findByUrl(url);
-    if (cached) return clampFetchOutput(alreadyReadPayload(store, cached, input));
+  const cached = store.findByUrl(url);
+  if (cached && (!input.refetch_reason?.trim() || cached.fetch_error === "fetch_interrupted_twice")) {
+    return clampFetchOutput(alreadyReadPayload(store, cached, input));
   }
 
   // ── Same-authority acquisition efficiency ────────────────────────────────
@@ -893,6 +941,24 @@ async function runFetchBody(
   const controller = new AbortController();
   const deadlineAt = Math.min(Date.now() + FETCH_LIMITS.TIMEOUT_MS, opts?.deadlineAt ?? Infinity);
   // An exhausted deadline/cancellation starts no HTTP work and consumes no slot.
+  if (opts?.signal?.aborted || Date.now() >= deadlineAt) {
+    return { ok: false, error: "fetch_deadline_exhausted", fetch_budget_accounted: true, http_attempts: 0 };
+  }
+  const stopped = await checkPublicFetch(opts);
+  if (stopped) {
+    if (stopped.dead_path && !cached) {
+      const reason = "fetch_interrupted_twice";
+      const failed = await store.append({
+        url, title, origin, fetch_status: "error", fetch_error: reason, extracted_text: "",
+        is_actual_document: false, not_document_reason: reason,
+      });
+      if (ledger && authorityKey) {
+        ledger.note(authorityKey, { url, outcome: "failed", reason, at: new Date().toISOString() });
+      }
+      stopped.source_id = failed.source_id;
+    }
+    return stopped;
+  }
   if (opts?.signal?.aborted || Date.now() >= deadlineAt) {
     return { ok: false, error: "fetch_deadline_exhausted", fetch_budget_accounted: true, http_attempts: 0 };
   }
@@ -1404,6 +1470,9 @@ async function continuePdfRead(
   const controller = new AbortController();
   const deadlineAt = Math.min(Date.now() + FETCH_LIMITS.TIMEOUT_MS, opts?.deadlineAt ?? Infinity);
   if (opts?.signal?.aborted || Date.now() >= deadlineAt) return { ok: false, error: "fetch_deadline_exhausted", fetch_budget_accounted: true, http_attempts: 0 };
+  const stopped = await checkPublicFetch(opts);
+  if (stopped) return stopped;
+  if (opts?.signal?.aborted || Date.now() >= deadlineAt) return { ok: false, error: "fetch_deadline_exhausted", fetch_budget_accounted: true, http_attempts: 0 };
   const abort = () => controller.abort();
   opts?.signal?.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(abort, Math.max(0, deadlineAt - Date.now()));
@@ -1429,6 +1498,7 @@ async function continuePdfRead(
       signal: controller.signal,
       deadlineAt,
     });
+    if (cont.text.includes("\0")) return { ok: false, source_id: src.source_id, error: "unsupported_binary_content" };
     if (!cont.text.trim()) {
       return { ok: false, source_id: src.source_id, error: "pdf_continuation_empty" };
     }

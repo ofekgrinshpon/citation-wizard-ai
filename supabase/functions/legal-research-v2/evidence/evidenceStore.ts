@@ -195,6 +195,7 @@ export interface EvidenceStoreJson {
   seq: number;
   sources: EvidenceSource[];
   quotes?: ServedQuote[];
+  quoteSeq?: number;
 }
 
 export class EvidenceStore {
@@ -414,8 +415,8 @@ export class EvidenceStore {
    * payloads; without this the agent would lose the only text it is allowed
    * to quote verbatim, and would reconstruct spans from memory.
    */
-  serveQuotes(source_id: string, windows: string[], issue?: string): ServedQuote[] {
-    return this.serveQuotesWithNovelty(source_id, windows, issue).quotes;
+  serveQuotes(source_id: string, windows: string[], issue?: string, documentFocus = false): ServedQuote[] {
+    return this.serveQuotesWithNovelty(source_id, windows, issue, documentFocus).quotes;
   }
 
   /**
@@ -429,7 +430,9 @@ export class EvidenceStore {
     source_id: string,
     windows: string[],
     issue?: string,
+    documentFocus = false,
   ): { quotes: ServedQuote[]; new_count: number } {
+    const focus = documentFocus && this.get(source_id)?.origin === "user_document";
     const served: ServedQuote[] = [];
     let new_count = 0;
     for (const w of windows) {
@@ -437,17 +440,31 @@ export class EvidenceStore {
       if (text.length < 40) continue;
       const existing = this.quotes.find((q) => q.source_id === source_id && q.text === text);
       if (existing) {
+        if (focus) {
+          existing.document_focus = true;
+          this.quotes.splice(this.quotes.indexOf(existing), 1);
+          this.quotes.push(existing);
+        }
         served.push(existing);
         continue;
       }
       this.quoteSeq += 1;
       const q: ServedQuote = { quote_id: `${source_id}-q${this.quoteSeq}`, source_id, issue, text };
+      if (focus) q.document_focus = true;
       this.quotes.push(q);
       served.push(q);
       new_count += 1;
     }
     if (this.quotes.length > QUOTE_LIMITS.MAX_KEPT) {
-      this.quotes = this.quotes.slice(this.quotes.length - QUOTE_LIMITS.MAX_KEPT);
+      // A public fetch can otherwise remove the very clause under review.
+      // Reserve only a few slots, keeping the remaining FIFO order intact.
+      const protectedQuotes = new Set(this.quotes.filter(q => q.document_focus).slice(-QUOTE_LIMITS.DOCUMENT_FOCUS));
+      let excess = this.quotes.length - QUOTE_LIMITS.MAX_KEPT;
+      this.quotes = this.quotes.filter(q => {
+        if (excess <= 0 || protectedQuotes.has(q)) return true;
+        excess--;
+        return false;
+      });
     }
     return { quotes: served, new_count };
   }
@@ -472,14 +489,25 @@ export class EvidenceStore {
 
 
   toJSON(): EvidenceStoreJson {
-    return { seq: this.seq, sources: this.all(), quotes: this.quotes };
+    return { seq: this.seq, sources: this.all(), quotes: this.quotes, quoteSeq: this.quoteSeq };
   }
 
   static fromJSON(json: EvidenceStoreJson | null | undefined): EvidenceStore {
     const store = new EvidenceStore();
     store.seq = json?.seq ?? 0;
-    store.quotes = json?.quotes ?? [];
-    store.quoteSeq = store.quotes.length;
+    // Eviction truncates the catalog, not the monotonic id sequence. An
+    // older checkpoint can already contain collisions. Refuse ambiguous ids.
+    const retained = json?.quotes ?? [];
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    store.quoteSeq = Math.max(retained.length, json?.quoteSeq ?? 0);
+    for (const q of retained) {
+      if (seen.has(q.quote_id)) duplicates.add(q.quote_id);
+      seen.add(q.quote_id);
+      const n = Number(/-q(\d+)$/.exec(q.quote_id)?.[1]);
+      if (Number.isSafeInteger(n)) store.quoteSeq = Math.max(store.quoteSeq, n);
+    }
+    store.quotes = retained.filter(q => !duplicates.has(q.quote_id));
     for (const s of json?.sources ?? []) {
       store.sources.set(s.source_id, s);
       if (s.url) store.byUrl.set(normalizeUrlKey(s.url), s.source_id);

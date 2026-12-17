@@ -13,6 +13,23 @@ export interface PendingToolTurn {
   tool_ms: number;
   turn_action: string;
   turn_no_op: boolean;
+  /** Crash recovery for the first unanswered public fetch only, scoped to this turn. */
+  public_fetch?: { call_id: string; attempts: 1 | 2 };
+}
+
+/** Journal a public read before I/O. Never replay model requests or spend on this path. */
+export async function beginPublicFetch(
+  turn: PendingToolTurn, callId: string, save: () => Promise<boolean>,
+): Promise<"start" | "pause" | "skip"> {
+  const previous = turn.public_fetch;
+  if (previous && previous.call_id !== callId) throw new Error("invalid_pending_tool_turn");
+  if (previous?.attempts === 2) return "skip";
+  turn.public_fetch = { call_id: callId, attempts: previous ? 2 : 1 };
+  if (await save()) return "start";
+  // A rejected checkpoint didn't dispatch anything. Keep the prior count.
+  if (previous) turn.public_fetch = previous;
+  else delete turn.public_fetch;
+  return "pause";
 }
 
 /**
@@ -42,5 +59,8 @@ export function pendingToolCalls(
   for (let i = 0; i < results.length; i++) {
     if (results[i].role !== "tool" || results[i].tool_call_id !== calls[i].id) return invalid();
   }
+  const marker = pending.public_fetch;
+  if (marker && (marker.call_id !== calls[results.length]?.id ||
+    calls[results.length]?.name !== "fetch" || (marker.attempts !== 1 && marker.attempts !== 2))) return invalid();
   return calls.slice(results.length);
 }

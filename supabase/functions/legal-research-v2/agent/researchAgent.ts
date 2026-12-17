@@ -106,7 +106,7 @@ import {
   dropPriorStateMessages,
 } from "./contextWindow.ts";
 import { RunTimer } from "../shared/timing.ts";
-import { pendingToolCalls, type PendingToolTurn } from "./pendingToolTurn.ts";
+import { beginPublicFetch, pendingToolCalls, type PendingToolTurn } from "./pendingToolTurn.ts";
 import { normalizeResearchSynthesis } from "../drafting/synthesis.ts";
 
 /**
@@ -1483,6 +1483,8 @@ export async function runResearchAgent(opts: {
         } else if (call.name === "fetch") {
 
           opts.onActivity?.("reading");
+          const fetchTurn: PendingToolTurn = toolTurn;
+          const previousAttempt = fetchTurn.public_fetch;
           let out = await runFetch(
             opts.store,
             discovered,
@@ -1500,13 +1502,25 @@ export async function runResearchAgent(opts: {
               refetch_reason: typeof args.refetch_reason === "string" ? args.refetch_reason : undefined,
             },
             ledger,
-            { admin: opts.admin, deadlineAt, reserveHttpAttempt, reserveHttpRetry, corpusOnly },
+            {
+              admin: opts.admin, deadlineAt, reserveHttpAttempt, reserveHttpRetry, corpusOnly,
+              beforePublicFetch: opts.checkpoint
+                ? () => beginPublicFetch(fetchTurn, call.id, checkpointToolTurn)
+                : undefined,
+            },
           );
           timer.add("fetch", Date.now() - toolStarted);
+          if (out.error === "fetch_checkpoint_failed") {
+            paused = true;
+            break;
+          }
           // The deadline can also expire inside asynchronous preflight, before
           // HTTP starts. Preserve the unanswered call in this race as well.
           if (out.http_attempts === 0 && (out.error === "fetch_deadline_exhausted" ||
             (out.error === "fetch_budget_exhausted" && Date.now() >= deadlineAt))) {
+            // No network activity occurred. An ordinary handoff is not a crashed read.
+            if (previousAttempt) fetchTurn.public_fetch = previousAttempt;
+            else delete fetchTurn.public_fetch;
             paused = true;
             await checkpointToolTurn();
             break;
@@ -1704,7 +1718,7 @@ export async function runResearchAgent(opts: {
           {
             const cand = typeof args.result_id === "string" ? discovered.get(args.result_id) : undefined;
             if (cand?.origin === "perplexity:raw_web") {
-              if (!out.already_read) stats.raw_web_results_fetched += 1;
+              if (!out.already_read && out.http_attempts !== 0) stats.raw_web_results_fetched += 1;
               if (out.authority_binding_withheld || out.error === "unsafe_url_blocked") {
                 stats.raw_web_identity_rejects += 1;
               }
@@ -1714,15 +1728,15 @@ export async function runResearchAgent(opts: {
           payload = out as unknown as Record<string, unknown>;
           summary = out.span_hunting_suppressed
             ? `span_hunt_suppressed ${out.source_id}`
-            : out.already_read
+            : out.ok && out.already_read
             ? `already_read ${out.source_id}`
             : out.ok
             ? `${out.source_id} chars=${out.text_length} document=${out.is_actual_document}`
-            : `failed: ${out.error}`;
+            : `failed: ${out.error ?? (out.section_found === false ? "section_not_found" : "unavailable")}`;
 
-          // A repeated already_read action adds nothing: answer with the smallest
-          // deterministic response and escalate instead of re-sending evidence.
-          if (out.already_read && repeatCount >= 2) {
+          // Compact successful repeats only. A cached failure must never be
+          // presented as a source with readable evidence.
+          if (out.ok && out.already_read && repeatCount >= 2) {
             stats.noop_already_read_suppressed += 1;
             turnNoOp = true;
             payload = minimalAlreadyReadPayload(out.source_id, repeatCount, opts.store);
@@ -1732,7 +1746,7 @@ export async function runResearchAgent(opts: {
           // Re-reading a source that yields nothing more, while an authority the
           // agent opened still has an untried concrete path, is exactly where
           // runs used to stall. Deterministic pointer only — nothing is forced.
-          const sourceSpent = out.already_read ||
+          const sourceSpent = out.already_read || out.dead_path ||
             (out.source_id ? ledger.readState(out.source_id)?.exhausted === true : false) ||
             (typeof args.locator === "string" && ledger.knownMissingLocator(out.source_id ?? "", args.locator));
           if (sourceSpent) {
@@ -1770,9 +1784,9 @@ export async function runResearchAgent(opts: {
           toolTurn.turn_action = turnAction;
           toolTurn.turn_no_op = turnNoOp;
         }
-        // Persist result + evidence + budgets together before any next sibling.
-        // An in-flight HTTP request and a database save are not a transaction;
-        // crash-before-save replay is still possible, as in the prior loop.
+        // Clear the marker only with the corresponding result. A worker lost
+        // before this save can repeat the external read at most once.
+        if (toolTurn && messages.length > messageCountBeforeCall) delete toolTurn.public_fetch;
         if (!memo && !awaitingUser && messages.length > messageCountBeforeCall) {
           if (!await checkpointToolTurn()) paused = true;
         }

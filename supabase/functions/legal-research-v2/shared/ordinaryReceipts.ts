@@ -42,10 +42,34 @@ export function ordinaryReceipts(attempts: unknown): OrdinaryReceipt[] {
   });
 }
 
+/**
+ * Internal, direct model only. Never substitute the reservation or the
+ * no-cache upper bound for usage-based pricing. An incomplete history has
+ * no reliable total. Each sum has its own completeness check.
+ */
+export function directCostSummary(receipts: OrdinaryReceipt[], attempts: number) {
+  const priced = receipts.filter(r => r.usage_complete && r.estimate_complete &&
+    typeof r.settled_upper_usd === "number" && typeof r.estimated_usd === "number");
+  const sum = (key: string, rows: OrdinaryReceipt[]) => {
+    if (!attempts || rows.length !== attempts || !rows.every(r => typeof r[key] === "number")) return null;
+    const usd = rows.reduce((total, r) => total + Number(r[key]), 0);
+    return Number.isFinite(usd) ? Number(usd.toFixed(8)) : null;
+  };
+  return {
+    attempts, priced_attempts: priced.length,
+    estimated_usd: sum("estimated_usd", priced),
+    settled_upper_usd: sum("settled_upper_usd", receipts),
+  };
+}
+
 /** Adds receipts to a terminal result only for runs that made ordinary attempts. */
 export function withOrdinaryReceipts<T extends Record<string, unknown>>(result: T, attempts: unknown): T {
   const receipts = ordinaryReceipts(attempts);
-  return receipts.length || Array.isArray(attempts) && attempts.length
-    ? { ...result, ordinary_direct_receipts: receipts, ordinary_direct_receipts_truncated: Array.isArray(attempts) && attempts.length > MAX_ORDINARY_RECEIPTS }
-    : result;
+  if (!Array.isArray(attempts) || !attempts.length) return result;
+  return {
+    ...result,
+    ordinary_direct_receipts: receipts,
+    ordinary_direct_receipts_truncated: attempts.length > MAX_ORDINARY_RECEIPTS,
+    ordinary_direct_cost: directCostSummary(receipts, attempts.length),
+  };
 }

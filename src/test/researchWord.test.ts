@@ -1,6 +1,7 @@
 // @vitest-environment node
 import JSZip from "jszip";
 import { describe, it, expect } from "vitest";
+import { researchContent, researchWarnings } from "@/lib/researchPresentation";
 import { researchWordBlob } from "@/lib/researchWord";
 
 const paper = {
@@ -63,5 +64,38 @@ describe("research Word export", () => {
     expect(body).toContain("עמוד 17 לא פוענח");
     expect(body.match(/חסר פרק 4/g)).toHaveLength(1);
     expect(body).not.toContain("רשימת מקורות");
+  });
+});
+
+describe("partial review presentation", () => {
+  it("keeps parent sections and page warnings in Word but removes empty peers and internal diagnostics", async () => {
+    const review = {
+      content: "# ממצאים\n\n## תיקון ריק\n\n## עיקרי החוזה\n\nתקופת ההודעה היא 30 ימים.\n\n## סוף ריק",
+      metadata: {
+        completeness_status: "partial",
+        gaps: ["מקור S4 אינו מתאים", "לא נמצא בתשובה מענה מבוסס לדרישה ״בדוק הכול״.",
+          ...Array.from({ length: 25 }, (_, i) => "חסר פרט " + i)],
+        document_coverage: { documents: [{ kind: "pdf", file_name: "contract.pdf", unreadable_units: [17] }] },
+      },
+      used_sources: [], footnotes: [],
+    };
+    const warning = researchWarnings(review);
+    expect(warning.title).toContain("חלקית");
+    expect(warning.missing.join(" ")).toContain("17");
+    expect(warning.missing.join(" ")).not.toMatch(/S4|בדוק הכול/);
+    expect(warning.missing.length).toBeLessThanOrEqual(4);
+    const zip = await JSZip.loadAsync(await (await researchWordBlob(review)).arrayBuffer());
+    const body = await zip.file("word/document.xml")!.async("text");
+    expect(body).toContain("שלא פוענחו 17");
+    expect(body).toContain("ממצאים");
+    expect(body).toContain("עיקרי החוזה");
+    expect(body).not.toMatch(/תיקון ריק|סוף ריק|S4|בדוק הכול/);
+  });
+
+  it("does not discard note anchors or edit a full answer or requested outline", () => {
+    const content = "## כותרת\n\n## הפניה.¹";
+    expect(researchContent({ content, metadata: null })).toBe(content);
+    expect(researchContent({ content, metadata: { completeness_status: "partial", task_kind: "outline" } })).toBe(content);
+    expect(researchContent({ content, metadata: { completeness_status: "partial" } })).toBe("## הפניה.¹");
   });
 });

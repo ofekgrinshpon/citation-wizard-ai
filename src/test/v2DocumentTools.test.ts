@@ -7,6 +7,8 @@ import { extractUserDocuments } from "../../supabase/functions/_shared/userDocum
 import type { Intake } from "../../supabase/functions/legal-research-v2/types";
 import { EvidenceStore } from "../../supabase/functions/legal-research-v2/evidence/evidenceStore";
 import { preloadExtractedDocuments } from "../../supabase/functions/legal-research-v2/evidence/userDocumentSources";
+import { cleanQuotableText, QUOTE_LIMITS } from "../../supabase/functions/legal-research-v2/evidence/quotable";
+import { matchSpan } from "../../supabase/functions/legal-research-v2/verification/spanMatch";
 import { readUploadPdf } from "../../supabase/functions/legal-research-v2/evidence/uploadPdf";
 import {
   assessDocumentCoverage, documentProgress, runDocumentTool,
@@ -161,5 +163,84 @@ describe("owned document review and resume", () => {
     expect(partial.pages.length).toBe(24);
     expect(partial.total_units).toBe(30);
     expect(calls).toEqual([1, 25, 1, 25]);
+  });
+});
+
+type ReadRow = {
+  unit: number;
+  text: string;
+  offset: number;
+  quote_id?: string;
+  quote_windows?: { quote_id: string; offset: number; end: number }[];
+};
+
+describe("document excerpts across reading and public research", () => {
+  it("retains the rule and exception from two long pages through public fetches and resume", async () => {
+    const rule = "סעיף 8. תקופת ההודעה היא 30 ימים, בכפוף לנספח.";
+    const exception = "למרות האמור בסעיף 8, בשנת ההתקשרות הראשונה תקופת ההודעה היא 14 ימים.";
+    const input = Array.from({ length: 20 }, (_, n) => {
+      const head = "עמוד " + (n + 1) + "\n" + (n === 2 ? rule : n === 16 ? exception : "");
+      return head.padEnd(n === 2 ? 943 : n === 16 ? 966 : 897, " תוכן לקריאה.");
+    });
+    const { store, intake, call } = await fixture(make(input));
+    const first = call("read_range", { start: 1 });
+    const second = call("read_range", first.next as Record<string, unknown>);
+    expect(assessDocumentCoverage(intake, true).complete).toBe(true);
+    const rows = [first, second].flatMap(r => r.units as ReadRow[]);
+    const targets = rows.filter(r => r.unit === 3 || r.unit === 17);
+    expect(targets).toHaveLength(2);
+    const refs = targets.map((r, n) => {
+      expect(r.quote_id).toBeUndefined();
+      const ref = r.quote_windows?.find(w => store.quote(w.quote_id)?.text.includes(n ? exception : rule));
+      expect(ref).toBeDefined();
+      return ref!.quote_id;
+    });
+    const excerpts = Array.from({ length: 35 }, (_, i) => "קטע ממקור חיצוני לבדיקת משך שמירת ההפניות " + i);
+    const pub = await store.append({ title: "מקור", origin: "official", url: "https://example.org/legal",
+      fetch_status: "ok", extracted_text: excerpts.join("\n"), is_actual_document: true });
+    for (const sentence of excerpts) store.serveQuotes(pub.source_id, [sentence]);
+    const resumed = EvidenceStore.fromJSON(JSON.parse(JSON.stringify(store.toJSON())));
+    expect(resumed.servedQuotes()).toHaveLength(QUOTE_LIMITS.MAX_KEPT);
+    expect(resumed.quote(refs[0])?.text).toContain(rule);
+    expect(resumed.quote(refs[1])?.text).toContain(exception);
+    expect(matchSpan(input[2], "30").status).toBe("too_short");
+    expect(matchSpan(input[16], "14").status).toBe("too_short");
+  });
+
+  it("uses page-relative offsets, preserves overlapping clauses and keeps coverage partial for offset reads", async () => {
+    const sentence = "חריג מפורש המשנה את מועד מסירת ההודעה בשל נסיבות מיוחדות.";
+    const body = "א".repeat(892) + sentence + "ב".repeat(1024);
+    const { store, intake, call } = await fixture(make([body]));
+    const one = () => (call("read_range", { start: 1, offset: 9 }).units as ReadRow[])[0];
+    const row = one();
+    expect(row.text).toBe(body.slice(9));
+    expect(row.quote_windows?.[0].offset).toBe(9);
+    expect(row.quote_windows?.some(w => store.quote(w.quote_id)?.text.includes(sentence))).toBe(true);
+    for (const w of row.quote_windows!) {
+      const quote = store.quote(w.quote_id)!;
+      expect(w.end - w.offset).toBeLessThanOrEqual(QUOTE_LIMITS.MAX_CHARS);
+      expect(quote.text).toBe(cleanQuotableText(body.slice(w.offset, w.end)));
+      expect(matchSpan(row.text, quote.text).matched).toBe(true);
+    }
+    expect(one().quote_windows).toEqual(row.quote_windows);
+    expect(assessDocumentCoverage(intake, true).complete).toBe(false);
+  });
+
+  it("never reassigns an id when restoring an evicted catalog or resolving legacy collisions", async () => {
+    const { store } = await fixture();
+    const quote = (n: number) => "תוכן ייחודי באורך מספיק לשמירה של קטע במאגר הציטוטים " + n;
+    for (let i = 1; i <= 31; i++) store.serveQuotes("S1", [quote(i)]);
+    const data = JSON.parse(JSON.stringify(store.toJSON()));
+    const restored = EvidenceStore.fromJSON(data);
+    const latest = restored.serveQuotes("S1", [quote(32)])[0];
+    expect(latest.quote_id).toBe("S1-q32");
+    expect(restored.quote(latest.quote_id)?.text).toBe(quote(32));
+    delete data.quoteSeq;
+    const ambiguous = data.quotes[data.quotes.length - 1];
+    data.quotes.push({ ...ambiguous, text: "ambiguous" });
+    const legacy = EvidenceStore.fromJSON(data);
+    expect(legacy.quote(ambiguous.quote_id)).toBeNull();
+    const reloaded = EvidenceStore.fromJSON(legacy.toJSON());
+    expect(reloaded.serveQuotes("S1", [quote(32)])[0].quote_id).toBe("S1-q32");
   });
 });

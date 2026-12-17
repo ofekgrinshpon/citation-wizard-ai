@@ -1,6 +1,8 @@
 /** Pure plan parsing. Model decisions describe work; server policy controls access and billing. */
 import type { AttachmentInput } from "../../_shared/userDocumentsCore.ts";
 
+import { constrainDocumentQuestion, isClauseReading } from "./researchBudget.ts";
+
 const KINDS = ["edit", "draft", "answer", "sources", "review", "paper"] as const;
 type Kind = typeof KINDS[number];
 export interface TaskPlan {
@@ -11,6 +13,7 @@ export interface TaskPlan {
   as_of: string | null;
   document_scope: "none" | "targeted" | "full";
   external_search: boolean;
+  depth?: "brief" | "extended";
   public_terms: string[];
   chapters: string[];
   target_words?: number;
@@ -80,6 +83,8 @@ export function parseTurn(raw: unknown, question: string, current: AttachmentInp
     external_search: external, public_terms: external ? strings(v.public_terms, 12, 70) : [],
     chapters: kind === "paper" ? strings(v.chapters, 8, 140) : [],
   };
+  if (v.depth === "brief" || v.depth === "extended") plan.depth = v.depth;
+  if (v.intent === "perform" && attachments.length === 1) constrainDocumentQuestion(plan, question);
   if (Number.isSafeInteger(v.target_words) && Number(v.target_words) > 0) plan.target_words = Number(v.target_words);
   if (typeof v.word_limit === "string" && ["min", "max", "target"].includes(v.word_limit)) plan.word_limit = v.word_limit as TaskPlan["word_limit"];
   if (typeof v.count_footnotes === "boolean") plan.count_footnotes = v.count_footnotes;
@@ -93,7 +98,7 @@ export function parseTurn(raw: unknown, question: string, current: AttachmentInp
       plan.edit_section = Number(v.edit_section);
     }
   }
-  const needsDocument = !attachments.length && v.document_scope !== "none";
+  const needsDocument = !attachments.length && (v.document_scope !== "none" || isClauseReading(question));
   const needsPermission = !external && !corpus && !attachments.length && !isEdit &&
     !(kind === "paper" && order.length && !plan.edit_section && !plan.edit_sections?.length);
   let action: PlannedTurn["action"] = isEdit && !external && !corpus ? "chat" : "research";
@@ -125,7 +130,9 @@ export function planBrief(plan: TaskPlan): string {
     ...(plan.clarifications?.length ? ["עדכוני המשתמש לבקשה, לפי סדר מסירתם", JSON.stringify(plan.clarifications)] : []),
     "בכל סבב זהה את הפער המהותי הבא וסגור אותו. אם נותר פער, ציין אותו במפורש. אל תסמן השלמה כאשר חסר תוצר.",
     "הפרד בין עובדה במסמך, כלל משפטי, טענה של בעל דין, דעת מיעוט ויישום למקרה. בדוק חריגים ותוקף למועד שהתבקש.",
-    "בציטוט פסיקה זהה החלטה וערכאה, מה נפסק והיכן. חפש גם פסיקה מאוחרת או מבחינה כשנדרש. בחקיקה בדוק תחילה, תיקונים והוראות מעבר.",
+    plan.external_search || plan.search_scope
+      ? "בציטוט פסיקה זהה החלטה וערכאה, מה נפסק והיכן. חפש גם פסיקה מאוחרת או מבחינה כשנדרש. בחקיקה בדוק תחילה, תיקונים והוראות מעבר."
+      : "הסבר מה עולה מהמסמך ללא קביעה על הדין או על תוקף ההסדר. הבא בסיס נפרד לכל הוראה לפני שילובן.",
     plan.search_scope === "corpus" ? "חפש במאגר המקומי בלבד, ללא גישה לרשת." :
     plan.external_search ? "" : "הסתמך רק על הקבצים שסופקו. אין להשתמש במקורות חיצוניים.",
   ].filter(Boolean).join("\n");
