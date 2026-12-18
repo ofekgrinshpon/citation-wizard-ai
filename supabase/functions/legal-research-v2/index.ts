@@ -22,6 +22,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import {
   DEFAULT_BUDGETS,
   type Intake,
+  type VerificationOutcome,
   type SourceFunnelRow,
   type ToolBudgets,
   type V2Telemetry,
@@ -56,10 +57,13 @@ import {
 } from "./evidence/userDocumentSources.ts";
 import {
   type AgentStateJson,
+  type AgentRunResult,
   deserializeAgentState,
   runResearchAgent,
   serializeAgentState,
 } from "./agent/researchAgent.ts";
+import { auditFinalAnswer, improvesFinalAnswer, type FinalAnswerAudit } from "./beta/finalAnswerAudit.ts";
+import { buildCorrectionMessage, correctionBlocker, correctionWindow, usesAnswerReview, type BlockFeedback, type DeliveryChecks } from "./agent/answerCorrection.ts";
 import { buildCoverageRepairMessage, buildRepairMessage } from "./agent/prompt.ts";
 import { verifyMemo, type ExpectedIdentity } from "./verification/verify.ts";
 import {
@@ -323,7 +327,11 @@ async function runPipeline(
   | { ok: true; paused: true; run_id: string; resume: ResumeState; awaiting_user?: AskUserRequest }
 > {
   const resume = opts.resume ?? null;
-  const started = resume?.started_at ?? Date.now();
+  const invocationStart = Date.now();
+  const started = resume?.started_at ?? invocationStart;
+  // A continuation is optional. Do not give it a fresh worker window after
+  // verification. Leave time for verification and saving the final answer.
+  const correctionDeadline = invocationStart + CHUNK.MAX_MS - 15_000;
   const usage = resume?.usage ?? intake.paper?.usage ?? newUsageLedger();
   if (opts.liveUsage) opts.liveUsage.current = usage;
   if (isDirectPilotState({ intake }) && !intake.agent_direct_provider) {
@@ -552,10 +560,14 @@ async function runPipeline(
     statutes: intake.statute_obligations.map((s) => ({ statute: s.statute, section: s.section })),
   };
 
+  // Same policy for interactive answers and internal evaluations. Source packs,
+  // chapter assembly, rollback drafter and pinned provider pilots stay unchanged.
+  const answerReview = usesAnswerReview(intake);
   let repair_cycles = 0;
   let verification = agent.memo
     ? await timer.time("verification_model", () =>
       verifyMemo({
+        allowJoint: answerReview,
         memo: agent.memo!,
         store,
         expected,
@@ -566,10 +578,9 @@ async function runPipeline(
   await heartbeat();
 
   // ── One bounded repair cycle, driven by verification rejections ─────────
-  // Verification strictness is unchanged. The only new judgement is whether
-  // reopening research could plausibly fix the rejection at all: a missing or
-  // unreadable body can be fixed by more research; a span/support failure on a
-  // body that WAS read cannot, and the memo is simply narrowed instead.
+  // This early pass is for evidence that still needs to be acquired. Later,
+  // if the verified answer leaves part of the question unanswered, the agent
+  // may also split or narrow a rejected proposition against material already read.
   const repairDecision = verification
     ? decideResearchRepair(verification, {
       question: intake.question,
@@ -628,6 +639,7 @@ async function runPipeline(
     if (repaired.memo) {
       const reVerified = await timer.time("verification_model", () =>
         verifyMemo({
+          allowJoint: answerReview,
           memo: repaired.memo!,
           store,
           expected,
@@ -783,6 +795,7 @@ async function runPipeline(
       if (repaired.memo) {
         const reVerified = await timer.time("verification_model", () =>
           verifyMemo({
+            allowJoint: answerReview,
             memo: repaired.memo!,
             store,
             expected,
@@ -845,6 +858,7 @@ async function runPipeline(
       // Same body / identity / span / support checks — nothing is loosened.
       const reVerified = await timer.time("verification_model", () =>
         verifyMemo({
+          allowJoint: answerReview,
           memo: fallback.memo!,
           store,
           expected,
@@ -880,227 +894,345 @@ async function runPipeline(
 
   await opts.progress?.advance("writing");
 
-  // ── Draft + deterministic render ────────────────────────────────────────
-  const pack = verification?.pack ?? { claims: [], unsupported_claims: [] };
+  // Both candidate and baseline pass through the exact same checks. Keep
+  // publication state local so a rejected edit cannot change cited evidence.
+  const firstIssueSummary = agent.memo?.issue_summary;
+  const prepareDelivery = async (agent: AgentRunResult, verification: VerificationOutcome | null,
+    advisories: string[], priorReview?: { audit: FinalAnswerAudit; text: string; notes: ReturnType<typeof renderAnswer>["footnotes"] }) => {
+    // ── Draft + deterministic render ────────────────────────────────────────
+    const pack = verification?.pack ?? { claims: [], unsupported_claims: [] };
 
-  // High-level, source-level gap notices. Rejected propositions themselves are
-  // NEVER handed to the drafter — they stay in telemetry.
-  const unresolvedAuthorities = agent.ledger.all()
-    .filter((r) => !r.acquired_source_id)
-    .map((r) => r.authority_key);
-  const unusableSources = store.all()
-    .filter((s) => !(s.fetch_status === "ok" && s.is_actual_document))
-    .map((s) => s.title || s.url || s.source_id);
-  const gapNotices: string[] = [];
-  if (unresolvedAuthorities.length) {
-    gapNotices.push(
-      `לא הושג נוסח קריא עבור: ${unresolvedAuthorities.slice(0, 4).join(", ")}.`,
-    );
-  }
-  if (unusableSources.length) {
-    gapNotices.push(
-      `מקורות שנוסו ולא סיפקו טקסט שמיש: ${unusableSources.slice(0, 3).map((t) => String(t).slice(0, 70)).join("; ")}.`,
-    );
-  }
-  // Verified synthesis projection — computed AFTER verification, accepted
-  // repair, the temporal gate and provenance handling, against the final pack.
-  // `agent.memo` is always the accepted memo (repairs replace `agent` wholesale),
-  // so memo and synthesis can never come from different research states.
-  const synthesisProjection = projectVerifiedSynthesis(agent.memo?.research_synthesis, pack);
-
-  // Agent-owned description of the deliverable. Writing guidance only — it is
-  // never evidence and can never add a claim.
-  const draftingBrief = agent.memo?.drafting_brief ?? null;
-  // The academic guide follows the deliverable, not only the Academic Writing
-  // project: an academic chapter asked for in ordinary research gets it too.
-  const academicRole = intake.academic_context?.chapter.role ?? "body";
-  const academicGuide = intake.academic_context
-    ? {
-      guide: buildAcademicWritingGuide(academicRole),
-      contextBlock: buildProjectContextBlock(intake.academic_context),
+    // High-level, source-level gap notices. Rejected propositions themselves are
+    // NEVER handed to the drafter — they stay in telemetry.
+    const unresolvedAuthorities = agent.ledger.all()
+      .filter((r) => !r.acquired_source_id)
+      .map((r) => r.authority_key);
+    const unusableSources = store.all()
+      .filter((s) => !(s.fetch_status === "ok" && s.is_actual_document))
+      .map((s) => s.title || s.url || s.source_id);
+    const gapNotices: string[] = [];
+    if (unresolvedAuthorities.length) {
+      gapNotices.push(
+        `לא הושג נוסח קריא עבור: ${unresolvedAuthorities.slice(0, 4).join(", ")}.`,
+      );
     }
-    : isAcademicDeliverable(draftingBrief)
-    ? {
-      guide: buildAcademicWritingGuide(academicGuideRole(draftingBrief)),
+    if (unusableSources.length) {
+      gapNotices.push(
+        `מקורות שנוסו ולא סיפקו טקסט שמיש: ${unusableSources.slice(0, 3).map((t) => String(t).slice(0, 70)).join("; ")}.`,
+      );
     }
-    : null;
+    // Verified synthesis projection — computed AFTER verification, accepted
+    // repair, the temporal gate and provenance handling, against the final pack.
+    // `agent.memo` is always the accepted memo (repairs replace `agent` wholesale),
+    // so memo and synthesis can never come from different research states.
+    const synthesisProjection = projectVerifiedSynthesis(agent.memo?.research_synthesis, pack);
 
-  // ═════ Agent-authored answer — production answer path ═══════════════════
-  // The SAME research agent wrote answer_blocks inside its memo. Verification
-  // above is unchanged; here each block is gated against surviving claims and
-  // its citations derive from verified claims only. No separate drafter.
-  let agentAnswerTelemetry: Record<string, unknown> = {
-    agent_authored_answer_enabled: false,
-    separate_drafter_called: true,
-    agent_reasoning_effort: intake.agent_reasoning_effort ?? "medium",
-  };
-  let draft: Awaited<ReturnType<typeof runDrafter>>;
-  let answerValidationIncomplete = false;
-  let applications: [string, string][] = [];
-  let finalCitedClaims: Set<string> | undefined;
-  let resolvedSynthesis: string[] = [];
-  if (intake.agent_authored_answer) {
-    const initialBlocks = agent.memo?.answer_blocks ?? [];
-    const claimGate = gateAnswerBlocks(
-      initialBlocks,
-      pack,
-      (agent.memo?.claims ?? []).map((c) => c.claim_id),
-    );
-    const focused = await reviewVerifiedBlocks({
-      original: claimGate,
-      pack,
-      reviewBases: verification?.review_bases,
-      check: gate => timer.time("verification_model", () =>
-        checkAnswerBlockCoverage({ gate, pack, model: models.verifier, usage,
-          applicationStore: requiresApplication(intake.task_plan) ? store : undefined })),
-    });
-    const { gate: finalGate, review: coverage } = focused;
-    answerValidationIncomplete = !!focused.error;
-    resolvedSynthesis = focused.resolved;
-    const coverageCounts = {
-      covered: coverage.verdicts.filter((v) => v.coverage === "covered").length,
-      overclaims: coverage.verdicts.filter((v) => v.coverage === "overclaims").length,
-      substantive: coverage.verdicts.filter((v) => v.coverage === "substantive").length,
-    };
-    const claimRefs = initialBlocks.reduce((n, b) => n + b.claim_ids.length, 0);
-    const uniqueClaims = new Set(initialBlocks.flatMap((b) => b.claim_ids));
-    const memoClaimSources = new Map(
-      (agent.memo?.claims ?? []).map((c) => [c.claim_id, c.evidence.map((e) => e.source_id)]),
-    );
-    const uniqueSources = new Set<string>();
-    for (const id of uniqueClaims) for (const s of memoClaimSources.get(id) ?? []) uniqueSources.add(s);
-    const finalBlocks = finalGate.accepted;
-    finalCitedClaims = citedClaimIds(finalGate);
-    applications = finalGate.blocks.flatMap(g => g.status === "accepted" && g.application_sources
-      ? [g.application_sources] : []);
-    const repairTriggered = focused.needsReview > 0;
-    draft = {
-      blocks: finalBlocks,
-      dropped_source_ids: [],
-      ...(initialBlocks.length ? {} : { error: "agent_answer_missing" }),
-    } as Awaited<ReturnType<typeof runDrafter>>;
-    agentAnswerTelemetry = {
-      agent_authored_answer_enabled: true,
+    // Agent-owned description of the deliverable. Writing guidance only — it is
+    // never evidence and can never add a claim.
+    const draftingBrief = agent.memo?.drafting_brief ?? null;
+    // The academic guide follows the deliverable, not only the Academic Writing
+    // project: an academic chapter asked for in ordinary research gets it too.
+    const academicRole = intake.academic_context?.chapter.role ?? "body";
+    const academicGuide = intake.academic_context
+      ? {
+        guide: buildAcademicWritingGuide(academicRole),
+        contextBlock: buildProjectContextBlock(intake.academic_context),
+      }
+      : isAcademicDeliverable(draftingBrief)
+      ? {
+        guide: buildAcademicWritingGuide(academicGuideRole(draftingBrief)),
+      }
+      : null;
+
+    // ═════ Agent-authored answer — production answer path ═══════════════════
+    // The SAME research agent wrote answer_blocks inside its memo. Verification
+    // above is unchanged; here each block is gated against surviving claims and
+    // its citations derive from verified claims only. No separate drafter.
+    let agentAnswerTelemetry: Record<string, unknown> = {
+      agent_authored_answer_enabled: false,
+      separate_drafter_called: true,
       agent_reasoning_effort: intake.agent_reasoning_effort ?? "medium",
-      separate_drafter_called: false,
-      agent_answer_blocks_initial: initialBlocks.length,
-      agent_answer_words_initial: agentAnswerWordCount(initialBlocks),
-      agent_answer_claim_refs: claimRefs,
-      agent_answer_unique_claims: uniqueClaims.size,
-      agent_answer_unique_sources: uniqueSources.size,
-      answer_blocks_all_claims_verified: claimGate.blocks.filter((g) => g.status === "accepted").length,
-      answer_blocks_framing_only: claimGate.blocks.filter((g) => g.status === "framing").length,
-      answer_blocks_requiring_repair: focused.needsReview,
-      answer_blocks_clean_first_pass: !repairTriggered,
-      claims_referenced_but_unverified: claimGate.claims_referenced_but_unverified,
-      untrusted_model_source_ids: claimGate.blocks.reduce((n, g) => n + g.untrusted_source_ids.length, 0),
-      agent_answer_repair_triggered: repairTriggered,
-      answer_blocks: initialBlocks.length,
-      answer_blocks_claim_covered: coverageCounts.covered,
-      answer_blocks_overclaiming: coverageCounts.overclaims,
-      answer_blocks_substantive_without_claims: coverageCounts.substantive,
-      framing_blocks: claimGate.blocks.filter((g) => g.status === "framing").length,
-      answer_coverage_checked: coverage.checked,
-      answer_coverage_error: focused.error ?? null,
-      answer_blocks_relinked: focused.relinked,
-      answer_blocks_narrowed: focused.narrowed,
-      answer_blocks_projected: focused.projected,
-      repair_coverage_failures: focused.attempted - focused.narrowed,
-      agent_answer_repair_outcome: !repairTriggered ? null : finalGate.requires_repair.length
-        ? "retained_verified_blocks" : "focused_review",
-      repair_research_calls: 0,
-      repair_blocks_changed: focused.narrowed,
-      repair_words_before: repairTriggered ? agentAnswerWordCount(initialBlocks) : null,
-      repair_words_after: repairTriggered ? agentAnswerWordCount(finalBlocks) : null,
-      repair_removed_claim_refs: [...uniqueClaims].filter(id => !finalCitedClaims!.has(id)).length,
-      blocks_dropped_unverified: finalGate.requires_repair.length,
-      final_verified_claims_used: finalCitedClaims.size,
     };
-  } else {
-    draft = await timer.time("drafting_model", () =>
-      runDrafter({
-        question: intake.question,
+    let draft: Awaited<ReturnType<typeof runDrafter>>;
+    let answerValidationIncomplete = false;
+    const affectedBlocks: BlockFeedback[] = [];
+    let applications: [string, string][] = [];
+    let finalCitedClaims: Set<string> | undefined;
+    let resolvedSynthesis: string[] = [];
+    if (intake.agent_authored_answer) {
+      const initialBlocks = agent.memo?.answer_blocks ?? [];
+      const claimGate = gateAnswerBlocks(
+        initialBlocks,
         pack,
-        synthesis: synthesisProjection.synthesis,
-        model: models.drafter,
-        usage,
-        advisories,
-        gapNotices,
-        brief: draftingBrief,
-        academic: academicGuide,
-      }));
-  }
+        (agent.memo?.claims ?? []).map((c) => c.claim_id),
+      );
+      const focused = await reviewVerifiedBlocks({
+        original: claimGate,
+        pack,
+        reviewBases: verification?.review_bases,
+        check: gate => timer.time("verification_model", () =>
+          checkAnswerBlockCoverage({ gate, pack, model: models.verifier, usage,
+            applicationStore: requiresApplication(intake.task_plan) ? store : undefined })),
+      });
+      const { gate: finalGate, review: coverage } = focused;
+      answerValidationIncomplete = !!focused.error;
+      if (answerReview) for (const g of finalGate.blocks) {
+        const original = initialBlocks[g.index];
+        if (!original || (g.status !== "requires_repair" && g.block.text === original.text)) continue;
+        const verdict = coverage.verdicts.find(v => v.block_index === g.index);
+        affectedBlocks.push({
+          index: g.index, status: g.status === "requires_repair" ? "dropped" : "narrowed",
+          claim_ids: original.claim_ids,
+          reason: g.coverage_issue || (typeof verdict?.reason === "string" && verdict.reason) ||
+            (g.unknown_claim_ids.length ? "unknown_claim" : g.failed_claim_ids.length ? "failed_claim" : "unsupported_text"),
+        });
+      }
+      resolvedSynthesis = focused.resolved;
+      const coverageCounts = {
+        covered: coverage.verdicts.filter((v) => v.coverage === "covered").length,
+        overclaims: coverage.verdicts.filter((v) => v.coverage === "overclaims").length,
+        substantive: coverage.verdicts.filter((v) => v.coverage === "substantive").length,
+      };
+      const claimRefs = initialBlocks.reduce((n, b) => n + b.claim_ids.length, 0);
+      const uniqueClaims = new Set(initialBlocks.flatMap((b) => b.claim_ids));
+      const memoClaimSources = new Map(
+        (agent.memo?.claims ?? []).map((c) => [c.claim_id, c.evidence.map((e) => e.source_id)]),
+      );
+      const uniqueSources = new Set<string>();
+      for (const id of uniqueClaims) for (const s of memoClaimSources.get(id) ?? []) uniqueSources.add(s);
+      const finalBlocks = finalGate.accepted;
+      finalCitedClaims = citedClaimIds(finalGate);
+      applications = finalGate.blocks.flatMap(g => g.status === "accepted" && g.application_sources
+        ? [g.application_sources] : []);
+      const repairTriggered = focused.needsReview > 0;
+      draft = {
+        blocks: finalBlocks,
+        dropped_source_ids: [],
+        ...(initialBlocks.length ? {} : { error: "agent_answer_missing" }),
+      } as Awaited<ReturnType<typeof runDrafter>>;
+      agentAnswerTelemetry = {
+        agent_authored_answer_enabled: true,
+        agent_reasoning_effort: intake.agent_reasoning_effort ?? "medium",
+        separate_drafter_called: false,
+        agent_answer_blocks_initial: initialBlocks.length,
+        agent_answer_words_initial: agentAnswerWordCount(initialBlocks),
+        agent_answer_claim_refs: claimRefs,
+        agent_answer_unique_claims: uniqueClaims.size,
+        agent_answer_unique_sources: uniqueSources.size,
+        answer_blocks_all_claims_verified: claimGate.blocks.filter((g) => g.status === "accepted").length,
+        answer_blocks_framing_only: claimGate.blocks.filter((g) => g.status === "framing").length,
+        answer_blocks_requiring_repair: focused.needsReview,
+        answer_blocks_clean_first_pass: !repairTriggered,
+        claims_referenced_but_unverified: claimGate.claims_referenced_but_unverified,
+        untrusted_model_source_ids: claimGate.blocks.reduce((n, g) => n + g.untrusted_source_ids.length, 0),
+        agent_answer_repair_triggered: repairTriggered,
+        answer_blocks: initialBlocks.length,
+        answer_blocks_claim_covered: coverageCounts.covered,
+        answer_blocks_overclaiming: coverageCounts.overclaims,
+        answer_blocks_substantive_without_claims: coverageCounts.substantive,
+        framing_blocks: claimGate.blocks.filter((g) => g.status === "framing").length,
+        answer_coverage_checked: coverage.checked,
+        answer_coverage_error: focused.error ?? null,
+        answer_blocks_relinked: focused.relinked,
+        answer_blocks_narrowed: focused.narrowed,
+        answer_blocks_projected: focused.projected,
+        repair_coverage_failures: focused.attempted - focused.narrowed,
+        agent_answer_repair_outcome: !repairTriggered ? null : finalGate.requires_repair.length
+          ? "retained_verified_blocks" : "focused_review",
+        repair_research_calls: 0,
+        repair_blocks_changed: focused.narrowed,
+        repair_words_before: repairTriggered ? agentAnswerWordCount(initialBlocks) : null,
+        repair_words_after: repairTriggered ? agentAnswerWordCount(finalBlocks) : null,
+        repair_removed_claim_refs: [...uniqueClaims].filter(id => !finalCitedClaims!.has(id)).length,
+        blocks_dropped_unverified: finalGate.requires_repair.length,
+        final_verified_claims_used: finalCitedClaims.size,
+      };
+    } else {
+      draft = await timer.time("drafting_model", () =>
+        runDrafter({
+          question: intake.question,
+          pack,
+          synthesis: synthesisProjection.synthesis,
+          model: models.drafter,
+          usage,
+          advisories,
+          gapNotices,
+          brief: draftingBrief,
+          academic: academicGuide,
+        }));
+    }
 
-  // Only published claims can discharge obligations or require a disclosure.
-  // The emergency drafter has source IDs but no claim IDs.
-  const draftSources = new Set(draft.blocks.flatMap((b) => b.source_ids));
-  const citedEvidencePack = {
-    ...pack,
-    // The original rejections stay in forensic telemetry. Rebound analysis
-    // contributes no new evidence or authority to the delivered answer.
-    unsupported_claims: pack.unsupported_claims.filter(c => !resolvedSynthesis.includes(c.claim_id)),
-    claims: pack.claims
-      .filter((c) => !finalCitedClaims || finalCitedClaims.has(c.claim_id))
-      .map((c) => ({ ...c, sources: c.sources.filter((s) => draftSources.has(s.source_id)) }))
-      .filter((c) => c.sources.length > 0),
+    // Only published claims can discharge obligations or require a disclosure.
+    // The emergency drafter has source IDs but no claim IDs.
+    const draftSources = new Set(draft.blocks.flatMap((b) => b.source_ids));
+    const citedEvidencePack = {
+      ...pack,
+      // The original rejections stay in forensic telemetry. Rebound analysis
+      // contributes no new evidence or authority to the delivered answer.
+      unsupported_claims: pack.unsupported_claims.filter(c => !resolvedSynthesis.includes(c.claim_id)),
+      claims: pack.claims
+        .filter((c) => !finalCitedClaims || finalCitedClaims.has(c.claim_id))
+        .map((c) => ({ ...c, sources: c.sources.filter((s) => draftSources.has(s.source_id)) }))
+        .filter((c) => c.sources.length > 0),
+    };
+    const gapReport = assessPrimaryGap(citedEvidencePack, store, obligations);
+    const derivative_disclosure_shown = gapReport.derivative.length > 0;
+    const blocks = derivative_disclosure_shown
+      ? [
+        {
+          type: "paragraph" as const,
+          text: buildDerivativeDisclosure(gapReport.derivative),
+          source_ids: [],
+        },
+        ...draft.blocks,
+      ]
+      : draft.blocks;
+    const renderStarted = Date.now();
+    const rendered = renderAnswer(blocks, citedEvidencePack, {
+      footnote_offset: intake.footnote_offset ?? 0,
+    });
+    timer.add("rendering", Date.now() - renderStarted);
+
+    // Evaluate what actually survived verification and rendering. Chapter checks
+    // apply to one section. The whole request is checked again after assembly.
+    const scope = intake.paper && intake.task_plan
+      ? intake.task_plan.requirements.join(" • ") : intake.question;
+    const document_coverage = assessDocumentCoverage(intake, intake.task_plan?.document_scope === "full");
+    const unresolved = agent.memo?.unresolved_questions ?? [];
+    const delivery = intake.task_plan && intake.paper?.phase !== "outline"
+      ? await assessDelivery(intake.task_plan, scope, rendered.answer_markdown, models.verifier, usage,
+        unresolved, document_coverage)
+      : { missing: [], unresolved, limitations: [] };
+    // Review the actual output, never the unfiltered memo. The issue list is
+    // fixed before the agent receives feedback, including in plan-less evals.
+    const reviewStart = { calls: usage.model_calls, input: usage.prompt_tokens, output: usage.completion_tokens };
+    const audit = answerReview && agent.memo && verification
+      ? await timer.time("verification_model", () => auditFinalAnswer({
+        question: scope, text: rendered.answer_markdown, model: models.verifier, usage,
+        requirements: [...(intake.task_plan?.requirements ?? []), ...(intake.audit_clarifications ?? []),
+          ...(intake.task_plan?.clarifications ?? [])],
+        previous: priorReview?.audit, priorText: priorReview?.text,
+        footnotes: rendered.footnotes, priorFootnotes: priorReview?.notes,
+      })) : undefined;
+    const gaps = [...new Set([
+      ...(audit?.status === "unavailable" ? ["לא ניתן היה לוודא שכל חלקי השאלה נענו."]
+        : (audit?.missing ?? []).map(need => "חסר מענה מבוסס לחלק מהשאלה ״" + need + "״.")),
+      ...delivery.missing, ...delivery.unresolved,
+      ...(applicationMissing(intake.task_plan, applications, rendered.cited_source_ids)
+        ? ["לא אומת יישום של הדין על הוראות המסמך באמצעות הפניות לשני המקורות."] : []),
+      ...(document_coverage.notice ? [document_coverage.notice] : []),
+      ...gapReport.unreadable.map((authority) => "לא נקרא המקור הראשוני של " + authority),
+      ...(rendered.invariant_errors.length ? ["לא ניתן היה לאמת את כל ההפניות בתוצר."] : []),
+      ...(answerValidationIncomplete || Number(agentAnswerTelemetry.blocks_dropped_unverified ?? 0) > 0
+        ? ["חלק מהטענות לא קיבלו ביסוס מספיק."] : []),
+    ])];
+    const finalCoverage = verification ? decideResearchRepair({ ...verification, pack: citedEvidencePack }, {
+      question: scope,
+      issue_summary: firstIssueSummary,
+      assess_empty_core_sufficiency: true,
+    }).coverage : undefined;
+    const completeness = assessAnswerCompleteness({
+      memo: agent.memo,
+      pack: citedEvidencePack,
+      coverage: finalCoverage,
+      scopeLimitations: delivery.limitations,
+      requirementsCovered: intake.task_plan || audit ? !gaps.length && document_coverage.complete : undefined,
+      reflectionCompleted: agent.stats.memo_coverage_check_triggered > 0,
+      hasCitedAnswer: rendered.footnotes.length > 0 && draft.blocks.some((b) =>
+        !!b.text?.trim() && b.source_ids.length > 0),
+      answerGaps: gaps.length > 0 || answerValidationIncomplete || !!draft.error ||
+        draft.dropped_source_ids.length > 0 ||
+        Number(agentAnswerTelemetry.blocks_dropped_unverified ?? 0) > 0,
+    });
+
+    const checks: DeliveryChecks = {
+      cited: rendered.footnotes.length, invariantErrors: rendered.invariant_errors.length,
+      unsafe: answerValidationIncomplete || !!draft.error || draft.dropped_source_ids.length > 0,
+      applicationMissing: applicationMissing(intake.task_plan, applications, rendered.cited_source_ids),
+      missing: delivery.missing, unreadable: gapReport.unreadable, derivative: gapReport.derivative,
+      coreGaps: citedEvidencePack.unsupported_claims.filter(c => c.importance === "core").length,
+      scopeComplete: document_coverage.complete, unresolved: delivery.unresolved.length,
+      coreLost: completeness.central_issue_covered === false,
+      dropped: Number(agentAnswerTelemetry.blocks_dropped_unverified ?? 0),
+    };
+    return { pack, draftingBrief, agentAnswerTelemetry, draft, applications, delivery, audit, checks, affectedBlocks, reviewStart,
+      citedEvidencePack, blocks, rendered, document_coverage, gaps, finalCoverage, completeness,
+      unresolvedAuthorities, synthesisProjection, gapReport, derivative_disclosure_shown };
   };
-  gapReport = assessPrimaryGap(citedEvidencePack, store, obligations);
-  const derivative_disclosure_shown = gapReport.derivative.length > 0;
-  const blocks = derivative_disclosure_shown
-    ? [
-      {
-        type: "paragraph" as const,
-        text: buildDerivativeDisclosure(gapReport.derivative),
-        source_ids: [],
-      },
-      ...draft.blocks,
-    ]
-    : draft.blocks;
-  const renderStarted = Date.now();
-  const rendered = renderAnswer(blocks, citedEvidencePack, {
-    footnote_offset: intake.footnote_offset ?? 0,
-  });
-  timer.add("rendering", Date.now() - renderStarted);
 
-
-  // Evaluate what actually survived verification and rendering. Chapter checks
-  // apply to one section. The whole request is checked again after assembly.
-  const scope = intake.paper && intake.task_plan
-    ? intake.task_plan.requirements.join(" • ") : intake.question;
-  const document_coverage = assessDocumentCoverage(intake, intake.task_plan?.document_scope === "full");
-  const unresolved = agent.memo?.unresolved_questions ?? [];
-  const delivery = intake.task_plan && intake.paper?.phase !== "outline"
-    ? await assessDelivery(intake.task_plan, scope, rendered.answer_markdown, models.verifier, usage,
-      unresolved, document_coverage)
-    : { missing: [], unresolved, limitations: [] };
-  const gaps = [...new Set([
-    ...delivery.missing, ...delivery.unresolved,
-    ...(applicationMissing(intake.task_plan, applications, rendered.cited_source_ids)
-      ? ["לא אומת יישום של הדין על הוראות המסמך באמצעות הפניות לשני המקורות."] : []),
-    ...(document_coverage.notice ? [document_coverage.notice] : []),
-    ...gapReport.unreadable.map((authority) => "לא נקרא המקור הראשוני של " + authority),
-    ...(rendered.invariant_errors.length ? ["לא ניתן היה לאמת את כל ההפניות בתוצר."] : []),
-    ...(answerValidationIncomplete || Number(agentAnswerTelemetry.blocks_dropped_unverified ?? 0) > 0
-      ? ["חלק מהטענות לא קיבלו ביסוס מספיק."] : []),
-  ])];
-  const finalCoverage = verification ? decideResearchRepair({ ...verification, pack: citedEvidencePack }, {
-    question: scope,
-    issue_summary: agent.memo?.issue_summary,
-    assess_empty_core_sufficiency: true,
-  }).coverage : undefined;
-  const completeness = assessAnswerCompleteness({
-    memo: agent.memo,
-    pack: citedEvidencePack,
-    coverage: finalCoverage,
-    scopeLimitations: delivery.limitations,
-    requirementsCovered: intake.task_plan ? !gaps.length && document_coverage.complete : undefined,
-    reflectionCompleted: agent.stats.memo_coverage_check_triggered > 0,
-    hasCitedAnswer: rendered.footnotes.length > 0 && draft.blocks.some((b) =>
-      !!b.text?.trim() && b.source_ids.length > 0),
-    answerGaps: gaps.length > 0 || answerValidationIncomplete || !!draft.error ||
-      draft.dropped_source_ids.length > 0 ||
-      Number(agentAnswerTelemetry.blocks_dropped_unverified ?? 0) > 0,
-  });
+  let delivered = await prepareDelivery(agent, verification, advisories);
+  const before = delivered.audit;
+  const reviewStart = delivered.reviewStart;
+  // Never expose rejected text or explanations in beta telemetry.
+  const beforeBlockChanges = delivered.affectedBlocks.map(({ index, status }) => ({ index, status }));
+  const beforeWordCount = agentAnswerWordCount(delivered.draft.blocks);
+  const stepsBeforeReview = agent.policy.steps;
+  const toolCount = () => agent.policy.totalSearchCalls + agent.policy.raw_search_calls +
+    agent.policy.fetch_calls + agent.policy.lookup_calls;
+  const toolsBeforeReview = toolCount();
+  let attempted = false;
+  let outcome = !before ? "not_applicable" : before.status !== "ok" ? "unavailable" :
+    !before.missing.length ? "covered" :
+    agent.error || agent.paused || delivered.checks.unsafe ? "incomplete_validation" : "budget_exhausted";
+  let correctionForensics: ForensicEvidenceRow[] = [];
+  // A single optional feedback turn group, never recursion. Continue the same
+  // run, counters and native pre-dispatch checkpoint. No reset after rejection.
+  if (before?.status === "ok" && before.missing.length && verification && agent.memo &&
+    !agent.error && !agent.paused && !delivered.checks.unsafe) {
+    const turns = correctionWindow(agent.policy, intake.budgets.max_agent_steps);
+    if (turns > 0 && Date.now() >= correctionDeadline) outcome = "time_exhausted";
+    else if (turns > 0) {
+      const feedback = buildCorrectionMessage({
+        answer: delivered.rendered.answer_markdown, missing: before.missing, verification, turns,
+        affectedBlocks: delivered.affectedBlocks,
+        used: new Set(delivered.citedEvidencePack.claims.map(c => c.claim_id)),
+      });
+      attempted = true;
+      await heartbeat();
+      const candidate = await runResearchAgent({
+        allowAskUser: false, answerCorrection: true,
+        ...repairCheckpointOption(intake, (state: AgentStateJson) => saveCheckpoint(state, true)),
+        admin, intake, store, model: agentModel, usage, timer, chunkIndex: chunk_index, heartbeat,
+        priorMessages: agent.messages, extraUserMessage: feedback,
+        policy: agent.policy, discovered: agent.discovered,
+        ledger: agent.ledger, commit: agent.commit, stats: agent.stats,
+        maxStepsThisChunk: turns, deadlineAt: correctionDeadline,
+      });
+      const trace = [...agent.trace, ...candidate.trace];
+      agent = { ...agent, stats: candidate.stats, trace };
+      outcome = candidate.error === "correction_budget_denied" ? "budget_denied" : "no_candidate";
+      if (Date.now() >= correctionDeadline && outcome !== "budget_denied") outcome = "time_exhausted";
+      else if (candidate.memo?.answer_blocks?.length && !candidate.error && !candidate.paused) {
+        const memo = candidate.memo;
+        const verified = await timer.time("verification_model", () => verifyMemo({
+          memo, allowJoint: answerReview, store, expected, model: models.verifier, usage,
+        }));
+        correctionForensics = buildVerificationForensics(memo, verified);
+        const temporal = await timer.time("temporal_model", () => assessTemporalValidity({
+          asOf: intake.task_plan?.as_of ?? undefined, pack: verified.pack, store, model: models.verifier, usage,
+        }));
+        const gated = applyTemporalGate(verified.pack, temporal.assessments);
+        const corrected = { ...verified, pack: annotateProvenance(gated.pack, store, obligations) };
+        const proposed = await prepareDelivery(candidate, corrected, gated.advisories, {
+          audit: before, text: delivered.rendered.answer_markdown, notes: delivered.rendered.footnotes,
+        });
+        const blocked = correctionBlocker(delivered.checks, proposed.checks);
+        if (blocked) outcome = blocked;
+        else if (!proposed.audit || !improvesFinalAnswer(before, proposed.audit)) outcome = "no_improvement";
+        else {
+          agent = { ...candidate, trace };
+          verification = corrected;
+          temporalCounters = { ...temporal.counters, temporal_repairs: temporalCounters.temporal_repairs };
+          delivered = proposed;
+          outcome = "accepted";
+        }
+      }
+    }
+  }
+  const { pack, draftingBrief, agentAnswerTelemetry, draft, applications, delivery, citedEvidencePack,
+    blocks, rendered, document_coverage, gaps, finalCoverage, completeness, unresolvedAuthorities,
+    synthesisProjection, derivative_disclosure_shown } = delivered;
+  gapReport = delivered.gapReport;
 
   // ── Telemetry ───────────────────────────────────────────────────────────
   const citedSet = new Set(rendered.cited_source_ids);
@@ -1269,6 +1401,25 @@ async function runPipeline(
     repair_due_to_central_insufficiency,
     /** Evaluation-only forensic verification chain (never user-facing). */
     verification_forensics: forensics_pre_repair,
+    correction_forensics: correctionForensics,
+    final_answer_review: {
+      status: before?.status ?? "not_applicable", attempted, outcome,
+      issues: before?.items.length ?? 0, blocks_before: beforeBlockChanges,
+      blocks_after: delivered.affectedBlocks.map(({ index, status }) => ({ index, status })),
+      missing_before: before?.status === "ok" ? before.missing.length : null,
+      missing_after: delivered.audit?.status === "ok" ? delivered.audit.missing.length : null,
+      word_count_before: beforeWordCount, word_count_after: draftWordCount,
+      steps: agent.policy.steps - stepsBeforeReview,
+      research_calls: toolCount() - toolsBeforeReview,
+      // Baseline audit plus all correction work, even when the candidate lost.
+      model_calls: usage.model_calls - reviewStart.calls,
+      prompt_tokens: usage.prompt_tokens - reviewStart.input,
+      completion_tokens: usage.completion_tokens - reviewStart.output,
+      final_cited_claim_ids: citedEvidencePack.claims.map(c => c.claim_id),
+    },
+    joint_groups_checked: verification?.counters.joint_groups_checked ?? 0,
+    joint_groups_accepted: verification?.counters.joint_groups_accepted ?? 0,
+    joint_batch_failed: verification?.counters.joint_batch_failed ?? 0,
     verification_forensics_repaired: forensics_repaired,
     /** Research → drafter synthesis handoff (evaluation only, never a quota). */
     memo_synthesis_sections: agent.memo?.research_synthesis?.sections.length ?? 0,

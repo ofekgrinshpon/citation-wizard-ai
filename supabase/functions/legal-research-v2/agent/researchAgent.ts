@@ -1,3 +1,4 @@
+import { EVIDENCE_GUIDANCE, usesAnswerReview } from "./answerCorrection.ts";
 import { ordinaryFailureIsDefinitive } from "../shared/ordinaryDirect.ts";
 import { runtimeDiagnostic, setRuntimeDiagnosticStep } from "../shared/runtimeDiagnostics.ts";
 /**
@@ -610,6 +611,8 @@ export async function runResearchAgent(opts: {
   chunkIndex?: number;
   /** Liveness ping so a long, healthy run is never mistaken for an abandoned one. */
   heartbeat?: () => Promise<void> | void;
+  /** A post-delivery correction uses only leftover turns. Reserve the last one for a fresh memo. */
+  answerCorrection?: boolean;
   /** False for repair re-entries: a repair turn never parks for the user. */
   allowAskUser?: boolean;
   /** Resumed chunk of the SAME run only; repairs never pass it. */
@@ -679,6 +682,7 @@ export async function runResearchAgent(opts: {
         role: "system",
         content: researchSystemPrompt(opts.intake) +
           (opts.intake.agent_authored_answer ? AGENT_AUTHORED_ANSWER_ADDENDUM : "") +
+          (usesAnswerReview(opts.intake) ? EVIDENCE_GUIDANCE : "") +
           (opts.intake.ask_user_enabled ? ASK_USER_GUIDANCE : ""),
       },
       { role: "user", content: buildAgentUserMessage(opts.intake) },
@@ -769,6 +773,7 @@ export async function runResearchAgent(opts: {
       break;
     }
     stepsThisChunk += 1;
+    const submissionOnly = !!opts.answerCorrection && stepsThisChunk >= chunkCap;
     let res: Awaited<ReturnType<typeof chat>>;
     let modelMs: number;
     let contextChars: number;
@@ -827,7 +832,7 @@ export async function runResearchAgent(opts: {
 
       // Research capacity is reserved: once the research phase closes, the memo
       // tool is the ONLY tool the agent can still call.
-      const forceMemo = policy.researchExhausted();
+      const forceMemo = policy.researchExhausted() || submissionOnly;
       // Native routes replay full valid reasoning/tool history (no blind trimming).
       if (replayReasoning && !opts.intake.agent_direct_provider && opts.intake.agent_transport !== "openai_direct") {
         const { dropped_items } = enforceReplayBudget(messages);
@@ -891,6 +896,15 @@ export async function runResearchAgent(opts: {
         if (opts.intake.agent_transport === "openai_direct") {
           // No resend, no gateway fallback. Refund only when proven not sent.
           const definitive = ordinaryFailureIsDefinitive(opts.usage, res);
+          // An optional correction refused *before* dispatch may retain the
+          // verified answer. Never suppress a ledger, transport or replay error.
+          if (opts.answerCorrection && definitive && [
+            "ordinary_spend_run_cap", "ordinary_spend_day_cap", "ordinary_attempt_limit",
+            "ordinary_request_limit", "ordinary_input_count_limit",
+          ].includes(res.error ?? "")) {
+            error = "correction_budget_denied";
+            break;
+          }
           opts.usage.ordinary_direct_failed = true;
           await checkpointToolTurn();
           throw new Error(`ordinary_direct_failed:${definitive ? "definitive" : "uncertain"}:${res.error ?? "model_error"}`);
@@ -1176,7 +1190,7 @@ export async function runResearchAgent(opts: {
           const gateKey = !ledger.memoGateUsed() && candidateMemo?.claims.length
             ? pickMemoAcquisitionTarget(ledger, candidateMemo.claims)
             : null;
-          if (gateKey && canAcquire()) {
+          if (gateKey && !submissionOnly && canAcquire()) {
             ledger.markMemoGateUsed();
             stats.authority_memo_gate_used += 1;
             const acq = await runAcquireAuthority(gateKey, {
@@ -1218,7 +1232,7 @@ export async function runResearchAgent(opts: {
           // (agent_owned_coverage_check_v1). No quota, no forced source use:
           // the agent alone decides whether a requested dimension is missing.
           if (
-            shouldRunCoverageCheck({
+            !opts.answerCorrection && shouldRunCoverageCheck({
               memo: candidateMemo,
               readable: opts.store.readable(),
               alreadyUsed: stats.memo_coverage_check_triggered > 0,
