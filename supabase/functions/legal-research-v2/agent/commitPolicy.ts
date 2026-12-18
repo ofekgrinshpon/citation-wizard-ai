@@ -12,6 +12,7 @@
  * No sufficiency framework, no ranking, no rescue stage.
  */
 
+import { isPrimaryRepresentation } from "../verification/primaryProvenance.ts";
 import type { EvidenceSource, Intake } from "../types.ts";
 
 export interface CommitSignals {
@@ -46,8 +47,9 @@ export interface CommitDirective {
 export function obligationsSatisfied(intake: Intake, readable: EvidenceSource[]): number {
   let n = 0;
   for (const d of intake.docket_obligations) {
-    const num = d.display.match(/\d{1,6}\/\d{2,4}/)?.[0] ?? d.display;
-    if (readable.some((s) => s.identity_fields.dockets.includes(num) || s.extracted_text.includes(num))) n += 1;
+    // Match the final provenance gate. A discovery label or a cited docket
+    // inside another decision must not tell the agent the requested case is in hand.
+    if (readable.some((s) => isPrimaryRepresentation(s, d.display))) n += 1;
   }
   for (const st of intake.statute_obligations) {
     if (

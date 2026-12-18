@@ -106,6 +106,9 @@ import {
   operationInProgressPayload,
   releaseOperationLock,
 } from "../_shared/operationLock.ts";
+import { judgmentReview } from "./agent/judgmentReview.ts";
+import { requiresApplication } from "./beta/taskPlan.ts";
+import { applicationMissing } from "./drafting/application.ts";
 import { runDrafter } from "./drafting/draft.ts";
 import { projectVerifiedSynthesis } from "./drafting/synthesis.ts";
 import { renderAnswer } from "./drafting/render.ts";
@@ -742,6 +745,7 @@ async function runPipeline(
   if (verification && verification.pack.claims.length) {
     const t = await timer.time("temporal_model", () =>
       assessTemporalValidity({
+        asOf: intake.task_plan?.as_of ?? undefined,
         pack: verification!.pack,
         store,
         model: models.verifier,
@@ -787,6 +791,7 @@ async function runPipeline(
           }));
         const reTemporal = await timer.time("temporal_model", () =>
           assessTemporalValidity({
+            asOf: intake.task_plan?.as_of ?? undefined,
             pack: reVerified.pack,
             store,
             model: models.verifier,
@@ -847,7 +852,7 @@ async function runPipeline(
           usage,
         }));
       const reTemporal = await timer.time("temporal_model", () =>
-        assessTemporalValidity({ pack: reVerified.pack, store, model: models.verifier, usage }));
+        assessTemporalValidity({ asOf: intake.task_plan?.as_of ?? undefined, pack: reVerified.pack, store, model: models.verifier, usage }));
       const gated = applyTemporalGate(reVerified.pack, reTemporal.assessments);
       const reGap = assessPrimaryGap(gated.pack, store, obligations);
       if (gated.pack.claims.length >= verification.pack.claims.length &&
@@ -931,6 +936,7 @@ async function runPipeline(
   };
   let draft: Awaited<ReturnType<typeof runDrafter>>;
   let answerValidationIncomplete = false;
+  let applications: [string, string][] = [];
   let finalCitedClaims: Set<string> | undefined;
   let resolvedSynthesis: string[] = [];
   if (intake.agent_authored_answer) {
@@ -945,7 +951,8 @@ async function runPipeline(
       pack,
       reviewBases: verification?.review_bases,
       check: gate => timer.time("verification_model", () =>
-        checkAnswerBlockCoverage({ gate, pack, model: models.verifier, usage })),
+        checkAnswerBlockCoverage({ gate, pack, model: models.verifier, usage,
+          applicationStore: requiresApplication(intake.task_plan) ? store : undefined })),
     });
     const { gate: finalGate, review: coverage } = focused;
     answerValidationIncomplete = !!focused.error;
@@ -964,6 +971,8 @@ async function runPipeline(
     for (const id of uniqueClaims) for (const s of memoClaimSources.get(id) ?? []) uniqueSources.add(s);
     const finalBlocks = finalGate.accepted;
     finalCitedClaims = citedClaimIds(finalGate);
+    applications = finalGate.blocks.flatMap(g => g.status === "accepted" && g.application_sources
+      ? [g.application_sources] : []);
     const repairTriggered = focused.needsReview > 0;
     draft = {
       blocks: finalBlocks,
@@ -1066,6 +1075,8 @@ async function runPipeline(
     : { missing: [], unresolved, limitations: [] };
   const gaps = [...new Set([
     ...delivery.missing, ...delivery.unresolved,
+    ...(applicationMissing(intake.task_plan, applications, rendered.cited_source_ids)
+      ? ["לא אומת יישום של הדין על הוראות המסמך באמצעות הפניות לשני המקורות."] : []),
     ...(document_coverage.notice ? [document_coverage.notice] : []),
     ...gapReport.unreadable.map((authority) => "לא נקרא המקור הראשוני של " + authority),
     ...(rendered.invariant_errors.length ? ["לא ניתן היה לאמת את כל ההפניות בתוצר."] : []),
@@ -1177,6 +1188,8 @@ async function runPipeline(
     lookup_calls: agent.policy.lookup_calls,
     documents_fetched: store.all().length,
     successful_body_reads: store.readable().length,
+    verified_document_applications: applications.length,
+    judgment_review: judgmentReview(store, agent.memo, pack, citedEvidencePack).counts,
     research_claim_count: agent.memo?.claims.length ?? 0,
     verified_claim_count: pack.claims.length,
     unsupported_claim_count: pack.unsupported_claims.length,

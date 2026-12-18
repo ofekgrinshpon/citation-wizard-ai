@@ -111,10 +111,15 @@ describe("commit policy", () => {
     const readable = [
       {
         identity_fields: { dockets: ["1000/92"], statutes: [], sections: [] },
-        extracted_text: "",
+        fetch_status: "ok", is_actual_document: true,
+        extracted_text: 'בבית המשפט העליון\nבג"ץ 1000/92\nלפני כבוד השופטת א\nהעותר פלוני נגד המשיבה אלמונית\nפסק דין\n',
       } as unknown as EvidenceSource,
     ];
     expect(obligationsSatisfied(intake, readable)).toBe(1);
+    for (const extracted_text of [
+      "", 'סיכום בג"ץ 1000/92', readable[0].extracted_text.replace('בג"ץ', 'ע"א'),
+      readable[0].extracted_text.replace('1000/92', '1001/92') + 'ראו גם בג"ץ 1000/92',
+    ]) expect(obligationsSatisfied(intake, [{ ...readable[0], extracted_text }])).toBe(0);
   });
 });
 

@@ -51,6 +51,12 @@ export type BibliographicField =
 
 export interface BibliographicMetadata {
   source_kind?: SourceKind;
+  /** Body-only court caption and, when present, the date from the signature. */
+  judgment?: {
+    court: string;
+    dockets: string[];
+    decision_date?: string;
+  };
   title?: string;
   authors?: string[];
   journal?: string;
@@ -551,7 +557,9 @@ export function inferSourceKind(
     return "statute";
   }
   if (/knesset\.gov\.il/.test(url) && /(law|yesod|huka)/.test(url)) return "statute";
-  if (/\b(בג"?ץ|ע"?א|רע"?א|ע"?פ|בש"?פ|ת"?א|עע"?ם)\s*\d{1,6}\s*\/\s*\d{2,4}/u.test(t)) {
+  // A Hebrew letter does not create a JS word boundary at the start of a
+  // title. Require a leading docket, not a case cited in an article title.
+  if (/^(?:בג["״]?ץ|ר?ע["״]?[אפ]|בש["״]?פ|ת["״]א|עע["״]?[םמ])\s*\d{1,6}(?:\s*\/\s*\d{2,4}|-\d{2}-\d{2})(?!\d)/u.test(t)) {
     return "judgment";
   }
   if (/court\.gov\.il|bailii\.org|supremecourt\.uk|courtlistener\.com/.test(url)) return "judgment";
@@ -572,7 +580,7 @@ export function sanitizeBibliographic(
   if (!meta) return undefined;
   const kind = context.kind ?? meta.source_kind ??
     inferSourceKind({ url: context.url, title: context.title ?? meta.title });
-  const out: BibliographicMetadata = { ...meta };
+  const out: BibliographicMetadata = { ...meta, field_basis: meta.field_basis && { ...meta.field_basis } };
   const dropped = [...(meta.dropped_fields ?? [])];
 
   if (out.title && isGarbageTitleValue(out.title)) {
@@ -606,6 +614,10 @@ export function sanitizeBibliographic(
     }
     if (out.volume) delete out.volume;
     if (out.pages) delete out.pages;
+  }
+  if (kind === "judgment" && out.year && !out.judgment?.decision_date?.endsWith(`.${out.year}`)) {
+    delete out.year;
+    dropped.push("year:unverified_decision_date");
   }
   if (isDiscoveryEndpointUrl(context.url)) {
     // A search endpoint may supply discovery, never a scholarly identity.

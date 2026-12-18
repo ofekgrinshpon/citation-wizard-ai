@@ -29,7 +29,7 @@ export interface CitationInfo {
   display_title: string;
   url?: string;
   locator?: string;
-  /** Structured academic identity, when the source carries one. */
+  /** Structured judgment or academic identity, when the source carries one. */
   bibliographic?: BibliographicMetadata;
 }
 
@@ -41,6 +41,23 @@ export function formatCitation(info: CitationInfo): string {
     url: info.url,
     title: info.display_title,
   });
+  if (safeMeta?.source_kind === "judgment" && safeMeta.judgment && safeMeta.title) {
+    const { court, decision_date, dockets } = safeMeta.judgment;
+    // The claim-specific pinpoint remains independent of the document
+    // identity. A locator can repeat a docket but must not replace the title.
+    let loc = (info.locator ?? "").replace(/\bS\d{1,3}(?:-q\d{1,4})?\b/gu, "").trim();
+    for (const docket of dockets) {
+      if (loc.replaceAll("״", '"').startsWith(docket) && !/\d/u.test(loc[docket.length] ?? "")) {
+        loc = loc.slice(docket.length).trim();
+      }
+      loc = loc.replace(/^[\s,;،.\-–—]+/u, "").trim();
+    }
+    const when = [court, decision_date].filter(Boolean).join(", ");
+    const title = stripInternalIds(safeMeta.title);
+    const citation = loc && loc !== title ? `${title}, ${loc}` : title;
+    // The accessible document link stays on the footnote's own URL field.
+    return normalizeHebrewNumberRanges(`${citation} (${when})`);
+  }
   const academic = formatAcademicCitation(
     safeMeta,
     stripInternalIds((info.display_title ?? "").trim()),

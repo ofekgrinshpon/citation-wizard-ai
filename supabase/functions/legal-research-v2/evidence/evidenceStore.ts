@@ -30,6 +30,7 @@ import type { BibliographicMetadata } from "../shared/bibliographic.ts";
 import { isGarbageMetadataValue } from "../shared/bibliographic.ts";
 import type { AcquisitionStatus, PdfExtractionMeta } from "../types.ts";
 import { cleanQuotableText, QUOTE_LIMITS, type ServedQuote, snapWindow } from "./quotable.ts";
+import { judgmentLocator, judgmentWindows } from "./judgmentPassages.ts";
 import { userDocumentTitle } from "../../_shared/userDocumentsCore.ts";
 
 /** Query-preserving URL key: strips only tracking noise and fragments. */
@@ -175,6 +176,10 @@ export function excerptWindows(
   terms: string[],
   opts: { window?: number; max?: number } = {},
 ): string[] {
+  return judgmentWindows(text, terms, opts) ?? termWindows(text, terms, opts);
+}
+
+function termWindows(text: string, terms: string[], opts: { window?: number; max?: number }): string[] {
   const windowChars = opts.window ?? 1_200;
   const max = opts.max ?? 3;
   const out: string[] = [];
@@ -394,17 +399,23 @@ export class EvidenceStore {
   excerpt(
     source_id: string,
     opts: { query?: string; locator?: string; find?: string[]; maxChars?: number } = {},
-  ): { source_id: string; windows: string[]; from: "query" | "locator" | "head" } | null {
+  ): { source_id: string; windows: string[]; from: "query" | "locator" | "head" | "judgment" } | null {
     const src = this.sources.get(source_id);
     if (!src) return null;
     const maxChars = opts.maxChars ?? 1_200;
+    if (src.origin !== "user_document" && src.is_actual_document) {
+      const ranked = judgmentWindows(src.extracted_text, [
+        ...(opts.find ?? []), ...(opts.query ? [opts.query] : []), ...(opts.locator ? [opts.locator] : []),
+      ], { window: maxChars, locator: judgmentLocator(opts), served: this.servedQuotes(source_id).map(q => q.text) });
+      if (ranked) return { source_id, windows: ranked, from: "judgment" };
+    }
     const terms = [
       ...(opts.find ?? []),
       ...(opts.query ? [opts.query, ...opts.query.split(/\s+/).filter((w) => w.length >= 4)] : []),
       ...(opts.locator ? [opts.locator] : []),
     ];
     if (terms.length) {
-      const windows = excerptWindows(src.extracted_text, terms, { window: maxChars, max: 3 });
+      const windows = termWindows(src.extracted_text, terms, { window: maxChars, max: 3 });
       if (windows.length) {
         return { source_id, windows, from: opts.query ? "query" : "locator" };
       }

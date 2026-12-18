@@ -32,6 +32,7 @@ import {
   pdfUrlFromHtmlMeta,
   sanitizeBibliographic,
 } from "../shared/bibliographic.ts";
+import { judgmentCitationMetadata } from "../shared/judgmentCitation.ts";
 import {
   classifyFetchException,
   classifyHttpStatus,
@@ -58,6 +59,7 @@ import { loadLocalDocument, localAttemptKey } from "./localCorpusBody.ts";
 import { AcquisitionLedger, type AuthorityState, authorityKeyOf } from "./acquisitionLedger.ts";
 import { corroborateAuthority } from "./authorityCorroboration.ts";
 import { locateSection, normalizeSectionToken, sectionMissingInstruction } from "../evidence/sectionLocator.ts";
+import { judgmentIndex, judgmentLocator, judgmentLocatorKey, looksLikeJudgment, type JudgmentRole } from "../evidence/judgmentPassages.ts";
 import { normalizeUrlKey } from "../evidence/evidenceStore.ts";
 import type { ServedQuote } from "../evidence/quotable.ts";
 
@@ -282,6 +284,23 @@ export function readingWindows(text: string, find: string[]): string[] {
   }
 }
 
+interface ExactSourceText {
+  quote_id: string;
+  text: string;
+  role?: JudgmentRole;
+  locator?: string;
+  dissent?: boolean;
+}
+
+function exactSourceText(src: EvidenceSource | null, quotes: ServedQuote[]): ExactSourceText[] {
+  const index = src?.is_actual_document && src.origin !== "user_document" ? judgmentIndex(src.extracted_text) : null;
+  return quotes.map(({ quote_id, text }) => {
+    const passage = index?.forSpan(text);
+    if (!passage) return { quote_id, text };
+    return { quote_id, text, role: passage.role, locator: passage.locator, dissent: passage.dissent };
+  });
+}
+
 /** Register windows as literal quotable text and shape them for the response. */
 export function serveExactText(
   store: EvidenceStore,
@@ -290,7 +309,7 @@ export function serveExactText(
   issue?: string,
 ): {
   windows?: string[];
-  exact_source_text?: Array<{ quote_id: string; text: string }>;
+  exact_source_text?: ExactSourceText[];
   /** How many of the served quotes were new to this run (0 = nothing new). */
   new_quote_count: number;
   served_quote_count: number;
@@ -301,7 +320,7 @@ export function serveExactText(
   if (!served.length) return { windows, new_quote_count: 0, served_quote_count: 0 };
   return {
     windows: served.map((q) => q.text),
-    exact_source_text: served.map((q) => ({ quote_id: q.quote_id, text: q.text })),
+    exact_source_text: exactSourceText(store.get(source_id), served),
     new_quote_count: new_count,
     served_quote_count: served.length,
   };
@@ -335,6 +354,7 @@ export interface FetchOutput {
   http_retry_attempts?: number;
   source_id?: string;
   title?: string;
+  judgment_identity?: BibliographicMetadata["judgment"];
   summary?: string;
   text_length?: number;
   is_actual_document?: boolean;
@@ -347,7 +367,7 @@ export interface FetchOutput {
    * The literal, quotable form of the returned windows. `quoted_span` in the
    * research memo must be copied from here, character for character.
    */
-  exact_source_text?: Array<{ quote_id: string; text: string }>;
+  exact_source_text?: ExactSourceText[];
   /** Served from a cached body or cached failure without a new HTTP call. */
   deduped?: boolean;
   already_read?: boolean;
@@ -457,7 +477,9 @@ function alreadyReadPayload(
     ...(input.query ? [input.query] : []),
     ...(input.locator ? [input.locator] : []),
   ];
-  const raw = terms.length ? readingWindows(cached.extracted_text, terms) : undefined;
+  const raw = isPublicJudgment(cached)
+    ? store.excerpt(cached.source_id, input)?.windows
+    : terms.length ? readingWindows(cached.extracted_text, terms) : undefined;
   const served = serveExactText(store, cached.source_id, raw, input.query ?? input.locator);
   const windows = served.windows;
   return {
@@ -466,6 +488,7 @@ function alreadyReadPayload(
     deduped: true,
     source_id: cached.source_id,
     title: cached.title,
+    judgment_identity: cached.bibliographic?.judgment,
     summary: cached.summary,
     text_length: cached.text_length,
     is_actual_document: cached.is_actual_document,
@@ -495,10 +518,19 @@ export function clampFetchOutput(out: FetchOutput): FetchOutput {
   if (clamped.exact_source_text) {
     clamped.exact_source_text = clamped.exact_source_text
       .slice(0, FETCH_LIMITS.MAX_WINDOWS)
-      .map((q) => ({ quote_id: q.quote_id, text: q.text.slice(0, FETCH_LIMITS.WINDOW_CHARS) }));
+      .map((q) => ({ ...q, text: q.text.slice(0, FETCH_LIMITS.WINDOW_CHARS) }));
   }
   // Last-resort ceiling on the serialized payload.
   let json = JSON.stringify(clamped);
+  // A long judgment can otherwise lose the last paragraph after it has
+  // already been counted as served. First drop only a proven duplicate
+  // copy, preserving all three citable texts and their paragraph labels.
+  const rows = clamped.exact_source_text;
+  if (json.length > FETCH_LIMITS.MAX_RESPONSE_CHARS && rows?.some(q => q.role) &&
+      clamped.windows?.length === rows.length && clamped.windows.every((w, i) => w === rows[i].text)) {
+    const compact = { ...clamped, windows: undefined };
+    if (JSON.stringify(compact).length <= FETCH_LIMITS.MAX_RESPONSE_CHARS) return compact;
+  }
   while (json.length > FETCH_LIMITS.MAX_RESPONSE_CHARS && clamped.windows?.length) {
     clamped.windows = clamped.windows.slice(0, clamped.windows.length - 1);
     if (clamped.exact_source_text?.length) {
@@ -614,6 +646,10 @@ export async function runFetch(
     : out;
 }
 
+function isPublicJudgment(src: EvidenceSource) {
+  return src.origin !== "user_document" && src.is_actual_document && looksLikeJudgment(src.extracted_text);
+}
+
 async function runFetchBody(
   store: EvidenceStore,
   discovered: Map<string, SearchResult>,
@@ -631,8 +667,10 @@ async function runFetchBody(
     // A long consolidated statute is not limited to its first text window:
     // the requested provision is located inside the stored body, and if the
     // body cannot serve it that is said plainly so the agent pivots.
-    const sectionRequest = input.expected_identity?.section ?? input.locator ??
-      (input.want === "relevant_section" ? input.query : undefined);
+    const judgment = isPublicJudgment(src);
+    const paragraphKey = judgment ? judgmentLocatorKey(judgmentLocator(input)) : undefined;
+    const sectionRequest = input.expected_identity?.section ?? (judgment ? undefined :
+      input.locator ?? (input.want === "relevant_section" ? input.query : undefined));
     const sectionToken = sectionRequest ? normalizeSectionToken(sectionRequest) : null;
 
     // ── Bounded later-page continuation (academic_evidence_yield_v1) ──────
@@ -653,7 +691,8 @@ async function runFetchBody(
     // running another in-document search. Structurally different reads — a
     // section/locator never attempted here, or an explicit refetch_reason —
     // still execute normally, so no source is ever permanently locked.
-    const structurallyNew = (!!sectionToken && ledger?.isNewLocator(src.source_id, sectionToken) === true &&
+    const structurallyNew = (!!paragraphKey && ledger?.isNewLocator(src.source_id, paragraphKey) === true) ||
+      (!!sectionToken && ledger?.isNewLocator(src.source_id, sectionToken) === true &&
       !ledger?.knownMissingLocator(src.source_id, sectionToken)) ||
       !!input.refetch_reason?.trim();
     if (ledger?.spanHuntingExhausted(src.source_id) && !structurallyNew) {
@@ -668,7 +707,7 @@ async function runFetchBody(
         source_id: src.source_id,
         same_issue_no_yield: state?.no_yield,
         exact_source_text: prior.length
-          ? prior.map((q) => ({ quote_id: q.quote_id, text: q.text }))
+          ? exactSourceText(src, prior)
           : undefined,
         instruction:
           `מספר קריאות ממוקדות ב-${src.source_id} לא הפיקו טקסט ציטוט חדש. אל תמשיך לחפש במקור זה בניסוחים שונים. עשה אחת מאלה: (1) השתמש בקטעים המדויקים שכבר הוגשו לך; (2) פנה למקור או לנתיב השגה קונקרטי אחר; (3) הגש את תזכיר המחקר. קריאה בעלת מטרה שונה מהותית (סעיף מסוים שטרם התבקש כאן) עדיין אפשרית.`,
@@ -692,7 +731,7 @@ async function runFetchBody(
           section_found: false,
           section_coverage: known.coverage,
           exact_source_text: prior.length
-            ? prior.map((q) => ({ quote_id: q.quote_id, text: q.text }))
+            ? exactSourceText(src, prior)
             : undefined,
           instruction: sectionMissingInstruction(known, src.source_id),
         });
@@ -729,6 +768,7 @@ async function runFetchBody(
         span_hunting_newly_exhausted: sectionYield?.newly_exhausted || undefined,
         source_id: src.source_id,
         title: src.title,
+        judgment_identity: src.bibliographic?.judgment,
         text_length: src.text_length,
         is_actual_document: src.is_actual_document,
         identity_found: src.identity_fields,
@@ -755,13 +795,13 @@ async function runFetchBody(
       maxChars: FETCH_LIMITS.WINDOW_CHARS,
     })!;
     // "head" means no query term matched: this read produced no new evidence.
-    const yielded = ex.from !== "head";
+    const yielded = ex.from !== "head" && ex.windows.length > 0;
     const read = ledger?.noteRead(src.source_id, {
       yielded,
-      locator: yielded ? null : (input.query ?? input.locator ?? null),
+      locator: yielded ? null : (paragraphKey ?? input.query ?? input.locator ?? null),
     });
     const servedRead = serveExactText(store, src.source_id, ex.windows, input.query ?? input.locator);
-    if (input.locator) ledger?.noteLocatorAttempt(src.source_id, input.locator);
+    if (paragraphKey || input.locator) ledger?.noteLocatorAttempt(src.source_id, paragraphKey ?? input.locator);
     const quoteYield = ledger?.noteQuoteYield(src.source_id, servedRead.new_quote_count);
     const spanAdvisory = quoteYield?.span_hunting_exhausted
       ? ` מספר קריאות ממוקדות במקור זה לא הפיקו טקסט ציטוט חדש; קריאות נוספות בניסוח אחר יוחזרו ללא חיפוש נוסף. השתמש בקטעים שכבר הוגשו, פנה למקור אחר, או הגש את התזכיר.`
@@ -774,6 +814,7 @@ async function runFetchBody(
       already_read: true,
       source_id: src.source_id,
       title: src.title,
+      judgment_identity: src.bibliographic?.judgment,
       summary: src.summary,
       text_length: src.text_length,
       is_actual_document: src.is_actual_document,
@@ -791,6 +832,8 @@ async function runFetchBody(
         ? `קריאה ממוקדת בתוך ${src.source_id} (${ex.from}).${
           servedRead.new_quote_count > 0 ? "" : " הטקסט שהוחזר כבר הוגש לך קודם — אין כאן ראיה חדשה."
         }${spanAdvisory}${QUOTE_RULE}`
+        : ex.from === "judgment"
+        ? `לא אותר קטע מתאים בגוף פסק הדין ${src.source_id}. נסה מונח אחר או ציין פסקה ושופט.${advisory}${spanAdvisory}`
         : `לא נמצאה התאמה לשאילתה בתוך ${src.source_id}; הוחזרה פתיחת המסמך בלבד (טקסט מילולי).${advisory}${spanAdvisory}${QUOTE_RULE}`,
     });
   }
@@ -1103,9 +1146,12 @@ async function runFetchBody(
       extracted.bibliographic,
       bibliographicFromSearch(discovery ?? undefined),
     );
+    const metadata = !error && docCheck.is_actual_document
+      ? judgmentCitationMetadata(clipped, mergedMeta, pdf)
+      : mergedMeta;
     entry = await store.append({
       url,
-      title,
+      title: metadata?.judgment && metadata.title ? metadata.title : title,
       origin,
       fetch_status: error ? "error" : "ok",
       fetch_error: error,
@@ -1115,7 +1161,7 @@ async function runFetchBody(
       content_type: bodyContentType,
       pdf_extraction: pdf,
       acquisition_status: error ? "unsupported_response" : "acquired",
-      bibliographic: sanitizeBibliographic(mergedMeta, { url, title }),
+      bibliographic: sanitizeBibliographic(metadata, { url, title }),
     });
     repositoryPdfFollowed = repository_pdf_followed;
     if (error) {
@@ -1281,7 +1327,9 @@ function finalizeAcquiredBody(args: {
   }
 
   const freshWindows = entry.is_actual_document
-    ? (input.find?.length
+    ? (isPublicJudgment(entry)
+      ? store.excerpt(entry.source_id, input)?.windows
+      : input.find?.length
       ? readingWindows(entry.extracted_text, input.find)
       : [entry.extracted_text.slice(0, FETCH_LIMITS.HEAD_CHARS)])
     : undefined;
@@ -1291,6 +1339,7 @@ function finalizeAcquiredBody(args: {
     ok: true,
     source_id: entry.source_id,
     title: entry.title,
+    judgment_identity: entry.bibliographic?.judgment,
     summary: entry.summary,
     text_length: entry.text_length,
     is_actual_document: entry.is_actual_document,
@@ -1415,11 +1464,13 @@ async function acquireLocalBody(
     });
   }
 
+  const metadata = judgmentCitationMetadata(text);
   const entry = await store.append({
     // Keep the public URL only when it is not already occupied by a failed
     // attempt, so a stored body never inherits a dead URL's evidence entry.
     url: cached ? undefined : realUrl,
-    title: row.title || discovery.title,
+    title: metadata?.title || row.title || discovery.title,
+    bibliographic: metadata,
     origin: "local_corpus",
     fetch_status: "ok",
     extracted_text: text,
@@ -1520,6 +1571,11 @@ async function continuePdfRead(
       last_page_complete: !cont.pages.find((p) => p.page === lastRead)?.truncated,
       stop_reason: cont.stopped_reason,
     });
+    // The signature may be on a later page than the initial bounded fetch.
+    if (added?.added) {
+      const metadata = judgmentCitationMetadata(src.extracted_text, undefined, src.pdf_extraction);
+      if (metadata) store.setBibliographic(src.source_id, metadata);
+    }
     const excerpt = store.excerpt(src.source_id, {
       query: input.query,
       locator: input.locator,
@@ -1533,9 +1589,10 @@ async function continuePdfRead(
       ok: true,
       source_id: src.source_id,
       pdf_continued: true,
+      judgment_identity: src.bibliographic?.judgment,
       pdf_pages_added: `${readThrough + 1}-${lastRead}`,
       pdf_chars_added: added?.added ?? 0,
-      exact_source_text: quotes.quotes.map((q) => ({ quote_id: q.quote_id, text: q.text })),
+      exact_source_text: exactSourceText(src, quotes.quotes),
       new_quote_count: quotes.new_count,
     };
   } catch (e) {
