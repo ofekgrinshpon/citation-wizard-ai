@@ -138,3 +138,35 @@ describe("final answer review without a research restart", () => {
     }
   });
 });
+
+describe("verified statement survives rejection of a paraphrase", () => {
+  it("can restore only the approved text after an explicit second direct decision", async () => {
+    const v = await evidence();
+    const verified = v.pack.claims[1];
+    verified.current_state_claim = true;
+    verified.temporal_status = "current_verified";
+    const tooBroad = block("בשנה הראשונה יש למסור תמיד הודעה של 14 ימים או לשלם פיצוי.", "C2");
+    let calls = 0;
+    const result = await review(v, [block(general, "C1"), tooBroad], async g => {
+      if (!calls++) return { checked: 2, verdicts: [{ block_index: 0, coverage: "covered" }, { block_index: 1, coverage: "overclaims" }] };
+      expect(g.blocks.map(b => b.block.text)).toEqual([exception]);
+      expect(g.blocks[0].exact_proposition).toBe(true);
+      return verdict(g, { coverage: "covered", finding: "direct" });
+    });
+    expect(calls).toBe(2);
+    expect(result.projected).toBe(1);
+    expect(result.gate.accepted.map(b => b.text)).toEqual([general, exception]);
+    expect(result.gate.accepted[1].source_ids).toEqual(["S1"]);
+    expect(result.gate.requires_repair).toHaveLength(0);
+  });
+  it("rejects stale, unverified, and creative claims and non-direct confirmation", async () => {
+    const v = await evidence();
+    const check = async (g: GateResult) => verdict(g, g.blocks[0]?.exact_proposition
+      ? { coverage: "covered", finding: "analysis" } : { coverage: "overclaims" });
+    for (const b of [block(risk,"C1"), block(risk,"C1","wrong"), { ...block(risk,"C1"), purpose: "proposal" as const }]) {
+      expect((await review(v, [b], check)).gate.accepted).toEqual([]);
+    }
+    v.pack.claims[0].current_state_claim = true;
+    expect((await review(v, [block(risk,"C1")], check)).attempted).toBe(0);
+  });
+});

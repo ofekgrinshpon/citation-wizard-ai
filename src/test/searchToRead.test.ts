@@ -108,3 +108,22 @@ describe("scoped search to a verified read candidate", () => {
     expect(net.mock.calls.map(c => c[0])).toEqual([source]);
   });
 });
+
+describe("subject-aware case selection", () => {
+  it("prioritizes a factually matching judgment over a higher ranked but unrelated case", async () => {
+    const { rankByCaseRelevance } = await import("../../supabase/functions/legal-research-v2/tools/failedReadRecovery");
+    const unrelated = { ...cases, title: "פסק דין קופת גמל", snippet: "קבלת כספים", result_id: "R4" };
+    const matching = { ...cases, title: "פסק דין בדבר סיום התקשרות", snippet: "הודעה מוקדמת על סיום חוזה" };
+    const rows = [unrelated, { ...article, title: "מאמר הודעה מוקדמת על סיום חוזה" }, matching];
+    rankByCaseRelevance(rows, "הודעה מוקדמת סיום חוזה פסק דין");
+    expect(rows[0]).toBe(matching);
+  });
+  it("constrains only the selected Israeli judgment query to server-defined publishers", async () => {
+    await runSearch(admin(body), { query: "סיום חוזה", scope: "web" }, { corpusOnly: false, israeliCaseDiscovery: true });
+    await runSearch(admin(body), { query: "סיום חוזה", scope: "web" });
+    const params = net.mock.calls.map(c => JSON.parse(String(c[1]?.body)));
+    expect(params[0].search_domain_filter).toContain("court.gov.il");
+    expect(params[0].query).toBe("סיום חוזה פסק דין");
+    expect(params[1].search_domain_filter).toBeUndefined();
+  });
+});

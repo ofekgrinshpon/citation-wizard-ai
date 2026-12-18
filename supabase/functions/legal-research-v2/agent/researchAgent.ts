@@ -29,7 +29,7 @@ import type { SupabaseClient } from "../shared/primitives.ts";
 import { chat, type ChatMessage, enforceReplayBudget, parseJsonLoose, reasoningReplayEnabled, type ToolSpec, type UsageLedger } from "../shared/model.ts";
 import { runSearch } from "../tools/search.ts";
 import { DOCUMENT_TOOL_SPECS, runDocumentTool } from "../evidence/documentTools.ts";
-import { primaryCaseScore, selectReadAlternative, wantsCaseLaw } from "../tools/failedReadRecovery.ts";
+import { primaryCaseScore, rankByCaseRelevance, selectReadAlternative, wantsCaseLaw } from "../tools/failedReadRecovery.ts";
 import { checkResearchAction, corpusOnlyPlan, hasPrivateInputs, permittedTool, privateCorpusQuery } from "./planTools.ts";
 import { rawQueryKey, runRawWebSearch } from "../tools/rawWebSearch.ts";
 import type { RecoverySearchFn } from "../tools/exactAuthorityRecovery.ts";
@@ -634,8 +634,8 @@ export async function runResearchAgent(opts: {
   const privateInputs = hasPrivateInputs(opts.intake);
   const canDiscover = permittedTool(opts.intake, "search");
   const caseLawRequested = wantsCaseLaw(opts.intake);
-  const rankCandidates = (results: SearchResult[]) => {
-    if (caseLawRequested) results.sort((a, b) => primaryCaseScore(b) - primaryCaseScore(a));
+  const rankCandidates = (results: SearchResult[], query: string) => {
+    if (caseLawRequested) rankByCaseRelevance(results, query);
   };
   // Keep specs stable across a run, including repair/resume. The dispatcher
   // enforces the same policy for replayed or undeclared tool calls.
@@ -1307,10 +1307,14 @@ export async function runResearchAgent(opts: {
             query: String(args.query ?? ""),
             scope,
             limit: prioritizeCases ? 10 : requested,
-          }, { corpusOnly, known: discovered });
+          }, { corpusOnly, known: discovered, israeliCaseDiscovery:
+            prioritizeCases && policy.search_calls.web === 0 && !opts.intake.statute_obligations.length &&
+            /ישראל|\bIsrael(?:i)?\b/iu.test(opts.intake.question) &&
+            !/משווה|בריטניה|האיחוד האירופי|ארצות הברית|ארה["״]ב|קנדה|\b(?:US|UK|EU|comparative)\b/iu.test(opts.intake.question) &&
+            !/(?:חוק|תקנות|מאמר|statute|legislation)/iu.test(String(args.query)) });
           if (out.reused) stats.direct_search_cache_hits++;
           else policy.note("search", scope ?? "web");
-          if (prioritizeCases) rankCandidates(out.results);
+          if (prioritizeCases) rankCandidates(out.results, String(args.query ?? ""));
           out.results = out.results.slice(0, requested);
           for (const r of out.results) {
             discovered.set(r.result_id, r);
@@ -1323,6 +1327,9 @@ export async function runResearchAgent(opts: {
           });
           payload = compactSearchOutput(out) as unknown as Record<string, unknown>;
           if (localQuery) payload.local_terms_only = true;
+          if (prioritizeCases && out.results.length) {
+            payload.read_guidance = "ודא התאמה לסוגיה ולא רק לסוג המקור. פתח פסק דין רלוונטי עם result_id, ואם הראשון אינו עונה על הצורך נסה מועמד שונה לפני סיום.";
+          }
           if (out.reused) payload.deduped_query = true;
           if (att.attached) payload.attached_to_targets = att.targets;
           if (att.unknown_target) payload.unknown_authority_key = att.unknown_target;
@@ -1361,7 +1368,7 @@ export async function runResearchAgent(opts: {
           } else {
             policy.note("raw_web_search");
             const out = await runRawWebSearch(rawInput);
-            rankCandidates(out.results);
+            rankCandidates(out.results, rawInput.query);
             for (const r of out.results) {
               discovered.set(r.result_id, r);
               registerCandidateProvenance(r.url, "retrieved");

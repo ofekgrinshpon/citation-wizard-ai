@@ -32,6 +32,33 @@ describe("legal task plan and delivery", () => {
     expect(full?.route.action).toBe("research");
     expect(planBrief(full!.turn.plan)).toContain("חלופה");
   });
+  it("routes a document question plus proposed wording to cited reading despite an edit prediction", async () => {
+    const question = "לפי סעיף 8 והחריג בעמוד 17 בחוזה שצירפתי, כמה ימי הודעה נדרשים בשנה הראשונה ומה הכלל הרגיל? הצע נוסח מאוחד לסעיף ששומר על התנאים וההפניות. התבסס רק על החוזה, בלי מחקר חיצוני. עד 120 מילים.";
+    const requirements = ["הסבר את הכלל והחריג", "הצע נוסח מאוחד"];
+    for (const kind of ["edit", "draft"]) {
+      const plan = { ...base, kind, document_scope: "targeted", requirements, target_words: 120, word_limit: "max" };
+      const result = await planTurn(question, conv, [first], mock(plan));
+      expect(result?.route).toMatchObject({ action: "research", reason: "answer" });
+      expect(result?.turn.plan).toMatchObject({
+        kind: "answer", external_search: false, document_scope: "targeted", requirements,
+        target_words: 120, word_limit: "max", public_terms: [],
+      });
+      const prior = parseTurn({ ...plan, prior_documents: [1], external_search: false },
+        "מה קובע סעיף 8 בהסכם? הצע נוסח מאוחד.", [], [first]);
+      expect(prior).toMatchObject({ attachments: [first], action: "research", plan: { kind: "answer", external_search: false } });
+      expect(parseTurn({ ...plan, intent: "clarify" }, question, [first], [])?.action).toBe("clarify");
+      expect(parseTurn(plan, question, [], [])?.action).toBe("clarify");
+    }
+  });
+  it("keeps pure document editing closed and honors each explicit restriction independently", () => {
+    for (const question of ["נסח מחדש את סעיף 8 בחוזה", "האם תוכל לנסח מחדש את סעיף 8 בחוזה?", "קצר את המסמך. שמור על הכלל והחריג.",
+      "בחוזה נסח מחדש את השאלה כמה ימי הודעה נדרשים?", "תרגם את סעיף 2 ״מה הכלל הרגיל?״"]) {
+      expect(parseTurn({ ...base, kind: "edit", external_search: false }, question, [first], [])?.action).toBe("chat");
+    }
+    for (const restriction of ["התבסס רק על החוזה", "בלי מחקר חיצוני"]) {
+      expect(parseTurn(base, restriction, [first], [])?.plan.external_search).toBe(false);
+    }
+  });
   it("rejects malformed plans without falling through to paid research", async () => {
     expect(await planTurn("בדוק את הנושא", conv, [], mock("not JSON"))).toBeNull();
     expect(parseTurn({ ...base, requirements: [] }, "בדוק", [], [])).toBeNull();

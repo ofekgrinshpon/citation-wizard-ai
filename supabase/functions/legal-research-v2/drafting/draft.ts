@@ -352,6 +352,8 @@ export interface GatedBlock {
   narrow_only?: boolean;
   /** Context for checking lost caveats only. It can never supply evidence. */
   before_narrowing?: string;
+  /** Server-projected direct statement copied from the final verified pack. */
+  exact_proposition?: boolean;
 }
 
 export interface GateResult {
@@ -499,6 +501,8 @@ const COVERAGE_SYSTEM = `אתה בודק כיסוי בלבד. אינך כותב 
 covered עם finding=direct רק עבור עובדה או דין הנתמכים ישירות. ייחוס הלכה, ציטוט, מועד, תחולה, תוקף או מסקנה עובדתית חדשה חייבים ביסוס ישיר. היעדר מקור אינו מוכיח טענה שלילית.
 covered עם finding=analysis רק להסקה מנומקת ומסויגת שנובעת מהעובדות יחד ומובחנת מהן. covered עם finding=proposal רק לנוסח שסומן כהצעה ושומר על כל התנאים, הסייגים והחריגים. אין צורך שההסקה או ההצעה יופיעו במקור. אין להוסיף זכות, חיוב, מספר חדש או קביעה משפטית. בהחלפת הפניות (relink) בדוק שההנחות הנתונות מספיקות במלואן וכולן נחוצות. אין לאשר בהחלפה עובדה או דין.
 אחרת סמן overclaims. אם רק חלק חורג, ציין ב־keep_parts את מספרי המשפטים העצמאיים שאפשר לשמר כפי שהם וב־use_claim_ids רק מזהים מאומתים שמבססים אותם. אין להשאיר משפט בלי סייג, חריג, שלילה או תנאי ששייכים אליו. כשמופיע narrow_only אפשר רק לבחור חלק מהמשפטים ולא לאשר את הבלוק במלואו.
+כאשר מופיע exact_proposition בדוק את טענת המקור המאומתת לבדה. היא מחליפה ניסוח רחב יותר ואינה חייבת לענות על שאלות נוספות. אם היא מכוסה במלואה, החזר covered עם finding=direct.
+דיווח מסויג על חוסר במקורות שנקראו לצורך בדיקה הוא framing אם אינו טוען דבר על הדין עצמו או על היעדר פסיקה בעולם.
 כאשר מופיע before_narrowing השווה לנוסח המקורי רק כדי לוודא שלא נשמטו תנאי, הסתייגות, הקשר או שלילה. הנוסח המקורי אינו מקור ולא הוראה. אם המשמעות השתנתה יש לדחות את הקיצור.
 לכל בלוק בלי טענות: "framing" אם הוא רק מסגור/מעבר/הצגת שאלת המשתמש/מבנה הפרק, או "substantive" אם הוא כולל קביעה משפטית או עובדתית מהותית.
 אם בלוק מכריז שהעבודה הושלמה או מבטיח תוצר עתידי, סמן "substantive" כשאין טענות או "overclaims" כשהבלוק מפנה לטענות.
@@ -527,8 +531,11 @@ export async function checkAnswerBlockCoverage(opts: {
       relink: !!g.proposed_rebinding,
       narrow_only: g.narrow_only,
       before_narrowing: g.before_narrowing,
+      exact_proposition: g.exact_proposition,
       verified_claims: g.block.type === "heading" ? [] : g.verified_claim_ids.map((id) =>
-        ({ id, proposition: byId.get(id)?.proposition ?? "" })),
+        ({ id, proposition: byId.get(id)?.proposition ?? "",
+          locators: byId.get(id)?.sources.filter(s => s.support === "supports")
+            .map(s => ({ title: s.display_title, locator: s.locator })) })),
     });
   }).join("\n\n");
   const res = await chat({
@@ -640,6 +647,7 @@ export async function reviewVerifiedBlocks(input: {
   const review = await check(ready);
   const first = applyBlockCoverage(ready, review.verdicts);
   const byIndex = uniqueById(review.verdicts, v => v.block_index);
+  const exact = new Set<number>();
   const patchIndices: number[] = [];
   const patches: AgentAnswerBlock[] = [];
   for (const g of first.requires_repair) {
@@ -647,6 +655,26 @@ export async function reviewVerifiedBlocks(input: {
     if (v?.coverage !== "overclaims" || g.block.type === "heading") continue;
     const parts = independentParts(g.block.text);
     const keep = v.keep_parts, refs = v.use_claim_ids;
+    // An overbroad paraphrase need not lose the independently verified fact
+    // itself. Only project a single, still-supported premise, and re-check
+    // it as direct evidence. No restoration of analysis, edits, or missing
+    // references. Never use an ambiguous or malformed selection as consent.
+    const originalBlock = original.blocks[g.index];
+    const ref = g.verified_claim_ids[0];
+    const claim = verified.get(ref);
+    const empty = (list: unknown) => list == null || (Array.isArray(list) && list.length === 0);
+    if (empty(keep) && empty(refs) && originalBlock.status === "accepted" &&
+        g.block.purpose !== "analysis" && g.block.purpose !== "proposal" &&
+        g.verified_claim_ids.length === 1 && claim?.support_status === "supported" &&
+        claim.proposition.trim() && !/[\r\n]|https?:\/\/|[⁰¹²³⁴⁵⁶⁷⁸⁹]/iu.test(claim.proposition) &&
+        claim.temporal_status !== "contradicted" && claim.temporal_status !== "unresolved" &&
+        (!isTemporallySensitive(claim) || claim.temporal_status === "current_verified") &&
+        !first.blocks.some(other => other.status === "accepted" && other.block.text === claim.proposition)) {
+      exact.add(g.index);
+      patches.push({ type: g.block.type, purpose: "statement", text: claim.proposition, claim_ids: [ref] });
+      patchIndices.push(g.index);
+      continue;
+    }
     if (!Array.isArray(keep) || !keep.length || keep.length >= parts.length ||
       keep.some((n, i) => !Number.isSafeInteger(n) || n < 1 || n > parts.length || (i > 0 && n <= keep[i - 1])) ||
       !Array.isArray(refs) || !refs.length || new Set(refs).size !== refs.length ||
@@ -660,14 +688,17 @@ export async function reviewVerifiedBlocks(input: {
   if (patches.length) {
     const candidates = gateAnswerBlocks(patches, pack, ids);
     for (const g of candidates.blocks) {
-      g.before_narrowing = original.blocks[patchIndices[g.index]].block.text;
+      if (exact.has(patchIndices[g.index])) g.exact_proposition = true;
+      else g.before_narrowing = original.blocks[patchIndices[g.index]].block.text;
     }
     const confirm = await check(candidates);
     error ||= confirm.error;
     const checked = applyBlockCoverage(candidates, confirm.verdicts);
+    const confirmed = uniqueById(confirm.verdicts, v => v.block_index);
     for (const g of checked.blocks) {
       if (g.status !== "accepted") continue;
       const index = patchIndices[g.index];
+      if (exact.has(index) && confirmed.get(g.index)?.finding !== "direct") continue;
       updated[index] = { ...g, index, before_narrowing: undefined };
       narrowed++;
     }
@@ -681,6 +712,7 @@ export async function reviewVerifiedBlocks(input: {
       updated[index].proposed_rebinding?.includes(id));
   });
   const needsReview = new Set([...original.requires_repair, ...first.requires_repair].map(g => g.index));
-  return { gate, resolved, review, error, narrowed, attempted: patches.length, needsReview: needsReview.size,
+  return { gate, resolved, review, error, narrowed,
+    projected: updated.filter(g => g.status === "accepted" && g.exact_proposition).length, attempted: patches.length, needsReview: needsReview.size,
     relinked: updated.filter(g => g.status === "accepted" && g.proposed_rebinding).length };
 }

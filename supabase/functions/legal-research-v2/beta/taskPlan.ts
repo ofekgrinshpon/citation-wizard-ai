@@ -52,14 +52,27 @@ export function localCorpusOnly(question: string): boolean {
 }
 
 export function restrictsExternalSearch(question: string): boolean {
-  return /(?:בלי|ללא|אל|אין לבצע|לא|אסור)\s+(?:לחפש|תחפש|תגלוש|לגלוש|חיפוש|לצאת לרשת|אינטרנט|מקורות חיצוניים)|(?:רק|בלבד)\s+(?:מתוך|לפי|על סמך)\s+(?:המסמך|הקובץ|הטקסט)|(?:המסמך|הקובץ|הטקסט)\s+בלבד|(?:do not|don't|no)\s+(?:browse|search|web|internet|external)/iu.test(question)
+  return /(?:בלי|ללא|אין לבצע|אל תבצע|אסור לבצע)\s+מחקר חיצוני|(?:רק|אך ורק)\s+(?:על|לפי|מתוך|על סמך)\s+(?:החוזה|ההסכם|הנספח|המסמך|הקובץ|הטקסט)(?=$|[\s.,!?])/u.test(question)
+    || /(?:בלי|ללא|אל|אין לבצע|לא|אסור)\s+(?:לחפש|תחפש|תגלוש|לגלוש|חיפוש|לצאת לרשת|אינטרנט|מקורות חיצוניים)|(?:רק|בלבד)\s+(?:מתוך|לפי|על סמך)\s+(?:המסמך|הקובץ|הטקסט)|(?:המסמך|הקובץ|הטקסט)\s+בלבד|(?:do not|don't|no)\s+(?:browse|search|web|internet|external)/iu.test(question)
     || /(?:אין|לא|אל|בלי|ללא|אסור)\s+(?:להשתמש|תשתמש|להסתמך|תסתמך|שימוש)\s+ב?(?:רשת|אינטרנט|מקורות חיצוניים)|(?:רק|אך ורק)\s+(?:מהמסמך|מהקובץ|מהטקסט)|(?:based on|use) (?:the )?(?:uploaded )?(?:files?|document|text) only/iu.test(question);
+}
+
+// Editing can accompany a factual question whose answer must cite the
+// selected file. A question inside quoted text being edited is not a request.
+function asksAboutDocument(question: string): boolean {
+  if (isClauseReading(question)) return true;
+  const text = question.replace(/"[^"\n]+"|״[^״\n]+״|“[^”\n]+”/gu, " ").replace(/\s+/gu, " ");
+  if (!/(?:סעיף|עמוד|בחוזה|החוזה|בהסכם|ההסכם|מסמך|קובץ|נספח|\b(?:clause|section|page|agreement|contract|document)\b)/iu.test(text)) return false;
+  return text.split(/[.!?؟\n]/u).some(part => {
+    if (/(?:נסח|תרגם|קצר|ערוך|תקן|שכתב).{0,24}(?:שאלה|משפט|כותרת)|\b(?:rewrite|translate|edit) (?:the |this )?question\b/iu.test(part)) return false;
+    return /(?:^|[\s,:])ו?(?:כמה (?!מילים|תווים)|מתי |האם (?!תוכל|אפשר (?:לנסח|לתרגם|לערוך|לקצר)|אתה יכול)|מי (?:חייב|זכאי|אחראי)|מה(?:ו|י|ם|ן)? (?:הכלל|החריג|המשמעות|משמעות|נדרש|נקבע|קובע|אומר|כתוב|תקופת|משך|גובה|המועד|ההבדל)|אילו (?:תנאים|חובות|זכויות|חריגים)|(?:תסביר|הסבר) (?:את )?(?:הכלל|החריג|משמעות|המשמעות|ההבדל)|(?:what|when|how many|how much)\b)/iu.test(part);
+  });
 }
 
 export function parseTurn(raw: unknown, question: string, current: AttachmentInput[], prior: AttachmentInput[]): PlannedTurn | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const v = raw as Record<string, unknown>;
-  const kind = v.kind as Kind;
+  let kind = v.kind as Kind;
   if (!KINDS.includes(kind) || typeof v.external_search !== "boolean" ||
       typeof v.document_scope !== "string" || !["none","targeted","full"].includes(v.document_scope) ||
       typeof v.intent !== "string" || !["perform","clarify","out_of_scope"].includes(v.intent)) return null;
@@ -75,6 +88,9 @@ export function parseTurn(raw: unknown, question: string, current: AttachmentInp
   const restricted = restrictsExternalSearch(question);
   const corpus = (localCorpusOnly(question) || v.search_scope === "corpus") && !restricted;
   const external = v.external_search && !restricted && !corpus;
+  // Change the evidence route only. Never select a file or enable search.
+  if (v.intent === "perform" && attachments.length && (kind === "edit" || kind === "draft") &&
+      asksAboutDocument(question)) kind = "answer";
   const isEdit = kind === "edit" || kind === "draft";
   const plan: TaskPlan = {
     version: 1, kind, requirements, ...(corpus ? { search_scope: "corpus" } : {}), jurisdictions: strings(v.jurisdictions, 6, 70),

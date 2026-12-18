@@ -995,6 +995,7 @@ async function runPipeline(
       answer_coverage_error: focused.error ?? null,
       answer_blocks_relinked: focused.relinked,
       answer_blocks_narrowed: focused.narrowed,
+      answer_blocks_projected: focused.projected,
       repair_coverage_failures: focused.attempted - focused.narrowed,
       agent_answer_repair_outcome: !repairTriggered ? null : finalGate.requires_repair.length
         ? "retained_verified_blocks" : "focused_review",
@@ -1282,7 +1283,7 @@ async function runPipeline(
       )
     ).length,
     /** Acquisition transport (v2_local_corpus_body_acquisition_v1). */
-    discovery_revision: "direct-local-v1",
+    discovery_revision: "direct-local-v2",
     direct_search_cache_hits: agent.stats.direct_search_cache_hits,
     alternate_read_attempts: agent.stats.alternate_read_attempts,
     alternate_read_successes: agent.stats.alternate_read_successes,

@@ -158,3 +158,25 @@ export function selectReadAlternative(input: {
   }
   return chosen;
 }
+
+// A title that resembles a docket is not enough. Weigh the actual subject
+// in the title and excerpt, preserving provider order for equally useful hits.
+// The query stays in memory and never becomes a citation or a stored snippet.
+export function rankByCaseRelevance(results: SearchResult[], query: string): void {
+  const generic = new Set("פסק פסקי דין פסיקה בית משפט המשפט עליון העליון מחוזי שלום ישראל ישראלית בישראל judgment court case law".split(" "));
+  const words = (s: string): string[] => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const terms = [...new Set(words(query).filter(t => t.length >= 2 && !generic.has(t)))].slice(0, 16);
+  const score = (r: SearchResult) => {
+    const base = primaryCaseScore(r);
+    const title = words(r.title);
+    const snippet = words(r.snippet ?? "");
+    const contains = (a: string[], t: string) => a.some(w =>
+      w === t || (w.length === t.length + 1 && /^[ובלהמכש]/u.test(w) && w.slice(1) === t));
+    const topical = terms.reduce((n, t) => n + (contains(title, t) ? 4 : contains(snippet, t) ? 2 : 0), 0);
+    const text = title.concat(snippet).join(" ");
+    const adjacent = terms.slice(1).some((t, i) => text.includes(terms[i] + " " + t));
+    return (base > 0 ? 8 : base < 0 ? -8 : 0) + base + topical + (adjacent ? 3 : 0);
+  };
+  const scores = new Map(results.map(r => [r, score(r)]));
+  results.sort((a,b) => scores.get(b)! - scores.get(a)!);
+}
