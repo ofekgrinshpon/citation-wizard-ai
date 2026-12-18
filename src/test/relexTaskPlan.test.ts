@@ -50,6 +50,22 @@ describe("legal task plan and delivery", () => {
       expect(parseTurn(plan, question, [], [])?.action).toBe("clarify");
     }
   });
+  it("does not mistake sections of a public statute for a missing upload", () => {
+    const targeted = { ...base, document_scope: "targeted" };
+    const q = "לפי חוק החוזים (חלק כללי) בישראל, האם אזהרה בתום לב על הפעלת זכות היא כפייה? אם הייתה כפייה, ממתי סופרים את הזמן למסירת הודעת הביטול ולמי מודיעים? תן תשובה קצרה עם סעיפי החוק, עד 100 מילים.";
+    for (const question of [q, "מה קובע סעיף 17 לחוק החוזים?", "לפי פקודת הנזיקין האם יש חובה?"]) {
+      expect(parseTurn(targeted, question, [], [])).toMatchObject({
+        action: "research", plan: { document_scope: "none", external_search: true },
+      });
+    }
+    for (const extra of [" בדוק גם בחוזה שלי", " קרא את העמוד שצירפתי", " לפי הטיוטה", " בלי מחקר חיצוני"]) {
+      expect(parseTurn(targeted, q + extra, [], [])?.action).toBe("clarify");
+    }
+    expect(parseTurn({ ...targeted, external_search: false }, q, [], [])?.action).toBe("clarify");
+    expect(parseTurn({ ...targeted, intent: "clarify" }, q, [], [])?.action).toBe("clarify");
+    expect(parseTurn({ ...targeted, kind: "review" }, q, [], [])?.action).toBe("clarify");
+    expect(parseTurn(targeted, q, [], [first])?.action).toBe("clarify");
+  });
   it("keeps pure document editing closed and honors each explicit restriction independently", () => {
     for (const question of ["נסח מחדש את סעיף 8 בחוזה", "האם תוכל לנסח מחדש את סעיף 8 בחוזה?", "קצר את המסמך. שמור על הכלל והחריג.",
       "בחוזה נסח מחדש את השאלה כמה ימי הודעה נדרשים?", "תרגם את סעיף 2 ״מה הכלל הרגיל?״"]) {

@@ -114,7 +114,14 @@ export function parseTurn(raw: unknown, question: string, current: AttachmentInp
       plan.edit_section = Number(v.edit_section);
     }
   }
-  const needsDocument = !attachments.length && (v.document_scope !== "none" || isClauseReading(question));
+  // A public statute is a research source, even if the planner called
+  // its sections "targeted". Never opt into a search, select a file,
+  // or override a request for clarification on the model's behalf.
+  const statuteOnly = v.intent === "perform" && kind === "answer" && (external || corpus) &&
+    v.document_scope === "targeted" && prior.length === 0 &&
+    /(?:^|\s)(?:[בלמהו]{0,2})(?:חוק|פקודת|תקנות)\s+[א-ת]{2,}/u.test(question) &&
+    !/(?:מסמך|קובץ|קבצים|מצור|צירפ|צרפתי|העליתי|נספח|טיוט|עמוד|הסכם|חוזה|גרסה|מכתב|הטקסט|שהבאתי|ששלחתי|\b(?:attached|uploaded|pdf|docx?|file|document)\b)/iu.test(question);
+  const needsDocument = !attachments.length && ((v.document_scope !== "none" && !statuteOnly) || isClauseReading(question));
   const needsPermission = !external && !corpus && !attachments.length && !isEdit &&
     !(kind === "paper" && order.length && !plan.edit_section && !plan.edit_sections?.length);
   let action: PlannedTurn["action"] = isEdit && !external && !corpus ? "chat" : "research";
