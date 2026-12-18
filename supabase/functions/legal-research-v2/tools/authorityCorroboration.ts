@@ -10,6 +10,7 @@
  * remain exactly as they are).
  */
 
+import { authorityNumber } from "../shared/authorityNumber.ts";
 import type { IdentityFields } from "../types.ts";
 import {
   assessCaptionStructure,
@@ -182,9 +183,10 @@ export interface ExpectedCase {
 }
 
 export function parseExpectedCase(docket: string): ExpectedCase {
-  const number = docket.match(/\d{1,6}\s*\/\s*\d{2,4}/)?.[0]?.replace(/\s+/g, "") ?? null;
+  const ref = authorityNumber(docket);
+  const number = ref?.canonical ?? null;
   const norm = normalizeAuthorityText(docket);
-  const head = number ? norm.split(normalizeAuthorityText(number))[0] : norm;
+  const head = ref ? norm.split(normalizeAuthorityText(ref.literal))[0] : norm;
   const words = head.split(" ").map((w) => w.trim()).filter(Boolean);
   const proceeding = words[0] && !/\d/.test(words[0]) ? words[0] : null;
   const qualifiers = words.slice(1);
@@ -273,9 +275,18 @@ export function corroborateCaseIdentity(args: {
    */
   structured_docket?: string | null;
 }): CorroborationResult {
-  const { docket, title, text, identity_fields, structured_docket } = args;
+  const { docket, identity_fields, structured_docket } = args;
   const expectedCase = parseExpectedCase(docket);
   const num = expectedCase.number ?? docket;
+  // Compare equivalent lower-court spellings on a temporary view. Never
+  // mutate stored text. Exclude a serial embedded in a longer file number.
+  const triple = /^\d{1,6}-\d{2}-\d{2}$/.test(num);
+  const view = (s: string) => triple ? s.replace(/\d+(?:[\-/\u2010-\u2015]\d+){2,}/g, value => {
+    const canonical = value.replace(/[\/\u2010-\u2015]/g, "-");
+    return canonical === num ? num : canonical.includes(num) ? " ".repeat(value.length) : value;
+  }) : s;
+  const title = view(args.title);
+  const text = view(args.text);
   const body = normalizeAuthorityText(`${title}\n${text}`);
   const key = normalizeAuthorityText(num);
   const hits = occurrences(body, key);

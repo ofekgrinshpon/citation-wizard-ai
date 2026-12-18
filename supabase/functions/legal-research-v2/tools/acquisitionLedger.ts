@@ -9,6 +9,8 @@
  * fetches nothing. The research agent still decides what to try next.
  */
 
+import { authorityNumber } from "../shared/authorityNumber.ts";
+
 export interface AcquisitionAttempt {
   url: string;
   /**
@@ -132,7 +134,7 @@ function hostOf(url: string): string {
 
 /** Normalize "בג\"ץ 1000/92" / "1000/92" to a stable key. */
 export function authorityKeyOf(input: { docket?: string; statute?: string; section?: string }): string | null {
-  const docket = input.docket?.match(/\d{1,6}\s*\/\s*\d{2,4}/)?.[0]?.replace(/\s+/g, "");
+  const docket = authorityNumber(input.docket)?.canonical;
   if (docket) return `case:${docket}`;
   const statute = input.statute?.trim();
   if (statute) return `statute:${statute}${input.section ? `#${input.section.trim()}` : ""}`;

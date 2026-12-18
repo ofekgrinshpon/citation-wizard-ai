@@ -17,6 +17,7 @@
  *     surfaces are fetched through the ordinary bounded attempt ceiling.
  */
 
+import { authorityNumber } from "../shared/authorityNumber.ts";
 import type { SearchResult } from "../types.ts";
 import type { AcquisitionLedger, ExpectedTargetIdentity } from "./acquisitionLedger.ts";
 // NOTE: no import from acquisitionOrchestrator.ts — the orchestrator imports
@@ -51,11 +52,9 @@ export type RecoverySearchFn = (
   input: { query: string; scope: RecoveryScope; limit: number; authority_key: string },
 ) => Promise<SearchResult[]>;
 
-const DOCKET_RE = /\d{1,6}\s*\/\s*\d{2,4}/;
-
 function cleanHint(hint?: string): string {
   const h = String(hint ?? "").trim();
-  if (!h || DOCKET_RE.test(h)) return "";
+  if (!h || authorityNumber(h)) return "";
   // A label is a party/title hint only; keep it short and literal.
   return h.replace(/\s+/g, " ").slice(0, 60);
 }
@@ -73,11 +72,13 @@ export function buildRecoveryQuery(
   if (!key) return null;
 
   if (key.startsWith("case:")) {
-    const bare = identity?.docket?.match(DOCKET_RE)?.[0]?.replace(/\s+/g, "") ??
-      key.slice(5).match(DOCKET_RE)?.[0]?.replace(/\s+/g, "");
+    const number = authorityNumber(identity?.docket);
+    const keyed = authorityNumber(key.slice(5));
+    if (keyed && number && keyed.canonical !== number.canonical) return null;
+    const bare = number?.canonical ?? keyed?.canonical;
     if (!bare) return null;
-    const full = (identity?.docket ?? "").trim();
-    const hasPrefix = !!full && full.replace(DOCKET_RE, "").trim().length > 0;
+    const full = number ? identity!.docket!.trim().replace(number.literal, bare) : "";
+    const hasPrefix = !!full && full !== bare;
     const hint = cleanHint(label);
     if (hasPrefix && hint) {
       return { query: `${full} ${hint} פסק דין`, scope: "web", basis: "case_identity_with_hint" };

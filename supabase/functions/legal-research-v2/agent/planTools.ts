@@ -1,3 +1,4 @@
+import { authorityNumber } from "../shared/authorityNumber.ts";
 import type { Intake, SearchResult } from "../types.ts";
 import { isCorpusRead, type CorpusStore } from "../tools/corpusHandle.ts";
 
@@ -33,27 +34,67 @@ const legalWords = new Set(`
 תאגידים חברות שותפות שותפים ניירות ערך הון השקעה מניות בעלי סמכות שיפוט מקומית ברירת בוררות גישור יישוב סכסוכים
 משפט משווה קנדה ארצות הברית אנגליה בריטניה האיחוד האירופי האירופי תקדימים תקדים ערכאות מנהלי פלילי ציבורי חוקתי יסוד
 חירות כבוד האדם וחירותו צו ירושה צוואה משפחה עונשין סדר אזרחי התיישנות שליחות המחאת חיובים מכרזים
+נוסח מעודכן תיקונים תקנות פקודת פקודה סעיפי הוראות הוראת תחולה תוקף תחילת תיקון רשומות הנחיות פרשנות
+שלום מחוזי עליון ארצי אזורי שיפוטית הליכים הליך תביעה תביעות תובענה תובענות ייצוגית בקשה בקשות החלטה החלטות
+תיק פסקי-דין רעפ ברע תצ תפ סעש פשר עבל עמנ עמש תמש עמ פלילית אזרחית שיפוטי
+צדדים צד חד חד-צדדי מזכה ביטולו אכיפות סבירות סביר סבירה מועד תקופה דרישה מסירה הפסקה הפסקת התקשרות
+מתמשכת מתמשך קצובה מוגבלת מוגדר הגבלת פגם יסודית יסודי הפרות השבה הסתמכות קיום מסוימות גמירות דעת פגמים
+כריתה כריתת קבלנות שירותים הסכמי אספקה הפצה סוכנות זכיינות סוכן מסחרית רשות רישיון הודעת סיום התראה
+משפטית חובה חיוב חוזית סעד סעדים נזקים ניהול הוצאות החזר הארכת התיישנות שיהוי עילת עילה עילות ויתור פשרה
+שוויון הפליה אפליה הטרדה מינית זכאות התפטרות ולהתפטרות פיצויי פיצוים זכויות עבודה לחופשה חופשה שעות מנוחה
+מידע מאגרי נתונים מאגר המידע הסכמה הפרט הסכמה מדעת חסיון חיסיון חקירה הודאה ראיה קבילות נטל פלילית עצמית
+עשיית עושר שלא במשפט התעשרות כדין חוקיות השכירות השאילה שאלה שימוש שטר ערבות ערבים הדדית הפרדה
+סימן פטנטים עוולות זכויות יוצרים לשון הרע פרסום סעד זמני מניעה פירוק שיתוף נייר ניירות חדלות פירעון
+reasonable advance prior notice period early contract breach cancellation case law judgment judgments statutory section
 law case statute precedent enforcement notice clause penalty contract terms unfair contracts liability damages termination
 privacy data protection employment competition non compete confidentiality copyright trademark trade secret insurance
 commercial consumer lease rental landlord tenant court supreme appeal opinion israel canada uk usa us eu gdpr legal research
 `.trim().toLowerCase().split(/\s+/));
 
 function publicDocket(value: string, intake: Intake, found: ReadonlyMap<string, SearchResult>): boolean {
-  if (!/^\d{1,6}(?:-\d\d-\d\d|\/\d\d)$/.test(value)) return false;
-  if (intake.docket_obligations.some(d => d.display.match(/\d{1,6}(?:-\d\d-\d\d|\/\d\d)/)?.[0] === value)) return true;
-  return Array.from(found.values()).some(r => r.possible_docket === value);
+  const number = authorityNumber(value);
+  if (!number || number.literal !== value || !/^\d{1,6}(?:-\d\d-\d\d|\/\d\d)$/.test(number.canonical)) return false;
+  const known = (s?: string) => authorityNumber(s)?.canonical === number.canonical;
+  return intake.docket_obligations?.some(d => known(d.display)) ||
+    Array.from(found.values()).some(r => known(r.possible_docket));
 }
 
 function publicPhrase(raw: string, intake: Intake, found: ReadonlyMap<string, SearchResult>): boolean {
-  const words = raw.trim().split(/ +/);
-  // No links, arbitrary filters, copied paragraphs, identifiers or encoded payloads.
-  if (raw.length > 145 || words.length > 15 || !/^[א-תa-zA-Z0-9 "'״׳/\-]+$/u.test(raw)) return false;
-  if (words.filter(word => /\d/.test(word) && !publicDocket(word, intake, found)).length > 1) return false;
+  // Parentheticals are common in statute names and sections. Only recognized
+  // words and a bounded subsection survive the same whole-query policy.
+  if (raw.length > 145 || !/^[א-תa-zA-Z0-9 "'״׳/()־\-]+$/u.test(raw)) return false;
+  const text = raw.replace(/(\d{1,3})\(([א-ת])\)/gu, "$1$2")
+    .replace(/\(([^()]+)\)/gu, " $1 ").replace(/־/gu, "-");
+  const words = text.trim().split(/ +/);
+  if (words.length > 15 || words.filter(word => /\d/.test(word) && !publicDocket(word, intake, found)).length > 1) return false;
   return words.every(word => {
     const token = word.toLowerCase().replace(/["'״׳]/g, "");
     return legalWords.has(token) || legalWords.has(token.replace(/^[בהולמכ]/u, "")) ||
-      /^\d{1,3}[א-ת]?$/.test(token) || publicDocket(token, intake, found);
+      /^\d{1,3}[א-ת]?$/.test(word) || publicDocket(word, intake, found);
   });
+}
+
+// Only for an explicit local search in a mixed private run. Do not echo
+// arbitrary text, identifiers, party names, plan terms or free-form hints.
+// Reconstruct from server tokens, then run the ordinary policy again.
+const generic = new Set("חוק חוקים בית משפט הדין דין פסק פסקי פסיקה הלכה הלכות ישראל בישראל עליון מחוזי שלום ערעור תביעה תביעות תיק סעיף הסכם חוזה סעיפים תקנה חוקי משפטי משפטית תקנות נוסח law court case terms legal".split(" "));
+export function privateCorpusQuery(
+  intake: Intake, name: string, args: Record<string, unknown>, discovered: ReadonlyMap<string, SearchResult>,
+): string | null {
+  const raw = args.query;
+  if (name !== "search" || args.scope !== "corpus" || corpusOnlyPlan(intake) ||
+    !hasPrivateInputs(intake) || !permittedTool(intake, name) ||
+    typeof raw !== "string" || raw.length > 220 || publicPhrase(raw, intake, discovered)) return null;
+  const terms = new Set<string>();
+  for (const word of raw.trim().toLowerCase().split(/\s+/u)) {
+    if (!/^[א-תa-z-]{2,24}$/u.test(word)) continue;
+    const term = legalWords.has(word) ? word : word.replace(/^[בהולמכ]/u, "");
+    if (legalWords.has(term)) terms.add(term);
+  }
+  const selected = [...terms].slice(0, 12);
+  if (selected.length < 2 || !selected.some(t => !generic.has(t))) return null;
+  const safe = selected.join(" ");
+  return publicPhrase(safe, intake, discovered) ? safe : null;
 }
 
 function containsIdentifier(value: string): boolean {
@@ -83,7 +124,7 @@ export function checkResearchAction(intake: Intake, name: string, args: Record<s
     return null;
   }
   if (name === "acquire_authority" || (name === "lookup_authority" && args.drop === true)) return null;
-  if (name === "search" && args.scope != null && !["web","official","corpus","academic"].includes(String(args.scope))) return "invalid_search_scope";
+  if (name === "search" && args.scope != null && (typeof args.scope !== "string" || !["web","official","corpus","academic"].includes(args.scope))) return "invalid_search_scope";
   if (name === "raw_web_search" && Array.isArray(args.domain_filter) && args.domain_filter.length &&
     (restricted || args.domain_filter.some(d => typeof d !== "string" || containsIdentifier(d)))) return "omit_domain_filter";
   const fields = name === "lookup_authority" ? [args.docket, args.title_hint, args.statute, args.section] : [args.query];

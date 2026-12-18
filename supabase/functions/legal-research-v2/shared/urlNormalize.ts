@@ -15,8 +15,25 @@
 export function normalizeMalformedUrl(raw: string | null | undefined): string {
   const input = String(raw ?? "").trim();
   if (!input) return "";
-  // Strip wrapping quotes/brackets that survive text extraction.
-  let s = input.replace(/^["'<(\[]+/, "").replace(/["'>)\]]+$/, "");
+  // A final /Judgment_(2024) or ?id=17(b) is part of the URL. Trim
+  // only surplus closing punctuation left by a surrounding citation.
+  let s = input.replace(/^["'<(\[]+/, "");
+  let parens = 0, brackets = 0;
+  for (const ch of s) {
+    if (ch === "(") parens++;
+    if (ch === ")") parens--;
+    if (ch === "[") brackets++;
+    if (ch === "]") brackets--;
+  }
+  let end = s.length;
+  while (end > 0) {
+    const ch = s[end - 1];
+    if (ch === ")" && parens < 0) parens++;
+    else if (ch === "]" && brackets < 0) brackets++;
+    else if (!/["'>]/.test(ch)) break;
+    end--;
+  }
+  s = s.slice(0, end);
   // Scheme separator typo: "https:/host" or "https:\\host".
   s = s.replace(/^(https?):[\\/]{1,}/i, "$1://");
   const m = s.match(/^(https?:\/\/)([^/\\?#]+)([\s\S]*)$/i);

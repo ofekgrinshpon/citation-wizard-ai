@@ -29,7 +29,8 @@ import type { SupabaseClient } from "../shared/primitives.ts";
 import { chat, type ChatMessage, enforceReplayBudget, parseJsonLoose, reasoningReplayEnabled, type ToolSpec, type UsageLedger } from "../shared/model.ts";
 import { runSearch } from "../tools/search.ts";
 import { DOCUMENT_TOOL_SPECS, runDocumentTool } from "../evidence/documentTools.ts";
-import { checkResearchAction, corpusOnlyPlan, hasPrivateInputs, permittedTool } from "./planTools.ts";
+import { primaryCaseScore, selectReadAlternative, wantsCaseLaw } from "../tools/failedReadRecovery.ts";
+import { checkResearchAction, corpusOnlyPlan, hasPrivateInputs, permittedTool, privateCorpusQuery } from "./planTools.ts";
 import { rawQueryKey, runRawWebSearch } from "../tools/rawWebSearch.ts";
 import type { RecoverySearchFn } from "../tools/exactAuthorityRecovery.ts";
 import { runFetch } from "../tools/fetch.ts";
@@ -329,6 +330,9 @@ export interface AgentContextStats
   identity_autofilled_fetches: number;
   identity_conflicts_rejected: number;
   /** Local corpus body acquisition (v2_local_corpus_body_acquisition_v1). */
+  direct_search_cache_hits: number;
+  alternate_read_attempts: number;
+  alternate_read_successes: number;
   local_corpus_acquisitions: number;
   local_corpus_bindings: number;
   /** Broad web search (v2_raw_web_search_v1). */
@@ -381,6 +385,9 @@ export function newAgentStats(): AgentContextStats {
     acquisition_targets_opened: 0,
     identity_autofilled_fetches: 0,
     identity_conflicts_rejected: 0,
+    direct_search_cache_hits: 0,
+    alternate_read_attempts: 0,
+    alternate_read_successes: 0,
     local_corpus_acquisitions: 0,
     local_corpus_bindings: 0,
     raw_web_search_calls: 0,
@@ -527,6 +534,8 @@ function compactSearchOutput(out: { results: SearchResult[]; scope: SearchScope;
       snippet: r.snippet?.slice(0, 220),
       possible_docket: r.possible_docket,
       local_body_available: r.local_document_id ? true : undefined,
+      source_type_hint: r.possible_source_type,
+      possible_judgment: primaryCaseScore(r) > 0 || undefined,
     })),
   };
 }
@@ -624,6 +633,10 @@ export async function runResearchAgent(opts: {
   const keepAskDeclaration = opts.intake.agent_direct_provider?.provider === "anthropic" && !!opts.intake.ask_user_enabled;
   const privateInputs = hasPrivateInputs(opts.intake);
   const canDiscover = permittedTool(opts.intake, "search");
+  const caseLawRequested = wantsCaseLaw(opts.intake);
+  const rankCandidates = (results: SearchResult[]) => {
+    if (caseLawRequested) results.sort((a, b) => primaryCaseScore(b) - primaryCaseScore(a));
+  };
   // Keep specs stable across a run, including repair/resume. The dispatcher
   // enforces the same policy for replayed or undeclared tool calls.
   const toolSpecs: ToolSpec[] = [
@@ -980,6 +993,8 @@ export async function runResearchAgent(opts: {
           }) });
           continue;
         }
+        const localQuery = privateCorpusQuery(opts.intake, call.name, args, discovered);
+        if (localQuery) args.query = localQuery;
         const blockedByPlan = !declared.has(call.name) ? "tool_outside_plan" :
           checkResearchAction(opts.intake, call.name, args, discovered, opts.store);
         if (blockedByPlan) {
@@ -1285,12 +1300,18 @@ export async function runResearchAgent(opts: {
         const toolStarted = Date.now();
         if (call.name === "search") {
           opts.onActivity?.("searching");
-          policy.note("search", scope ?? "web");
+          const requested = typeof args.limit === "number" ? Math.min(10, Math.max(1, Math.floor(args.limit))) : 6;
+          // Rank before truncation. Still one provider request with the same hard cap.
+          const prioritizeCases = caseLawRequested && scope !== "academic";
           const out = await runSearch(opts.admin, {
             query: String(args.query ?? ""),
             scope,
-            limit: typeof args.limit === "number" ? args.limit : undefined,
-          }, { corpusOnly });
+            limit: prioritizeCases ? 10 : requested,
+          }, { corpusOnly, known: discovered });
+          if (out.reused) stats.direct_search_cache_hits++;
+          else policy.note("search", scope ?? "web");
+          if (prioritizeCases) rankCandidates(out.results);
+          out.results = out.results.slice(0, requested);
           for (const r of out.results) {
             discovered.set(r.result_id, r);
             // Provenance only — the relay gate still decides eligibility.
@@ -1301,6 +1322,8 @@ export async function runResearchAgent(opts: {
             stats,
           });
           payload = compactSearchOutput(out) as unknown as Record<string, unknown>;
+          if (localQuery) payload.local_terms_only = true;
+          if (out.reused) payload.deduped_query = true;
           if (att.attached) payload.attached_to_targets = att.targets;
           if (att.unknown_target) payload.unknown_authority_key = att.unknown_target;
 
@@ -1338,6 +1361,7 @@ export async function runResearchAgent(opts: {
           } else {
             policy.note("raw_web_search");
             const out = await runRawWebSearch(rawInput);
+            rankCandidates(out.results);
             for (const r of out.results) {
               discovered.set(r.result_id, r);
               registerCandidateProvenance(r.url, "retrieved");
@@ -1535,6 +1559,46 @@ export async function runResearchAgent(opts: {
           stats.landing_document_candidates += out.landing_document_candidates ?? 0;
           stats.landing_document_attempted += out.landing_document_attempted ?? 0;
 
+          // At most one replacement per failed read, exclusively from
+          // existing server-issued results. Do not derive outbound queries
+          // from private material, and do not restart the research agent.
+          let alternateRead: { reason: string; recovered: boolean; result_id: string } | undefined;
+          if (!out.ok && !out.already_read && !out.deduped && canAcquire() && !args.source_id &&
+            (out.failure_class === "http_404_not_found" || out.error === "http_404")) {
+            const alternate = selectReadAlternative({
+              intake: opts.intake, discovered,
+              failedResultId: typeof args.result_id === "string" ? args.result_id : undefined,
+              failedUrl: typeof args.url === "string" ? args.url : undefined,
+              expected: args.expected_identity as SearchResult["expected_identity"],
+              attemptedUrls: opts.store.all().map(s => s.url),
+            });
+            if (alternate) {
+              const started = Date.now();
+              const retry = await runFetch(opts.store, discovered, {
+                result_id: alternate.result_id, expected_identity: alternate.expected_identity,
+              }, ledger, {
+                admin: opts.admin, deadlineAt, reserveHttpAttempt, reserveHttpRetry, corpusOnly,
+                beforePublicFetch: opts.checkpoint
+                  ? () => beginPublicFetch(fetchTurn, call.id, checkpointToolTurn)
+                  : undefined,
+              });
+              timer.add("fetch", Date.now() - started);
+              if (retry.error === "fetch_checkpoint_failed") { paused = true; break; }
+              if (!retry.already_read && !retry.fetch_budget_accounted) policy.note("fetch");
+              if (retry.acquisition_transport === "local_corpus" && !retry.already_read) {
+                stats.local_corpus_acquisitions++;
+                if (retry.authority_binding_created) stats.local_corpus_bindings++;
+              }
+              const recovered = retry.ok && retry.is_actual_document === true &&
+                !retry.alternative_copy_worth_trying && !retry.authority_binding_withheld;
+              alternateRead = { reason: alternate.reason, recovered, result_id: alternate.result_id };
+              stats.alternate_read_attempts++;
+              if (recovered) {
+                stats.alternate_read_successes++;
+                out = retry;
+              }
+            }
+          }
           // ── Same-work live recovery (same_work_live_recovery_v1) ───────────
           // One failed URL is not one failed source. Equivalence is decided by
           // deterministic code (isSameWork), never by the model, and a recovered
@@ -1545,7 +1609,7 @@ export async function runResearchAgent(opts: {
           if (
             // Secondary enrichment may use model-authored search hints.
             // Never expose this network path to an uploaded document.
-            !privateInputs && canAcquire() &&
+            !alternateRead && !privateInputs && canAcquire() &&
             out.alternative_copy_worth_trying && !out.already_read &&
             typeof args.source_id !== "string"
           ) {
@@ -1734,6 +1798,11 @@ export async function runResearchAgent(opts: {
             ? `${out.source_id} chars=${out.text_length} document=${out.is_actual_document}`
             : `failed: ${out.error ?? (out.section_found === false ? "section_not_found" : "unavailable")}`;
 
+          if (alternateRead) {
+            payload = { ...payload, initial_error: "http_404", alternate_read: alternateRead };
+            summary = "http_404 → " + alternateRead.reason + (alternateRead.recovered ? " recovered " : " failed ") + summary;
+          }
+
           // Compact successful repeats only. A cached failure must never be
           // presented as a source with readable evidence.
           if (out.ok && out.already_read && repeatCount >= 2) {
@@ -1835,7 +1904,9 @@ export async function runResearchAgent(opts: {
       obligations_satisfied: obligationsSatisfied(opts.intake, readable),
       stale_streak: commit.stale_streak,
       research_steps_left: policy.researchStepsLeft,
-      
+      pending_read: canAcquire() && !addedEvidence && [...discovered.values()].some(r =>
+        (r.url ? !opts.store.findByUrl(r.url) : !!r.local_document_id) &&
+        (!caseLawRequested || primaryCaseScore(r) > 0)),
       unresolved_targets: ledger.unresolvedTargets().map((t) => ({
         authority_key: t.authority_key,
         untried: t.untried.length,

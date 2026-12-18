@@ -2,8 +2,7 @@
  * legal-research-v2 — `raw_web_search` tool.
  *
  * An ordinary broad web search: query in, ranked results out. It is backed by
- * Perplexity's dedicated Search API (`POST /search`) with the SAME
- * PERPLEXITY_API_KEY the existing Sonar `search` tool already uses.
+ * Perplexity's dedicated Search API (`POST /search`) shared with the scoped `search` tool.
  *
  * Discovery ONLY, exactly like `search`: no body, never stored in the evidence
  * store, never seen by the verifier, never citable. It returns no generated
@@ -95,6 +94,7 @@ export async function runRawWebSearch(
   try {
     r = await doFetch(PPLX_SEARCH_URL, {
       method: "POST",
+      signal: AbortSignal.timeout(RAW_WEB_SEARCH_LIMITS.TIMEOUT_MS),
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         query,
@@ -117,9 +117,10 @@ export async function runRawWebSearch(
 
   const results: SearchResult[] = [];
   for (const item of raw.slice(0, limit)) {
+    if (!item) continue;
     const url = typeof item.url === "string" && /^https?:\/\//i.test(item.url) ? item.url : undefined;
     // Unsafe targets are dropped at discovery time as well as at fetch time.
-    if (url && !isSafeFetchUrl(url)) continue;
+    if (!url || !isSafeFetchUrl(url)) continue;
     const title = String(item.title ?? "").trim() || url || "(ללא כותרת)";
     const snippet = typeof item.snippet === "string" ? item.snippet.slice(0, 400) : undefined;
     results.push({

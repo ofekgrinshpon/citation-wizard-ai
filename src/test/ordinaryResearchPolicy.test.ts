@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { assistantAccess } from "../../supabase/functions/legal-research-v2/beta/adminAccess";
+import { ownedAttachments } from "../../supabase/functions/legal-research-v2/beta/ownedAttachments";
 import { ORDINARY_RESEARCH_MODEL, ORDINARY_RESEARCH_SETTINGS } from "../../supabase/functions/legal-research-v2/shared/ordinaryResearchPolicy";
 import { routeModel, ROUTER_SYSTEM } from "../../supabase/functions/legal-research-v2/beta/modelRouter";
 import { chat, modelConfig, newUsageLedger } from "../../supabase/functions/legal-research-v2/shared/model";
@@ -23,6 +25,8 @@ const buildIntake = loadFunction<(input: Record<string, unknown>) => Intake>("bu
   SOURCE_SCOUTING_CONTRACT: "existing source contract", separateDrafterEnabled: () => false,
 });
 const env: Record<string, string> = {
+  // This suite exercises the ordinary action classifier, outside the optional planning cohort.
+  V2_TASK_PLANNER_USERS: "off",
   SUPABASE_URL: "https://offline.invalid", SUPABASE_SERVICE_ROLE_KEY: "fixture-service",
   SUPABASE_ANON_KEY: "fixture-anon", V2_SMOKE_TOKEN: "fixture-smoke", V2_AGENT_MODEL: "openai/gpt-6-astra",
 };
@@ -31,7 +35,7 @@ const baseDeps = {
   json: (body: unknown, status = 200) => new Response(JSON.stringify(body), { status }),
   parseDirectProvider, directProviderConfigError, directPilotRunError, isDirectPilotState, directPilotPauseId,
   parseEvaluationReasoningEffort, modelConfig: () => ({ agent: env.V2_AGENT_MODEL }),
-  ORDINARY_RESEARCH_SETTINGS, buildIntake, resolveOrdinaryTransport: () => undefined, ORDINARY_RESEARCH_MODEL,
+  assistantAccess, ownedAttachments, ORDINARY_RESEARCH_SETTINGS, buildIntake, resolveOrdinaryTransport: () => undefined, ORDINARY_RESEARCH_MODEL,
 };
 const classifierResult = { ok: true, http_status: 200, terminal: false, content: '{"action":"research","model":"astra"}', tool_calls: [], finish_reason: "stop", prompt_tokens: 2, completion_tokens: 1 };
 function fixture(options: { conversation?: boolean; academicEnabled?: boolean; saved?: { intake: Intake; resume: unknown }; classifierFailure?: boolean } = {}) {
@@ -40,8 +44,27 @@ function fixture(options: { conversation?: boolean; academicEnabled?: boolean; s
   const classifier = vi.fn(async () => { if (options.classifierFailure) throw new Error("classifier unavailable"); return classifierResult; });
   const admin = { from(table: string) {
     let inserted = false;
-    const result = () => ({ data: table === "legal_research_jobs" && inserted ? { id: "job" } : table === "v2_eval_runs" && options.saved ? { id: "row", status: "paused", agent_state: options.saved } : null, error: null });
-    const q = { select: () => q, eq: () => q, update: () => q, insert: () => { inserted = true; return q; }, maybeSingle: async () => result(), then: (resolve: (value: unknown) => unknown) => Promise.resolve(result()).then(resolve) };
+    const filters = new Map<string, unknown>();
+    const candidate = () => {
+      if (table === "user_roles") return { user_id: "owner", role: "admin" };
+      if (table === "legal_research_jobs" && inserted) return { id: "job" };
+      if (table === "v2_eval_runs" && options.saved) return {
+        id: "row", run_id: options.saved.intake.run_id, status: "paused",
+        last_beat_at: null, agent_state: options.saved,
+      };
+      return null;
+    };
+    const result = () => {
+      const row: Record<string, unknown> | null = candidate();
+      return { data: row && [...filters].every(([name, value]) => row[name] === value) ? row : null, error: null };
+    };
+    const q = {
+      select: () => q, update: () => q, insert: () => { inserted = true; return q; },
+      eq(name: string, value: unknown) { filters.set(name, value); return q; },
+      is(name: string, value: null) { filters.set(name, value); return q; },
+      maybeSingle: async () => result(),
+      then: (resolve: (value: unknown) => unknown) => Promise.resolve(result()).then(resolve),
+    };
     return q;
   } };
   const userClient = { auth: { getUser: async () => ({ data: { user: { id: "owner" } } }) }, rpc: async (name: string, args: unknown) => { charges.push({ name, args }); return { data: { ok: true }, error: null }; } };
@@ -51,7 +74,7 @@ function fixture(options: { conversation?: boolean; academicEnabled?: boolean; s
     academicWritingEnabled: () => options.academicEnabled ?? true,
     RESEARCH_CREDIT_COST: 10, SOURCE_SEARCH_CREDIT_COST: 3, ACADEMIC_CHAPTER_CREDIT_COST: 20,
     resolveOwnedProjectId: async () => null, setCostCorrelation: () => {},
-    loadOwnedConversationContext: async () => ({ conversationId: options.conversation === false ? null : "conversation", context: "context" }),
+    loadOwnedConversationContext: async () => ({ conversationId: options.conversation === false ? null : "conversation", context: "context", triggerAttachments: [] }),
     routeModel: (input: Parameters<typeof routeModel>[0]) => routeModel(input, { chat: classifier as never }),
     acquireOperationLock: async () => ({ ok: true, bypass: true }),
     driveRun: async (_admin: unknown, intake: Intake, resume: unknown) => { runs.push({ intake, resume }); },
@@ -71,7 +94,7 @@ describe("new ordinary research policy through the actual request handler", () =
     ["source search", { mode: "source_search" }, {}, 0, SOURCE_SEARCH_BUDGETS],
     ["academic context", { mode: "academic_chapter", project_context: {} }, {}, 0, DEFAULT_BUDGETS],
     ["standalone research", {}, { conversation: false }, 0, DEFAULT_BUDGETS],
-    ["attached evidence", { attachments: [{ storage_path: "owner/file", file_name: "file.pdf", mime_type: "application/pdf" }] }, {}, 0, DEFAULT_BUDGETS],
+    ["attached evidence", { attachments: [{ storage_path: "owner/research/file.pdf", file_name: "file.pdf", mime_type: "application/pdf" }] }, {}, 0, DEFAULT_BUDGETS],
     ["classifier failure", {}, { classifierFailure: true }, 1, DEFAULT_BUDGETS],
   ])("%s pins exact SOL 6.1 medium without new classifier calls or quota changes", async (_name, body, options, count, budgets) => {
     const f = fixture(options);

@@ -800,8 +800,17 @@ async function runFetchBody(
   // ── Local corpus body (no HTTP) ──────────────────────────────────────────
   // Only reachable through a durable lookup candidate: the model cannot name
   // a local_document_id, and identity comes from the candidate, not the call.
-  if (discovery?.local_document_id && !input.url) {
-    return await acquireLocalBody(store, discovery, input, ledger, opts?.admin, opts?.corpusOnly);
+  if (discovery?.local_document_id) {
+    // Never let a caller change the network destination of a local handle.
+    if (input.url && input.url !== discovery.url) {
+      return { ok: false, error: discovery.url ? "conflicting_result_url" : "no_usable_url", http_attempts: 0 };
+    }
+    const local = await acquireLocalBody(store, discovery, input, ledger, opts?.admin, opts?.corpusOnly);
+    // An absent/empty local body may still be available at its own public
+    // URL. No fallback for a closed plan, conflicting identity or stale path.
+    if (opts?.corpusOnly || !discovery.url || discovery.origin !== "corpus" ||
+        !/^local_(?:document_unavailable|body_)/.test(local.error ?? "")) return local;
+    // Fall through to ordinary URL safety, checkpoint and request budgets.
   }
 
   if (opts?.corpusOnly) return { ok: false, error: "corpus_handle_required", http_attempts: 0 };

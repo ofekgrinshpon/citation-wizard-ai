@@ -199,7 +199,8 @@ describe("static coverage", () => {
     expect(read(v2 + "verification/temporalValidity.ts")).toContain('costStage: "v2_temporal_validity"');
     const d = read(v2 + "drafting/draft.ts");
     for (const s of ["v2_drafter", "v2_drafter_repair", "v2_coverage_check"]) expect(d).toContain(`costStage: "${s}"`);
-    expect(read(v2 + "tools/search.ts")).toContain('trackedFetch(PPLX_URL');
+    expect(read(v2 + "tools/search.ts")).toContain("await runRawWebSearch(input)");
+    expect(read(v2 + "tools/search.ts")).not.toMatch(/chat\/completions|\bfetch\(/);
     expect(read(v2 + "tools/rawWebSearch.ts")).toContain('stage: "v2_raw_web_search"');
     expect(read(v2 + "index.ts")).toMatch(/function driveRun\([\s\S]*withCostTelemetry\("legal-research-v2"/);
     // chat() call count matches tagged count (7 model call sites + router 2).

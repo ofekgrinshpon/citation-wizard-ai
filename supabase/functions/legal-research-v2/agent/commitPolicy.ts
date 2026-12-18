@@ -20,6 +20,8 @@ export interface CommitSignals {
   obligations_satisfied: number;
   stale_streak: number;
   research_steps_left: number;
+  /** A recent failed read or a search with a legal source still to open. */
+  pending_read?: boolean;
   /**
    * Authorities the agent itself chose to pursue that are still unacquired and
    * still have untried candidates. Information for the stale signal only —
@@ -32,6 +34,7 @@ export type CommitDirectiveKind =
   | "named_authority_ready"
   | "early_commit"
   | "stale_research"
+  | "read_alternative"
   | "mandatory_commit";
 
 export interface CommitDirective {
@@ -113,6 +116,13 @@ export class CommitTracker {
   /** The single directive (if any) to append after the current tool round. */
   directive(s: CommitSignals): CommitDirective | null {
     if (s.research_steps_left <= 0) return { kind: "mandatory_commit", text: MANDATORY_TEXT };
+    // The loop increments the step before dispatch. At 2 left there is
+    // exactly one usable research turn, at 1 left it is already memo-only.
+    if (s.research_steps_left === 2 && s.pending_read && !this.issued.has("read_alternative")) {
+      this.issued.add("read_alternative");
+      return { kind: "read_alternative", text:
+        "נותר תור מחקר אחד. אם חסר מקור דרוש ויש מועמד מתאים, קרא כעת את גופו ב־fetch לפי result_id. אל תחזור לכתובת שנכשלה. אם אין מועמד מתאים הגש תזכיר וציין את החסר." };
+    }
     if (s.research_steps_left <= 2 && !this.issued.has("mandatory_commit")) {
       this.issued.add("mandatory_commit");
       return { kind: "mandatory_commit", text: MANDATORY_TEXT };

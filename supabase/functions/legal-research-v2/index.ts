@@ -1282,6 +1282,10 @@ async function runPipeline(
       )
     ).length,
     /** Acquisition transport (v2_local_corpus_body_acquisition_v1). */
+    discovery_revision: "direct-local-v1",
+    direct_search_cache_hits: agent.stats.direct_search_cache_hits,
+    alternate_read_attempts: agent.stats.alternate_read_attempts,
+    alternate_read_successes: agent.stats.alternate_read_successes,
     local_corpus_acquisitions: agent.stats.local_corpus_acquisitions,
     local_corpus_bindings: agent.stats.local_corpus_bindings,
     /** Broad web search (v2_raw_web_search_v1). */
