@@ -478,6 +478,8 @@ export interface VerifiedSourceRef {
   locator?: string;
   support: SupportVerdict;
   support_provenance?: SupportProvenance;
+  /** Role of the verified judicial excerpt, not the author's claimed role. */
+  judicial_basis?: string;
   /** Carried to the deterministic renderer so a footnote can be a citation. */
   bibliographic?: BibliographicMetadata;
 }

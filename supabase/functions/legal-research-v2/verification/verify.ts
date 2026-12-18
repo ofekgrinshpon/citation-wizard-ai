@@ -28,6 +28,9 @@ import {
   normalizeDocketText,
 } from "../shared/primitives.ts";
 import { bodyIdentityOf } from "../evidence/evidenceStore.ts";
+import { judgmentIndex } from "../evidence/judgmentPassages.ts";
+import { judgmentCitationMetadata } from "../shared/judgmentCitation.ts";
+import { attributionFailure, locateEvidence, type LocatedEvidence } from "./locatedEvidence.ts";
 import { isTemporallySensitive } from "./temporalValidity.ts";
 import { createSpanMatcher } from "./spanMatch.ts";
 import { verifySupport, type SupportInput } from "./supportVerifier.ts";
@@ -145,12 +148,6 @@ export function checkBodyRead(source: EvidenceSource | null): IdentityCheck {
   return { ok: true, detail: `read ${source.text_length} chars` };
 }
 
-function contextAround(text: string, span: string): string {
-  const idx = text.indexOf(span);
-  if (idx < 0) return "";
-  return text.slice(Math.max(0, idx - 400), idx + span.length + 400);
-}
-
 /** Never fall back to a model's page number. Use the same matching policy
  * as verification, including PDF line breaks. Omit ambiguous/cross-page hits. */
 function verifiedUploadLocator(
@@ -201,17 +198,17 @@ export async function verifyMemo(opts: {
     st.rejection_detail = detail.slice(0, 240);
   };
 
-  interface Survivor {
+  interface Survivor extends LocatedEvidence {
     pair_id: string;
     claim_id: string;
     source: EvidenceSource;
-    span: string;
-    locator?: string;
   }
   const survivors: Survivor[] = [];
 
   // Pass-scoped: normalized/dense body forms reused across spans, keyed by text.
   const spanMatcher = createSpanMatcher();
+  const indexes = new Map<string, ReturnType<typeof judgmentIndex>>();
+  const metadata = new Map<string, ReturnType<typeof judgmentCitationMetadata>>();
   const claimsById = uniqueById(opts.memo.claims, (c) => c.claim_id);
   for (const claim of opts.memo.claims) {
     for (const ev of claim.evidence) {
@@ -296,17 +293,33 @@ export async function verifyMemo(opts: {
 
       // CHECK 3 — verbatim span.
       const span = spanMatcher(source.extracted_text, ev.quoted_span ?? "");
-      if (!span.matched) {
+      if (span.matched && !indexes.has(source.source_id)) {
+        indexes.set(source.source_id, judgmentIndex(source.extracted_text));
+        if (!source.user_document) metadata.set(source.source_id, judgmentCitationMetadata(
+          source.extracted_text, source.bibliographic, source.pdf_extraction,
+        ));
+      }
+      const evidence = span.matched ? locateEvidence(source.extracted_text, span, indexes.get(source.source_id)) : null;
+      if (!evidence) {
         const reason = span.status === "too_short" ? "span_too_short" : "span_not_found";
+        const detail = span.matched ? "ambiguous quotation: provide a unique verbatim body excerpt" : span.detail;
         rejected.push({
           claim_id: claim.claim_id,
           source_id: ev.source_id,
           reason,
-          detail: span.detail,
+          detail,
           stage: "span",
         });
-        fail(ev.source_id, "span", reason, span.detail);
+        fail(ev.source_id, "span", reason, detail);
         continue;
+      }
+      const caption = metadata.get(source.source_id)?.judgment;
+      if (caption) {
+        if (!evidence.judgment) {
+          evidence.judgment = { role: "unknown", bound: false };
+          evidence.locator = undefined;
+        }
+        evidence.judgment.caption = caption;
       }
       st.span = true;
       counters.span_verified_pairs += 1;
@@ -315,8 +328,7 @@ export async function verifyMemo(opts: {
         pair_id,
         claim_id: claim.claim_id,
         source,
-        span: span.verified_span,
-        locator: ev.locator,
+        ...evidence,
       });
     }
   }
@@ -326,14 +338,16 @@ export async function verifyMemo(opts: {
     pair_id: s.pair_id,
     proposition: claimsById.get(s.claim_id)!.proposition,
     span: s.span,
-    context: contextAround(s.source.extracted_text, s.span).slice(0, 1_200),
+    context: s.context,
+    judgment: s.judgment,
+    locator: s.source.user_document ? undefined : s.locator,
   }));
   const { verdicts, error } = await verifySupport(inputs, { model: opts.model, usage: opts.usage });
   const verdictById = uniqueById(verdicts, (v) => v.pair_id);
 
   const byClaim = new Map<string, VerifiedSourceRef[]>();
   for (const s of survivors) {
-    const v = verdictById.get(s.pair_id);
+    let v = verdictById.get(s.pair_id);
     if (!v) {
       const detail = error ?? "missing or duplicate verdict for this pair";
       rejected.push({
@@ -345,6 +359,13 @@ export async function verifyMemo(opts: {
       });
       fail(s.source.source_id, "support", "verifier_unavailable", detail);
       continue;
+    }
+    if (v.support === "supports") {
+      const failure = attributionFailure(s, claimsById.get(s.claim_id)!.proposition, v.judicial_basis);
+      if (failure) {
+        v = { ...v, support: "does_not_support", reason: failure };
+        verdictById.set(s.pair_id, v);
+      }
     }
     counters.support_verdicts[v.support] += 1;
     if (v.support !== "supports") {
@@ -371,17 +392,19 @@ export async function verifyMemo(opts: {
     // page/section locator and no expiring signed URL.
     const isUploadedAuthority = !!ud &&
       assessUserDocumentAuthority(s.source, opts.expected).ok;
+    const meta = metadata.get(s.source.source_id);
     list.push({
       source_id: s.source.source_id,
       display_title: ud && !isUploadedAuthority
         ? userDocumentCitationTitle(ud.file_name)
-        : s.source.title,
+        : meta?.judgment && meta.title ? meta.title : s.source.title,
       url: ud ? undefined : s.source.url,
       verified_span: s.span,
       locator: ud ? verifiedUploadLocator(s.source, s.span, spanMatcher) : s.locator,
       support: v.support,
+      ...(s.judgment ? { judicial_basis: v.judicial_basis ?? "unknown" } : {}),
       // Identification/attribution only — never evidence of a proposition.
-      bibliographic: ud ? undefined : s.source.bibliographic,
+      bibliographic: meta,
     });
     byClaim.set(s.claim_id, list);
 

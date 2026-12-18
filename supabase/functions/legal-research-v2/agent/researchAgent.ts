@@ -100,6 +100,7 @@ import {
 import { normalizeDraftingBrief } from "../drafting/draftingBrief.ts";
 
 import { StopPolicy, type StopPolicyJson } from "./stopPolicy.ts";
+import { judgmentReminder } from "./judgmentReview.ts";
 import { CommitTracker, obligationsSatisfied } from "./commitPolicy.ts";
 import {
   CONTEXT,
@@ -1250,6 +1251,7 @@ export async function runResearchAgent(opts: {
               tool_call_id: call.id,
               content: JSON.stringify({
                 memo_not_accepted_yet: true,
+                judgment_review: judgmentReminder(opts.store, candidateMemo, !policy.researchExhausted()),
                 coverage_reflection: buildCoverageReflection({
                   question: opts.intake.question,
                   researchBudgetLeft: !policy.researchExhausted(),

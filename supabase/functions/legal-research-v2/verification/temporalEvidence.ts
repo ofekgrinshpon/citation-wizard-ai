@@ -17,6 +17,7 @@
 import type { EvidenceSource, VerifiedClaim } from "../types.ts";
 import type { EvidenceStore } from "../evidence/evidenceStore.ts";
 import { locateSection, normalizeSectionToken } from "../evidence/sectionLocator.ts";
+import { canonicalDocketIdsOf, detectStatuteSections } from "../shared/primitives.ts";
 import { isCurrentLawCapable } from "./temporalValidity.ts";
 
 export const TEMPORAL_EVIDENCE_LIMITS = {
@@ -36,7 +37,7 @@ export const TEMPORAL_EVIDENCE_LIMITS = {
   PREFIX_CHARS: 2_500,
 };
 
-export type TemporalExcerptKind = "verified_span" | "statute_section" | "source_prefix";
+export type TemporalExcerptKind = "verified_span" | "statute_section" | "source_prefix" | "countercheck" | "commencement";
 
 export interface TemporalExcerpt {
   source_id: string;
@@ -99,14 +100,62 @@ export function prefixExcerpt(source: EvidenceSource): TemporalExcerpt {
 }
 
 /**
+ * An explicitly linked official change may qualify a claim even if the memo
+ * only cites the older source. These excerpts can challenge, never establish
+ * current law. Require a typed docket or both statute and exact section in
+ * the same small window. Neither a matching number nor a search title counts.
+ */
+function findCounterchecks(
+  claim: VerifiedClaim, supporting: EvidenceSource[], store: EvidenceStore, limit: number,
+): TemporalExcerpt[] {
+  if (limit <= 0) return [];
+  const dockets = new Set(canonicalDocketIdsOf(claim.proposition));
+  if (!dockets.size) {
+    for (const s of supporting) {
+      if (s.body_identity && !s.body_identity.ambiguous) {
+        for (const id of s.body_identity.primary_docket_ids) dockets.add(id);
+      }
+    }
+  }
+  const statutes = detectStatuteSections(claim.proposition)
+    .filter(r => claim.proposition.includes(r.statute_title_he));
+  if (!dockets.size && !statutes.length) return [];
+  const out: TemporalExcerpt[] = [];
+  for (const source of store.readable?.() ?? []) {
+    if (source.user_document || source.origin === "user_document" ||
+        supporting.some(s => s.source_id === source.source_id) || !isCurrentLawCapable(source, claim)) continue;
+    const body = source.extracted_text;
+    if (!statutes.length && !(source.body_identity?.body_docket_ids ?? canonicalDocketIdsOf(body))
+      .some(id => dockets.has(id))) continue;
+    const changes = /(?:בוטל|שונ[תה]|צומצמ|צמצמ|סויג|הוגבל|נהפכ|נהפך|לא תחול|אין להחיל|אין עוד תחולה|תיקון מס|במקום|תחילתו של|הוראות מעבר)/gu;
+    for (const m of body.matchAll(changes)) {
+      const local = body.slice(Math.max(0, m.index! - 240), m.index! + 240);
+      const related = (dockets.size && canonicalDocketIdsOf(local).some(id => dockets.has(id))) ||
+        statutes.some(r => local.includes(r.statute_title_he) &&
+          extractSectionTokens(local).includes(r.section));
+      if (!related) continue;
+      out.push({
+        kind: "countercheck", source_id: source.source_id, url: source.url,
+        title: source.title, text: body.slice(Math.max(0, m.index! - 460), m.index! + 540),
+      });
+      break;
+    }
+    if (out.length === limit) break;
+  }
+  return out;
+}
+
+/**
  * Build the bounded temporal evidence packet for ONE claim, from the sources
- * that actually supported it. Returns an empty packet when the claim has no
+ * that actually supported it and any bounded, explicitly linked challenges.
+ * Returns an empty packet when the claim has no
  * current-law-capable supporting source for its jurisdiction/topic — the caller
  * then marks that claim unresolved.
  */
 export function buildClaimTemporalEvidence(
   claim: VerifiedClaim,
   store: EvidenceStore,
+  dated = false,
 ): ClaimTemporalEvidence {
   const excerpts: TemporalExcerpt[] = [];
   const sourceIds: string[] = [];
@@ -115,7 +164,7 @@ export function buildClaimTemporalEvidence(
     TEMPORAL_EVIDENCE_LIMITS.MAX_SECTIONS_PER_CLAIM,
   );
 
-  const refs = (claim.sources ?? []).slice(0, TEMPORAL_EVIDENCE_LIMITS.MAX_SOURCES_PER_CLAIM);
+  const refs = claim.sources ?? [];
   const capableOwn: EvidenceSource[] = [];
   for (const ref of refs) {
     const source = store.get(ref.source_id);
@@ -162,6 +211,7 @@ export function buildClaimTemporalEvidence(
       excerpts.push(...local);
       if (!sourceIds.includes(source.source_id)) sourceIds.push(source.source_id);
     }
+    if (capableOwn.length === TEMPORAL_EVIDENCE_LIMITS.MAX_SOURCES_PER_CLAIM) break;
   }
 
   // Same-source fallback: the claim HAS a current-law-capable supporting
@@ -180,10 +230,29 @@ export function buildClaimTemporalEvidence(
     };
   }
 
+  // Keep verified quotations from every supporting source ahead of optional
+  // section windows. Counterevidence cannot displace the supporting quotes.
+  const spans = excerpts.filter(e => e.kind === "verified_span");
+  const extra = excerpts.filter(e => e.kind !== "verified_span");
+  const challenges = spans.length ? findCounterchecks(claim, capableOwn, store,
+    TEMPORAL_EVIDENCE_LIMITS.MAX_SOURCES_PER_CLAIM - sourceIds.length) : [];
+  // Commencement and transition clauses are often at the very end, far
+  // outside the window of the operative provision. Keep the packet capped.
+  const timing: TemporalExcerpt[] = [];
+  if (dated) {
+    for (const source of new Set(capableOwn)) {
+      const body = source.extracted_text;
+      const marker = /תחילת[והןם] של |תחילה ותחולה|הוראות מעבר|ייכנס לתוקף ביום|תחילתו ביום/u.exec(body);
+      if (!marker || spans.some(e => e.source_id === source.source_id && e.text.includes(marker[0]))) continue;
+      timing.push({ source_id: source.source_id, title: source.title, url: source.url,
+        kind: "commencement", text: body.slice(Math.max(0, marker.index - 120), marker.index + 880) });
+    }
+  }
+  const selected = [...spans, ...challenges, ...timing, ...extra].slice(0, TEMPORAL_EVIDENCE_LIMITS.MAX_EXCERPTS_PER_CLAIM);
   return {
     claim_id: claim.claim_id,
-    excerpts: excerpts.slice(0, TEMPORAL_EVIDENCE_LIMITS.MAX_EXCERPTS_PER_CLAIM),
-    source_ids: sourceIds,
+    excerpts: selected,
+    source_ids: [...new Set(selected.map(e => e.source_id))],
     fallback_prefix: false,
   };
 }
@@ -195,6 +264,10 @@ export function renderClaimEvidence(ev: ClaimTemporalEvidence): string {
       ? `סעיף ${e.section} מתוך המקור`
       : e.kind === "verified_span"
       ? "קטע מאומת מתוך המקור"
+      : e.kind === "commencement"
+      ? "בדיקת תחילה, תחולה והוראות מעבר"
+      : e.kind === "countercheck"
+      ? "בדיקת סתירה בלבד, אינה אסמכתה חיובית"
       : "פתיח המקור";
     return `[${label}] מקור ${e.source_id} | ${e.title.slice(0, 120)} | ${e.url ?? ""}\n${e.text}`;
   });
