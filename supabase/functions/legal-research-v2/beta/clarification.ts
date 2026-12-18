@@ -153,10 +153,13 @@ export function applyUserReply(input: {
       ...saved,
       awaiting_user: null,
       clarification_id: undefined,
-      ...(pending.length || restrict || plan?.version === 1 ? {
+      ...(pending.length || restrict || plan?.version === 1 || intake?.agent_authored_answer ? {
         intake: {
           ...intake,
           ...(plan ? { task_plan: narrow(plan) } : {}),
+          ...(plan?.version !== 1 && intake?.agent_authored_answer ? {
+            audit_clarifications: [...(intake.audit_clarifications ?? []), reply],
+          } : {}),
           ...(intake?.paper?.plan ? { paper: { ...intake.paper, plan: narrow(intake.paper.plan) } } : {}),
           ...(pending.length ? {
             attachment_owner_id: owner,

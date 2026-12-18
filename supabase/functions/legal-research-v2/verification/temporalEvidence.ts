@@ -19,6 +19,7 @@ import type { EvidenceStore } from "../evidence/evidenceStore.ts";
 import { locateSection, normalizeSectionToken } from "../evidence/sectionLocator.ts";
 import { canonicalDocketIdsOf, detectStatuteSections } from "../shared/primitives.ts";
 import { isCurrentLawCapable } from "./temporalValidity.ts";
+import { intactJointSupport } from "./jointIntegrity.ts";
 
 export const TEMPORAL_EVIDENCE_LIMITS = {
   /** Supporting sources inspected per claim. */
@@ -46,6 +47,8 @@ export interface TemporalExcerpt {
   kind: TemporalExcerptKind;
   /** Section token when `kind === "statute_section"`. */
   section?: string;
+  /** Packet-local labels only, so members cannot be mistaken for individual proof. */
+  joint_group?: number;
   text: string;
 }
 
@@ -165,11 +168,37 @@ export function buildClaimTemporalEvidence(
   );
 
   const refs = claim.sources ?? [];
+  // Reserve every member before optional supporting references. A single
+  // document may supply several jointly verified excerpts, but it occupies
+  // only one source slot. A prefix is never a substitute for a lost member.
+  const joint = refs.filter(r => r.joint_support !== undefined);
+  const empty = (): ClaimTemporalEvidence => ({
+    claim_id: claim.claim_id, excerpts: [], source_ids: [], fallback_prefix: false,
+  });
+  if (joint.length && (joint.length > TEMPORAL_EVIDENCE_LIMITS.MAX_EXCERPTS_PER_CLAIM ||
+      !intactJointSupport(refs))) return empty();
+  const groupIds = [...new Set(joint.map(r => r.joint_support!.group_id))];
+  const ordered = joint.length ? [...joint, ...refs.filter(r => !r.joint_support)] : refs;
   const capableOwn: EvidenceSource[] = [];
-  for (const ref of refs) {
+  for (const ref of ordered) {
     const source = store.get(ref.source_id);
-    if (!source || !isCurrentLawCapable(source, claim)) continue;
-    capableOwn.push(source);
+    if (!source || !isCurrentLawCapable(source, claim)) {
+      if (ref.joint_support) return empty();
+      continue;
+    }
+    if (ref.joint_support) {
+      if (source.source_id !== ref.source_id || source.user_document || source.origin === "user_document" ||
+          ref.verified_span.length > TEMPORAL_EVIDENCE_LIMITS.MAX_CHARS_PER_EXCERPT) return empty();
+      const at = source.extracted_text.indexOf(ref.verified_span);
+      if (at < 0 || source.extracted_text.indexOf(ref.verified_span, at + 1) >= 0) return empty();
+    }
+    if (!joint.length || !capableOwn.some(s => s.source_id === source.source_id)) {
+      if (capableOwn.length === TEMPORAL_EVIDENCE_LIMITS.MAX_SOURCES_PER_CLAIM) {
+        if (ref.joint_support) return empty();
+        break;
+      }
+      capableOwn.push(source);
+    }
 
     const local: TemporalExcerpt[] = [];
     const tokens = sections.length
@@ -196,13 +225,16 @@ export function buildClaimTemporalEvidence(
       }
     }
 
-    const span = spanExcerpt(source, ref.verified_span);
+    // A context window can be identical for adjacent quotations, or clip
+    // the end of a long quote. Keep joint quotations distinct and exact.
+    const span = ref.joint_support ? ref.verified_span : spanExcerpt(source, ref.verified_span);
     if (span) {
       local.push({
         source_id: source.source_id,
         title: source.title,
         url: source.url,
         kind: "verified_span",
+        ...(ref.joint_support ? { joint_group: groupIds.indexOf(ref.joint_support.group_id) + 1 } : {}),
         text: span,
       });
     }
@@ -211,7 +243,7 @@ export function buildClaimTemporalEvidence(
       excerpts.push(...local);
       if (!sourceIds.includes(source.source_id)) sourceIds.push(source.source_id);
     }
-    if (capableOwn.length === TEMPORAL_EVIDENCE_LIMITS.MAX_SOURCES_PER_CLAIM) break;
+    if (!joint.length && capableOwn.length === TEMPORAL_EVIDENCE_LIMITS.MAX_SOURCES_PER_CLAIM) break;
   }
 
   // Same-source fallback: the claim HAS a current-law-capable supporting
@@ -248,6 +280,10 @@ export function buildClaimTemporalEvidence(
         kind: "commencement", text: body.slice(Math.max(0, marker.index - 120), marker.index + 880) });
     }
   }
+  // Never drop an identified challenge or commencement clause to make a
+  // composite claim fit. An empty packet is unresolved in assessTemporalValidity.
+  if (joint.length && spans.length + challenges.length + timing.length >
+      TEMPORAL_EVIDENCE_LIMITS.MAX_EXCERPTS_PER_CLAIM) return empty();
   const selected = [...spans, ...challenges, ...timing, ...extra].slice(0, TEMPORAL_EVIDENCE_LIMITS.MAX_EXCERPTS_PER_CLAIM);
   return {
     claim_id: claim.claim_id,
@@ -260,7 +296,9 @@ export function buildClaimTemporalEvidence(
 /** Render one claim's packet for the model — claim_id → its own excerpts only. */
 export function renderClaimEvidence(ev: ClaimTemporalEvidence): string {
   const rows = ev.excerpts.map((e) => {
-    const label = e.kind === "statute_section"
+    const label = e.joint_group
+      ? `ראיה משולבת ${e.joint_group}, בחן את כל הקטעים בקבוצה יחד`
+      : e.kind === "statute_section"
       ? `סעיף ${e.section} מתוך המקור`
       : e.kind === "verified_span"
       ? "קטע מאומת מתוך המקור"

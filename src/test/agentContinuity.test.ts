@@ -180,6 +180,17 @@ describe("clarifications and retries", () => {
     assert.equal(legacy.agent_state.intake.task_plan.external_search, false);
   });
 
+  it("retains authenticated clarifications for final review without inventing a plan or public search terms", () => {
+    const row = { ...paused, agent_state: { ...paused.agent_state, intake: {
+      ...paused.agent_state.intake, agent_authored_answer: true,
+    } } };
+    const d = applyUserReply({ ...input, row, reply: "רק לעניין הצד השני" });
+    if (!d.ok) throw new Error(d.error);
+    assert.deepEqual(d.agent_state.intake.audit_clarifications, ["רק לעניין הצד השני"]);
+    assert.equal(d.agent_state.intake.task_plan, undefined);
+    assert.equal(applyUserReply({ ...input, row, userId: "impostor" }).ok, false);
+  });
+
   it("R03 relinks a saved answer even if the first delivery was interrupted", async () => {
     const job = { id: jobId, user_id: uid, conversation_id: thread, response_message_id: null,
       status: "done", result: { pipeline_version: "v2", source_pack: { recommended: [1] }, output_mode: "sources", debug: { private: true } } };

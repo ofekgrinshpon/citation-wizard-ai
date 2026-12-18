@@ -4,7 +4,7 @@
  *   1. IDENTITY   — is the fetched text the claimed document? (deterministic)
  *   2. BODY READ  — did we actually read a real document? (deterministic)
  *   3. SPAN       — is the quoted span verbatim in that body? (deterministic)
- *   4. SUPPORT    — does the verified span support the claim? (one batched LLM call)
+ *   4. SUPPORT    — per-excerpt entailment, then an optional joint check for complementary excerpts.
  *
  * Anything rejected here never reaches the drafter.
  */
@@ -17,6 +17,7 @@ import type {
   SupportVerdict,
   VerificationStage,
   VerificationOutcome,
+  VerificationPairTrace,
   VerifiedClaim,
   VerifiedSourceRef,
 } from "../types.ts";
@@ -30,7 +31,8 @@ import {
 import { bodyIdentityOf } from "../evidence/evidenceStore.ts";
 import { judgmentIndex } from "../evidence/judgmentPassages.ts";
 import { judgmentCitationMetadata } from "../shared/judgmentCitation.ts";
-import { attributionFailure, locateEvidence, type LocatedEvidence } from "./locatedEvidence.ts";
+import { attributionFailure, locateEvidence } from "./locatedEvidence.ts";
+import { verifyJointSupport, type CheckedPair } from "./jointSupport.ts";
 import { isTemporallySensitive } from "./temporalValidity.ts";
 import { createSpanMatcher } from "./spanMatch.ts";
 import { verifySupport, type SupportInput } from "./supportVerifier.ts";
@@ -172,10 +174,16 @@ export async function verifyMemo(opts: {
   expected: ExpectedIdentity;
   model: string;
   usage: UsageLedger;
+  allowJoint?: boolean;
 }): Promise<VerificationOutcome> {
   const rejected: RejectedPair[] = [];
+  const pair_trace = new Map<string, VerificationPairTrace>();
+  const reject = (id: string, rejection: RejectedPair) => {
+    rejected.push(rejection);
+    pair_trace.set(id, { ...pair_trace.get(id), rejection });
+  };
   const authority_promotions: AuthorityPromotionTelemetry[] = [];
-  const counters = {
+  const counters: VerificationOutcome["counters"] = {
     total_evidence_pairs: 0,
     identity_verified_pairs: 0,
     span_verified_pairs: 0,
@@ -198,12 +206,7 @@ export async function verifyMemo(opts: {
     st.rejection_detail = detail.slice(0, 240);
   };
 
-  interface Survivor extends LocatedEvidence {
-    pair_id: string;
-    claim_id: string;
-    source: EvidenceSource;
-  }
-  const survivors: Survivor[] = [];
+  const survivors: CheckedPair[] = [];
 
   // Pass-scoped: normalized/dense body forms reused across spans, keyed by text.
   const spanMatcher = createSpanMatcher();
@@ -215,7 +218,7 @@ export async function verifyMemo(opts: {
       counters.total_evidence_pairs += 1;
       const pair_id = `${claim.claim_id}|${ev.source_id}|${counters.total_evidence_pairs}`;
       if (!claim.claim_id.trim() || !claimsById.has(claim.claim_id)) {
-        rejected.push({
+        reject(pair_id, {
           claim_id: claim.claim_id,
           source_id: ev.source_id,
           reason: "identity_mismatch",
@@ -236,7 +239,7 @@ export async function verifyMemo(opts: {
           : source.text_length < 400
           ? "empty_body"
           : "not_actual_document";
-        rejected.push({
+        reject(pair_id, {
           claim_id: claim.claim_id,
           source_id: ev.source_id,
           reason,
@@ -253,7 +256,7 @@ export async function verifyMemo(opts: {
       const identity = checkIdentity(source, opts.expected);
       st.identity_basis = identity.detail.slice(0, 240);
       if (!identity.ok) {
-        rejected.push({
+        reject(pair_id, {
           claim_id: claim.claim_id,
           source_id: ev.source_id,
           reason: "identity_mismatch",
@@ -279,7 +282,7 @@ export async function verifyMemo(opts: {
         if (!authority.ok) {
           const detail =
             `private user document cannot establish a proposition of law (${authority.telemetry.reason})`;
-          rejected.push({
+          reject(pair_id, {
             claim_id: claim.claim_id,
             source_id: ev.source_id,
             reason: "user_document_not_legal_authority",
@@ -303,7 +306,7 @@ export async function verifyMemo(opts: {
       if (!evidence) {
         const reason = span.status === "too_short" ? "span_too_short" : "span_not_found";
         const detail = span.matched ? "ambiguous quotation: provide a unique verbatim body excerpt" : span.detail;
-        rejected.push({
+        reject(pair_id, {
           claim_id: claim.claim_id,
           source_id: ev.source_id,
           reason,
@@ -333,7 +336,7 @@ export async function verifyMemo(opts: {
     }
   }
 
-  // CHECK 4 — one batched support call.
+  // CHECK 4 — individual verdicts remain separate from joint support.
   const inputs: SupportInput[] = survivors.map((s) => ({
     pair_id: s.pair_id,
     proposition: claimsById.get(s.claim_id)!.proposition,
@@ -345,12 +348,27 @@ export async function verifyMemo(opts: {
   const { verdicts, error } = await verifySupport(inputs, { model: opts.model, usage: opts.usage });
   const verdictById = uniqueById(verdicts, (v) => v.pair_id);
 
+  const joint = opts.allowJoint && !error
+    ? await verifyJointSupport(claimsById, survivors, verdictById, opts)
+    : undefined;
+  if (joint) {
+    counters.joint_groups_checked = joint.checked;
+    counters.joint_groups_accepted = joint.accepted;
+    counters.joint_batch_failed = joint.failed;
+  }
+
   const byClaim = new Map<string, VerifiedSourceRef[]>();
   for (const s of survivors) {
+    const { pair_id } = s;
+    const group = joint?.outcomes.get(pair_id);
+    const trace: VerificationPairTrace = {
+      span: s.span, locator: s.source.user_document ? undefined : s.locator, joint_verdict: group?.verdict,
+    };
+    pair_trace.set(pair_id, trace);
     let v = verdictById.get(s.pair_id);
     if (!v) {
       const detail = error ?? "missing or duplicate verdict for this pair";
-      rejected.push({
+      reject(pair_id, {
         claim_id: s.claim_id,
         source_id: s.source.source_id,
         reason: "verifier_unavailable",
@@ -367,14 +385,15 @@ export async function verifyMemo(opts: {
         verdictById.set(s.pair_id, v);
       }
     }
+    trace.verdict = v.support;
     counters.support_verdicts[v.support] += 1;
-    if (v.support !== "supports") {
-      // A partial quote is a lead for narrowing the claim, never evidence of
-      // the full proposition. Keep independent, fully supported pairs intact.
+    if (v.support !== "supports" && !group?.membership) {
+      // The individual quote does not prove the claim and there is no
+      // independently confirmed complete set of excerpts for this source.
       const detail = v.support === "supports_partially"
         ? `supports_partially: ${v.reason}. צמצם או פצל את הטענה ואמת כל חלק מחדש.`
         : v.reason;
-      rejected.push({
+      reject(pair_id, {
         claim_id: s.claim_id,
         source_id: s.source.source_id,
         reason: "support_does_not_support",
@@ -393,7 +412,7 @@ export async function verifyMemo(opts: {
     const isUploadedAuthority = !!ud &&
       assessUserDocumentAuthority(s.source, opts.expected).ok;
     const meta = metadata.get(s.source.source_id);
-    list.push({
+    const ref: VerifiedSourceRef = {
       source_id: s.source.source_id,
       display_title: ud && !isUploadedAuthority
         ? userDocumentCitationTitle(ud.file_name)
@@ -401,11 +420,17 @@ export async function verifyMemo(opts: {
       url: ud ? undefined : s.source.url,
       verified_span: s.span,
       locator: ud ? verifiedUploadLocator(s.source, s.span, spanMatcher) : s.locator,
-      support: v.support,
-      ...(s.judgment ? { judicial_basis: v.judicial_basis ?? "unknown" } : {}),
+      // This is support from the source as a whole. Each joint member
+      // carries its own original verdict and cannot be used independently.
+      support: "supports",
+      ...(group?.membership ? { joint_support: group.membership } : {}),
+      ...(s.judgment ? { judicial_basis: group?.role ?? v.judicial_basis ?? "unknown" } : {}),
       // Identification/attribution only — never evidence of a proposition.
       bibliographic: meta,
-    });
+    };
+    trace.accepted = ref;
+    trace.locator = ref.locator;
+    list.push(ref);
     byClaim.set(s.claim_id, list);
 
   }
@@ -460,13 +485,14 @@ export async function verifyMemo(opts: {
       return finding === "supports_partially" || (documentSynthesis && finding === "does_not_support");
     })) continue;
     const bases = pairs.map(p => claims.filter(c => c.sources.some(s =>
-      s.source_id === p.source.source_id && s.verified_span === p.span && s.support === "supports"
+      !s.joint_support && s.source_id === p.source.source_id && s.verified_span === p.span && s.support === "supports"
     )).map(c => c.claim_id));
     if (bases.every(ids => ids.length > 0)) {
       review_bases.set(claim_id, [...new Set(bases.flat())]);
     }
   }
   return {
+    pair_trace,
     review_bases,
     pack: { claims, unsupported_claims: unsupported },
     rejected,

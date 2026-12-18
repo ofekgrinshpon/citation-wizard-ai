@@ -88,6 +88,20 @@ export interface BetaResultShape {
   debug: Record<string, unknown>;
 }
 
+// These rows include verbatim evidence and rejected claims. Preserve them on
+// the restricted run record only, including when a paper embeds last_chapter.
+const privateTelemetryKeys = new Set([
+  "verification_forensics", "verification_forensics_repaired", "correction_forensics",
+]);
+
+function betaTelemetry(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(betaTelemetry);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => !privateTelemetryKeys.has(key))
+    .map(([key, item]) => [key, betaTelemetry(item)]));
+}
+
 /** Map the deterministic V2 render onto the shape the beta UI already reads. */
 export function toBetaResult(out: Record<string, unknown>): BetaResultShape {
   const footnotes = (out.footnotes ?? []) as Footnote[];
@@ -148,7 +162,10 @@ export function toBetaResult(out: Record<string, unknown>): BetaResultShape {
       run_id: out.run_id ?? null,
       invariant_errors: out.invariant_errors ?? [],
       unresolved_questions: out.unresolved_questions ?? [],
-      telemetry: out.telemetry ?? null,
+      // finishJobSuccess uses this diagnostic for refunds. Preserve the signal
+      // if the only record of a transport failure was a verifier's reason.
+      ...(hasAmbiguousFailure({ telemetry: out.telemetry }) ? { execution_outcome_unknown: true } : {}),
+      telemetry: betaTelemetry(out.telemetry ?? null),
       agent_error: out.agent_error ?? null,
       drafter_error: out.drafter_error ?? null,
     },

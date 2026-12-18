@@ -12,6 +12,7 @@ import {
   normalizeHebrewNumberRanges,
 } from "../shared/primitives.ts";
 import { stripInternalIds } from "../shared/titleHygiene.ts";
+import { intactJointSupport } from "../verification/jointIntegrity.ts";
 import {
   type BibliographicMetadata,
   formatAcademicCitation,
@@ -121,16 +122,23 @@ export function renderAnswer(
   const offset = Math.max(0, Math.floor(opts.footnote_offset ?? 0));
   const infoBySource = new Map<string, CitationInfo>();
   for (const c of pack.claims) {
+    if (!intactJointSupport(c.sources)) continue;
     for (const s of c.sources) {
+      // Legacy drafts have only source IDs. Derive the whole group's
+      // locator before checking whether other claims on that source agree.
+      const locator = s.joint_support
+        ? [...new Set(c.sources.filter(part => part.joint_support?.group_id === s.joint_support!.group_id)
+          .map(part => part.locator?.trim()).filter(Boolean))].join(", ") || undefined
+        : s.locator;
       const prior = infoBySource.get(s.source_id);
       if (prior) {
         // A source-wide fallback is safe only when every claim agrees.
-        if (prior.locator !== s.locator) prior.locator = undefined;
+        if (prior.locator !== locator) prior.locator = undefined;
       } else {
         infoBySource.set(s.source_id, {
           display_title: s.display_title,
           url: s.url,
-          locator: s.locator,
+          locator,
           bibliographic: s.bibliographic,
         });
       }
@@ -146,7 +154,7 @@ export function renderAnswer(
   for (const block of blocks) {
     const ids = block.type === "heading" ? [] : block.source_ids;
     const group: CitationOccurrence[] = [];
-    for (const id of ids) {
+    for (const id of new Set(ids)) {
       const baseInfo = infoBySource.get(id);
       if (!baseInfo) {
         invariant_errors.push(`block cites unverified source ${id}`);

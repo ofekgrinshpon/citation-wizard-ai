@@ -41,8 +41,8 @@ beforeEach(() => {
 afterEach(() => { globalThis.fetch = originalFetch; od.setOrdinarySpendLedgerForTests(null); delete globals.Deno; });
 
 describe("ordinary repair checkpointing", () => {
-  it("all three repair/fallback calls use the shared checkpoint option (ordinary + pilot)", () => {
-    assert.equal(SRC.match(/\.\.\.repairCheckpointOption\(intake, \(state: AgentStateJson\) => saveCheckpoint\(state, true\)\)/g)?.length, 3);
+  it("all four repair/fallback calls use the shared checkpoint option (ordinary + pilot)", () => {
+    assert.equal(SRC.match(/\.\.\.repairCheckpointOption\(intake, \(state: AgentStateJson\) => saveCheckpoint\(state, true\)\)/g)?.length, 4);
     assert.doesNotMatch(SRC, /intake\.agent_direct_provider \? \{ checkpoint: \(state: AgentStateJson\) => saveCheckpoint\(state, true\) \}/);
   });
   it("ordinary and pilot get a checkpoint; gateway stays without one", () => {

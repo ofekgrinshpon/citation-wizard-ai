@@ -39,8 +39,10 @@ describe("repair re-entry forwards run state (index.ts call sites)", () => {
   const src = readFileSync("supabase/functions/legal-research-v2/index.ts", "utf8");
   const calls = src.split("runResearchAgent({").slice(1);
 
-  it("has only the initial call and three bounded research repairs, never for prose", () => {
-    expect(calls).toHaveLength(4);
+  it("permits one final bounded continuation on a verified coverage gap", () => {
+    expect(calls).toHaveLength(5);
+    expect(calls[4].slice(0, 800)).toContain("answerCorrection: true");
+    expect(calls[4].slice(0, 800)).toContain("policy: agent.policy");
   });
 
   it("every call site forwards ledger, commit and stats", () => {
@@ -205,7 +207,7 @@ describe("I — boundedness preserved", () => {
 
   it("no repair path re-enters research more than once", () => {
     const src = readFileSync("supabase/functions/legal-research-v2/index.ts", "utf8");
-    expect(src.split("runResearchAgent({")).toHaveLength(5); // 4 calls, no research restart for an answer edit
+    expect(src.split("runResearchAgent({")).toHaveLength(6); // initial + three evidence repairs + one coverage continuation
     expect(/while\s*\(.*repair/i.test(src)).toBe(false);
     expect(/for\s*\(.*repair/i.test(src)).toBe(false);
   });

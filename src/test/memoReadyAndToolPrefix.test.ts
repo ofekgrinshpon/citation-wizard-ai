@@ -46,9 +46,17 @@ describe("memo_ready marker", () => {
     expect(save).toBeGreaterThan(idx.indexOf('pause_kind: "handoff",\n      },\n    };'));
     expect(save).toBeLessThan(idx.indexOf('await opts.progress?.advance("verifying")'));
     expect(idx.slice(save - 80, save)).toContain("!memoReady && agent.memo");
-    // Initial research and three evidence repairs. Final prose review must not restart the agent.
-    expect((idx.match(/await runResearchAgent\(/g) ?? []).length).toBe(4);
-    expect(idx.slice(idx.indexOf("await reviewVerifiedBlocks("))).not.toContain("await runResearchAgent(");
+    // Prose-only checks cannot trigger research. Only a missing requirement
+    // in the delivered answer can open one bounded, reverified continuation.
+    expect((idx.match(/await runResearchAgent\(/g) ?? []).length).toBe(5);
+    const final = idx.slice(idx.indexOf("await reviewVerifiedBlocks("));
+    expect(final.match(/await runResearchAgent\(/g)).toHaveLength(1);
+    const correction = final.indexOf("await runResearchAgent(");
+    expect(final.slice(0, correction)).toContain('before?.status === "ok" && before.missing.length');
+    expect(final.slice(0, correction)).toContain("correctionWindow(agent.policy");
+    expect(final.slice(correction)).toContain("maxStepsThisChunk: turns");
+    expect(final.slice(correction)).toContain("verifyMemo({");
+    expect(final.slice(correction)).toContain("improvesFinalAnswer(before, proposed.audit)");
     expect(agentSrc).not.toMatch(/if \(prior\.memo\) return/);
   });
   it("save failure: logged, no handoff/retry, returns false", () => {

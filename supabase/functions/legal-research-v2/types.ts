@@ -83,6 +83,8 @@ export interface Intake {
   attachment_manifest?: import("../_shared/userDocumentsCore.ts").AttachmentManifestEntry[];
   /** Server-owned and pinned to the run; never accept these from a request body. */
   task_plan?: import("./beta/taskPlan.ts").TaskPlan;
+  /** Server-bound replies received before a task plan existed. Never search terms. */
+  audit_clarifications?: string[];
   paper?: import("./academic/paper.ts").PaperState;
   research_profile?: import("./beta/researchBudget.ts").ResearchProfile;
   budgets: ToolBudgets;
@@ -477,6 +479,8 @@ export interface VerifiedSourceRef {
   verified_span: string;
   locator?: string;
   support: SupportVerdict;
+  /** The verdict is about all members together. No member alone proves the claim. */
+  joint_support?: { group_id: string; pair_id: string; count: number; individual: "supports_partially" };
   support_provenance?: SupportProvenance;
   /** Role of the verified judicial excerpt, not the author's claimed role. */
   judicial_basis?: string;
@@ -506,7 +510,18 @@ export interface VerifiedEvidencePack {
   unsupported_claims: UnsupportedClaim[];
 }
 
+/** Transient within one verification pass. Never join two excerpts by source alone. */
+export interface VerificationPairTrace {
+  rejection?: RejectedPair;
+  verdict?: SupportVerdict;
+  locator?: string;
+  span?: string;
+  joint_verdict?: SupportVerdict;
+  accepted?: VerifiedSourceRef;
+}
+
 export interface VerificationOutcome {
+  pair_trace?: Map<string, VerificationPairTrace>;
   /** Candidate links for answer review only. Rejected claims remain unsupported. */
   review_bases?: Map<string, string[]>;
   pack: VerifiedEvidencePack;
@@ -523,6 +538,9 @@ export interface VerificationOutcome {
     rejection_detail?: string;
   }>;
   counters: {
+    joint_groups_checked?: number;
+    joint_groups_accepted?: number;
+    joint_batch_failed?: number;
     total_evidence_pairs: number;
     identity_verified_pairs: number;
     span_verified_pairs: number;
