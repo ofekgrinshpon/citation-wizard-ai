@@ -43,7 +43,7 @@ import { CHAT_FAILURE_HE, ownedAttachments, recoverAssistantMessage, researchFai
 import { preloadReplyDocuments } from "./beta/replyDocuments.ts";
 import { assessDocumentCoverage } from "./evidence/documentTools.ts";
 import { assistantAccess } from "./beta/adminAccess.ts";
-import { planTurn, performEdit, unmetRequirements } from "./beta/plannedTurn.ts";
+import { planTurn, performEdit, unmetRequirements, assessDelivery } from "./beta/plannedTurn.ts";
 import type { DirectChatResult, ModelRoute } from "./beta/modelRouter.ts";
 import { clarificationMessageText, loadOwnedConversationContext, postAssistantMessage } from "./beta/conversation.ts";
 import { AWAITING_USER_STATUS, applyUserReply, type AskUserRequest, normalizeReply } from "./beta/clarification.ts";
@@ -110,9 +110,7 @@ import { runDrafter } from "./drafting/draft.ts";
 import { projectVerifiedSynthesis } from "./drafting/synthesis.ts";
 import { renderAnswer } from "./drafting/render.ts";
 import {
-  buildAgentAnswerRepairMessage,
-  applyBlockCoverage,
-  canReplaceAnswer,
+  reviewVerifiedBlocks,
   checkAnswerBlockCoverage,
   citedClaimIds,
   gateAnswerBlocks,
@@ -878,7 +876,7 @@ async function runPipeline(
   await opts.progress?.advance("writing");
 
   // ── Draft + deterministic render ────────────────────────────────────────
-  let pack = verification?.pack ?? { claims: [], unsupported_claims: [] };
+  const pack = verification?.pack ?? { claims: [], unsupported_claims: [] };
 
   // High-level, source-level gap notices. Rejected propositions themselves are
   // NEVER handed to the drafter — they stay in telemetry.
@@ -934,6 +932,7 @@ async function runPipeline(
   let draft: Awaited<ReturnType<typeof runDrafter>>;
   let answerValidationIncomplete = false;
   let finalCitedClaims: Set<string> | undefined;
+  let resolvedSynthesis: string[] = [];
   if (intake.agent_authored_answer) {
     const initialBlocks = agent.memo?.answer_blocks ?? [];
     const claimGate = gateAnswerBlocks(
@@ -941,11 +940,16 @@ async function runPipeline(
       pack,
       (agent.memo?.claims ?? []).map((c) => c.claim_id),
     );
-    // Coverage safeguard: one batched call, same verifier model.
-    const coverage = await timer.time("verification_model", () =>
-      checkAnswerBlockCoverage({ gate: claimGate, pack, model: models.verifier, usage }));
-    const initialGate = applyBlockCoverage(claimGate, coverage.verdicts);
-    answerValidationIncomplete = !!coverage.error;
+    const focused = await reviewVerifiedBlocks({
+      original: claimGate,
+      pack,
+      reviewBases: verification?.review_bases,
+      check: gate => timer.time("verification_model", () =>
+        checkAnswerBlockCoverage({ gate, pack, model: models.verifier, usage })),
+    });
+    const { gate: finalGate, review: coverage } = focused;
+    answerValidationIncomplete = !!focused.error;
+    resolvedSynthesis = focused.resolved;
     const coverageCounts = {
       covered: coverage.verdicts.filter((v) => v.coverage === "covered").length,
       overclaims: coverage.verdicts.filter((v) => v.coverage === "overclaims").length,
@@ -958,92 +962,9 @@ async function runPipeline(
     );
     const uniqueSources = new Set<string>();
     for (const id of uniqueClaims) for (const s of memoClaimSources.get(id) ?? []) uniqueSources.add(s);
-    let finalBlocks = initialGate.accepted;
-    finalCitedClaims = citedClaimIds(initialGate);
-    let repairTriggered = false;
-    let repairResearchCalls = 0;
-    let repairBlocksChanged = 0;
-    let repairWordsAfter: number | null = null;
-    let repairRemovedClaimRefs = 0;
-    let repairOutcome: string | null = null;
-    let blocksDroppedUnrepaired = initialGate.requires_repair.length;
-    let repairCoverageOverclaims: number | null = null;
-
-    if (initialGate.requires_repair.length && agent.memo) {
-      repairTriggered = true;
-      const callsBefore = agent.policy.totalSearchCalls + agent.policy.fetch_calls + agent.policy.lookup_calls;
-      const repaired = await runResearchAgent({
-      allowAskUser: false,
-      ...repairCheckpointOption(intake, (state: AgentStateJson) => saveCheckpoint(state, true)),
-        admin,
-        intake,
-        store,
-        model: agentModel,
-        usage,
-        timer,
-        chunkIndex: chunk_index,
-        heartbeat,
-        priorMessages: agent.messages,
-        extraUserMessage: buildAgentAnswerRepairMessage({
-          blocks: initialBlocks,
-          gate: initialGate,
-          pack,
-          rejected: verification?.rejected ?? [],
-          unsupported: pack.unsupported_claims,
-        }),
-        policy: agent.policy,
-        discovered: agent.discovered,
-        ledger: agent.ledger,
-        commit: agent.commit,
-        stats: agent.stats,
-      });
-      repairResearchCalls = repaired.policy.totalSearchCalls + repaired.policy.fetch_calls +
-        repaired.policy.lookup_calls - callsBefore;
-      if (repaired.memo?.answer_blocks?.length) {
-        // Repaired memo goes through the SAME verification + temporal gate +
-        // provenance annotation. Nothing new is published unverified.
-        let reVerified = await timer.time("verification_model", () =>
-          verifyMemo({ memo: repaired.memo!, store, expected, model: models.verifier, usage }));
-        const reTemporal = await timer.time("temporal_model", () =>
-          assessTemporalValidity({ pack: reVerified.pack, store, model: models.verifier, usage }));
-        const gated = applyTemporalGate(reVerified.pack, reTemporal.assessments);
-        reVerified = { ...reVerified, pack: annotateProvenance(gated.pack, store, obligations) };
-        const reClaimGate = gateAnswerBlocks(
-          repaired.memo.answer_blocks,
-          reVerified.pack,
-          repaired.memo.claims.map((c) => c.claim_id),
-        );
-        // Repaired blocks face the same coverage check; still-failing blocks
-        // are dropped, never published.
-        const reCoverage = await timer.time("verification_model", () =>
-          checkAnswerBlockCoverage({ gate: reClaimGate, pack: reVerified.pack, model: models.verifier, usage }));
-        const reGate = applyBlockCoverage(reClaimGate, reCoverage.verdicts);
-        repairCoverageOverclaims = reCoverage.verdicts.filter((v) =>
-          v.coverage === "overclaims" || v.coverage === "substantive"
-        ).length;
-        const before = new Set(initialBlocks.map((b) => b.text));
-        repairBlocksChanged = repaired.memo.answer_blocks.filter((b) => !before.has(b.text)).length;
-        const refsAfter = new Set(repaired.memo.answer_blocks.flatMap((b) => b.claim_ids));
-        repairRemovedClaimRefs = [...uniqueClaims].filter((id) => !refsAfter.has(id)).length;
-        repairWordsAfter = agentAnswerWordCount(reGate.accepted);
-        if (canReplaceAnswer(initialGate, pack, reGate, reVerified.pack)) {
-          answerValidationIncomplete = !!reCoverage.error;
-          finalBlocks = reGate.accepted;
-          finalCitedClaims = citedClaimIds(reGate);
-          blocksDroppedUnrepaired = reGate.requires_repair.length;
-          agent = { ...repaired, trace: [...agent.trace, ...repaired.trace] };
-          verification = reVerified;
-          pack = reVerified.pack;
-          temporalCounters = { ...reTemporal.counters, temporal_repairs: temporalCounters.temporal_repairs };
-          repairOutcome = "repaired_and_reverified";
-        } else {
-          repairOutcome = "retained_verified_blocks";
-        }
-      } else {
-        repairOutcome = repaired.error ? `repair_failed:${repaired.error.slice(0, 80)}` : "repair_no_answer";
-      }
-    }
-
+    const finalBlocks = finalGate.accepted;
+    finalCitedClaims = citedClaimIds(finalGate);
+    const repairTriggered = focused.needsReview > 0;
     draft = {
       blocks: finalBlocks,
       dropped_source_ids: [],
@@ -1058,28 +979,31 @@ async function runPipeline(
       agent_answer_claim_refs: claimRefs,
       agent_answer_unique_claims: uniqueClaims.size,
       agent_answer_unique_sources: uniqueSources.size,
-      answer_blocks_all_claims_verified: initialGate.blocks.filter((g) => g.status === "accepted").length,
-      answer_blocks_framing_only: initialGate.blocks.filter((g) => g.status === "framing").length,
-      answer_blocks_requiring_repair: initialGate.requires_repair.length,
-      answer_blocks_clean_first_pass: initialGate.requires_repair.length === 0,
-      claims_referenced_but_unverified: initialGate.claims_referenced_but_unverified,
-      untrusted_model_source_ids: initialGate.blocks.reduce((n, g) => n + g.untrusted_source_ids.length, 0),
+      answer_blocks_all_claims_verified: claimGate.blocks.filter((g) => g.status === "accepted").length,
+      answer_blocks_framing_only: claimGate.blocks.filter((g) => g.status === "framing").length,
+      answer_blocks_requiring_repair: focused.needsReview,
+      answer_blocks_clean_first_pass: !repairTriggered,
+      claims_referenced_but_unverified: claimGate.claims_referenced_but_unverified,
+      untrusted_model_source_ids: claimGate.blocks.reduce((n, g) => n + g.untrusted_source_ids.length, 0),
       agent_answer_repair_triggered: repairTriggered,
       answer_blocks: initialBlocks.length,
       answer_blocks_claim_covered: coverageCounts.covered,
       answer_blocks_overclaiming: coverageCounts.overclaims,
       answer_blocks_substantive_without_claims: coverageCounts.substantive,
-      framing_blocks: initialGate.blocks.filter((g) => g.status === "framing").length,
+      framing_blocks: claimGate.blocks.filter((g) => g.status === "framing").length,
       answer_coverage_checked: coverage.checked,
-      answer_coverage_error: coverage.error ?? null,
-      repair_coverage_failures: repairCoverageOverclaims,
-      agent_answer_repair_outcome: repairOutcome,
-      repair_research_calls: repairResearchCalls,
-      repair_blocks_changed: repairBlocksChanged,
+      answer_coverage_error: focused.error ?? null,
+      answer_blocks_relinked: focused.relinked,
+      answer_blocks_narrowed: focused.narrowed,
+      repair_coverage_failures: focused.attempted - focused.narrowed,
+      agent_answer_repair_outcome: !repairTriggered ? null : finalGate.requires_repair.length
+        ? "retained_verified_blocks" : "focused_review",
+      repair_research_calls: 0,
+      repair_blocks_changed: focused.narrowed,
       repair_words_before: repairTriggered ? agentAnswerWordCount(initialBlocks) : null,
-      repair_words_after: repairWordsAfter,
-      repair_removed_claim_refs: repairRemovedClaimRefs,
-      blocks_dropped_unverified: blocksDroppedUnrepaired,
+      repair_words_after: repairTriggered ? agentAnswerWordCount(finalBlocks) : null,
+      repair_removed_claim_refs: [...uniqueClaims].filter(id => !finalCitedClaims!.has(id)).length,
+      blocks_dropped_unverified: finalGate.requires_repair.length,
       final_verified_claims_used: finalCitedClaims.size,
     };
   } else {
@@ -1102,6 +1026,9 @@ async function runPipeline(
   const draftSources = new Set(draft.blocks.flatMap((b) => b.source_ids));
   const citedEvidencePack = {
     ...pack,
+    // The original rejections stay in forensic telemetry. Rebound analysis
+    // contributes no new evidence or authority to the delivered answer.
+    unsupported_claims: pack.unsupported_claims.filter(c => !resolvedSynthesis.includes(c.claim_id)),
     claims: pack.claims
       .filter((c) => !finalCitedClaims || finalCitedClaims.has(c.claim_id))
       .map((c) => ({ ...c, sources: c.sources.filter((s) => draftSources.has(s.source_id)) }))
@@ -1131,10 +1058,13 @@ async function runPipeline(
   const scope = intake.paper && intake.task_plan
     ? intake.task_plan.requirements.join(" • ") : intake.question;
   const document_coverage = assessDocumentCoverage(intake, intake.task_plan?.document_scope === "full");
-  const missing = intake.task_plan && intake.paper?.phase !== "outline"
-    ? await unmetRequirements(intake.task_plan, scope, rendered.answer_markdown, models.verifier, usage) : [];
+  const unresolved = agent.memo?.unresolved_questions ?? [];
+  const delivery = intake.task_plan && intake.paper?.phase !== "outline"
+    ? await assessDelivery(intake.task_plan, scope, rendered.answer_markdown, models.verifier, usage,
+      unresolved, document_coverage)
+    : { missing: [], unresolved, limitations: [] };
   const gaps = [...new Set([
-    ...missing, ...(agent.memo?.unresolved_questions ?? []),
+    ...delivery.missing, ...delivery.unresolved,
     ...(document_coverage.notice ? [document_coverage.notice] : []),
     ...gapReport.unreadable.map((authority) => "לא נקרא המקור הראשוני של " + authority),
     ...(rendered.invariant_errors.length ? ["לא ניתן היה לאמת את כל ההפניות בתוצר."] : []),
@@ -1150,6 +1080,7 @@ async function runPipeline(
     memo: agent.memo,
     pack: citedEvidencePack,
     coverage: finalCoverage,
+    scopeLimitations: delivery.limitations,
     requirementsCovered: intake.task_plan ? !gaps.length && document_coverage.complete : undefined,
     reflectionCompleted: agent.stats.memo_coverage_check_triggered > 0,
     hasCitedAnswer: rendered.footnotes.length > 0 && draft.blocks.some((b) =>
@@ -1445,6 +1376,7 @@ async function runPipeline(
     draft_word_count: draftWordCount,
     /** Architecture + answer verification. */
     ...agentAnswerTelemetry,
+    scope_limitations_count: delivery.limitations.length,
     agent_model: agentModel,
     ...(intake.agent_direct_provider ? { agent_provider: intake.agent_direct_provider.provider, direct_provider_attempts: usage.direct_provider_attempts ?? [] } : {}),
     router_action: intake.model_route?.action ?? null,

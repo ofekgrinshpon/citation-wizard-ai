@@ -28,6 +28,7 @@ import {
   normalizeDocketText,
 } from "../shared/primitives.ts";
 import { bodyIdentityOf } from "../evidence/evidenceStore.ts";
+import { isTemporallySensitive } from "./temporalValidity.ts";
 import { createSpanMatcher } from "./spanMatch.ts";
 import { verifySupport, type SupportInput } from "./supportVerifier.ts";
 import { uniqueById } from "./uniqueById.ts";
@@ -413,7 +414,37 @@ export async function verifyMemo(opts: {
     }
   }
 
+  // A joint inference is sometimes submitted as a new fact, with the very
+  // same source passages as two independently proven premises. Offer these
+  // premises for *review*, without upgrading partial support to evidence.
+  const review_bases = new Map<string, string[]>();
+  for (const { claim_id } of unsupported) {
+    const original = claimsById.get(claim_id);
+    if (!original || isTemporallySensitive(original) || !original.evidence.length) continue;
+    const pairs = survivors.filter(s => s.claim_id === claim_id);
+    if (pairs.length !== original.evidence.length || isLegalPropositionClaim(original.proposition)) continue;
+    // An edit or a drafting risk is absent by definition from the uploaded
+    // document. A negative *individual* verdict can lead to joint review
+    // only for this explicit task, using two distinct, independently proven
+    // excerpts of the same upload. No negative web verdict is reusable.
+    const documentSynthesis = pairs.length >= 2 &&
+      /הערכת סיכון|סיכון ניסוח|הצעת (?:עריכה|ניסוח)|נוסח (?:חלופי )?מוצע/u.test(original.proposition) &&
+      pairs.every(p => p.source.origin === "user_document" && !!p.source.user_document &&
+        p.source.source_id === pairs[0].source.source_id) &&
+      new Set(pairs.map(p => p.span)).size >= 2;
+    if (!pairs.every(p => {
+      const finding = verdictById.get(p.pair_id)?.support;
+      return finding === "supports_partially" || (documentSynthesis && finding === "does_not_support");
+    })) continue;
+    const bases = pairs.map(p => claims.filter(c => c.sources.some(s =>
+      s.source_id === p.source.source_id && s.verified_span === p.span && s.support === "supports"
+    )).map(c => c.claim_id));
+    if (bases.every(ids => ids.length > 0)) {
+      review_bases.set(claim_id, [...new Set(bases.flat())]);
+    }
+  }
   return {
+    review_bases,
     pack: { claims, unsupported_claims: unsupported },
     rejected,
     per_source,

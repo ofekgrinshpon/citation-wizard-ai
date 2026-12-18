@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
+import { assessAnswerCompleteness } from "../../supabase/functions/legal-research-v2/verification/completeness.ts";
 import { parseTurn, checkRequirements, plannerEnabled, planBrief } from "../../supabase/functions/legal-research-v2/beta/taskPlan.ts";
-import { planTurn, performEdit, unmetRequirements } from "../../supabase/functions/legal-research-v2/beta/plannedTurn.ts";
+import { planTurn, performEdit, unmetRequirements, assessDelivery } from "../../supabase/functions/legal-research-v2/beta/plannedTurn.ts";
 import { toBetaResult, isDelivered } from "../../supabase/functions/legal-research-v2/beta/job.ts";
 import { newUsageLedger, type chat } from "../../supabase/functions/legal-research-v2/shared/model.ts";
 
@@ -93,5 +94,93 @@ describe("legal task plan and delivery", () => {
     expect(JSON.stringify(result).includes("private")).toBe(false);
     expect(isDelivered(result)).toBe(false);
     expect(isDelivered(toBetaResult({ output_mode: "sources", source_pack: { recommended: [{}] } }))).toBe(true);
+  });
+});
+
+describe("coverage of the rendered answer", () => {
+  const plan = parseTurn({ ...base, requirements: ["ציין סעיפים ומועד ביטול בתשובה קצרה"], target_words: 100,
+    word_limit: "max" }, "כפייה", [], [])!.plan;
+  const body = "**לפי סעיף 17(ב)** אזהרה בתום לב אינה איום.¹\n\n**אופן הביטול:** יש למסור לצד השני הודעה לפי סעיף 20.²";
+  const both = { id: 1, covered: true, paragraph_ids: [1, 2] };
+  const ok = { checks: [both], additional_gap: false };
+  it("uses several stable paragraph references and server-measured words in one check", async () => {
+    let calls = 0;
+    const call: typeof chat = async args => {
+      calls++;
+      const data = JSON.parse(String(args.messages[1].content));
+      expect(data.paragraphs.map((p: {id:number}) => p.id)).toEqual([1, 2]);
+      expect(data.measured_words).toBe(body.split(/\s+/u).length);
+      return await mock(ok)(args);
+    };
+    expect(await unmetRequirements(plan, "כפייה", body, "mock", newUsageLedger(), call)).toEqual([]);
+    expect(calls).toBe(1);
+    const old = { id: 1, covered: true, excerpt: "אופן הביטול: יש למסור לצד השני" };
+    expect(checkRequirements(plan, [old], body)).toEqual([]);
+    expect(checkRequirements(plan, [{ ...old, excerpt: "סעיף 21" }], body)).toEqual(plan.requirements);
+  });
+  it("rejects an omitted answer, headings, duplicate or dangling IDs, even alongside an excerpt", () => {
+    for (const paragraph_ids of [[], [0], [-1], ["1"], [2, 2], [1, 3], [1.5], null]) {
+      expect(checkRequirements(plan, [{ ...both, paragraph_ids, excerpt: "לפי סעיף" }], body)).toEqual(plan.requirements);
+    }
+    for (const rows of [[], [both, both], [{...both, covered:false}], [both, {...both, id:10}]]) {
+      expect(checkRequirements(plan, rows, body)).toEqual(plan.requirements);
+    }
+    expect(checkRequirements(plan, [both], "## הצעת ניסוח\n\nהתייחסות")).toEqual(plan.requirements);
+    expect(checkRequirements(plan, [both], "¹²³***\n\nהתייחסות")).toEqual(plan.requirements);
+  });
+  it("flags a hard word limit even if incorrectly marked covered", async () => {
+    const missing = await unmetRequirements({ ...plan, target_words: 3 }, "כפייה", body, "mock",
+      newUsageLedger(), mock(ok));
+    expect(missing).toHaveLength(1);
+    expect(missing[0]).toContain("מילים");
+  });
+  const limitedPlan = { ...plan, requirements: ["הסבר את הכלל והחריג לפי החוזה בלבד"],
+    document_scope: "targeted" as const, external_search: false };
+  const limitedText = "בסעיף 8 נקבעו 30 ימים.¹\n\nבשנה הראשונה נדרשים 14 ימים.²\n\nהבדיקה מוגבלת לעמודים 3 ו־17.";
+  const scope = { complete: true, notice: null, documents: [{ complete: true, reviewed_units: 2, total_units: 20 }] };
+  const notes = ["נקראו במלואם רק עמודים 3 ו־17. לא אומת קיומו של סייג נוסף."];
+  const report = { ...ok, scope_disclosures: [{ id: 1, paragraph_id: 3 }] };
+  const run = (opts: { plan?: typeof plan; coverage?: typeof scope; verdict?: unknown; gaps?: string[] } = {}) =>
+    assessDelivery(opts.plan ?? limitedPlan, "מה אומר סעיף 8?", limitedText, "mock",
+      newUsageLedger(), opts.gaps ?? notes, opts.coverage ?? scope, mock(opts.verdict ?? report));
+  it("classifies only disclosed, nonessential scope limitations on a targeted read", async () => {
+    expect(await run()).toEqual({ missing: [], unresolved: [], limitations: notes });
+    for (const result of [
+      await run({ plan: { ...limitedPlan, kind: "review" } }),
+      await run({ plan: { ...limitedPlan, external_search: true } }),
+      await run({ plan: { ...limitedPlan, document_scope: "full" } }),
+      await run({ coverage: { ...scope, complete: false } }),
+      await run({ verdict: ok }),
+      await run({ plan: { ...limitedPlan, requirements: ["כלל", "חריג"] }, verdict: {
+        ...report, checks: [{ ...both, id: 1, paragraph_ids: [1] }, { ...both, id: 2, paragraph_ids: [3] }],
+      } }),
+      await run({ verdict: { ...report, additional_gap: true } }),
+      await run({ verdict: { ...report, checks: [{...both, paragraph_ids:[3]}] } }),
+      await run({ verdict: { ...report, scope_disclosures: [{ id: 1, paragraph_id: 1 }] } }),
+      await run({ verdict: { ...report, scope_disclosures: [{ id: 1, paragraph_id: 4 }] } }),
+      await run({ verdict: { ...report, scope_disclosures: [{ id: 2, paragraph_id: 3 }] } }),
+      await run({ gaps: ["נקראו רק שני עמודים, לא אותרה פסיקה כנדרש."] }),
+    ]) {
+      expect(result.limitations).toEqual([]);
+      expect(result.unresolved).toHaveLength(1);
+    }
+  });
+  it("never upgrades a coverage failure, missing source, unsupported core claim or unacknowledged gap", () => {
+    const check = (override: Partial<Parameters<typeof assessAnswerCompleteness>[0]>) =>
+      assessAnswerCompleteness({
+        memo: { research_complete: false, unresolved_questions: notes } as never,
+        pack: { claims: [{} as never], unsupported_claims: [] },
+        reflectionCompleted: true, requirementsCovered: true, scopeLimitations: notes, answerGaps: false,
+        hasCitedAnswer: true, ...override,
+      });
+    expect(check({})).toMatchObject({ completeness_status: "complete", research_complete: false });
+    expect(check({ hasCitedAnswer: false }).completeness_status).toBe("insufficient");
+    expect(check({ requirementsCovered: false }).completeness_status).toBe("partial");
+    expect(check({ answerGaps: true }).completeness_status).toBe("partial");
+    expect(check({ scopeLimitations: [] }).completeness_status).toBe("partial");
+    expect(check({ scopeLimitations: ["אחר"] }).completeness_status).toBe("partial");
+    expect(check({ coverage: { assessed: true, central_issue_covered: false } as never }).completeness_status).toBe("partial");
+    expect(check({ pack: { claims: [{} as never], unsupported_claims: [{ importance: "core" } as never] } })
+      .completeness_status).toBe("partial");
   });
 });

@@ -110,14 +110,35 @@ export function parseTurn(raw: unknown, question: string, current: AttachmentInp
   return { plan, attachments, action, ...(action === "clarify" ? { clarification } : {}) };
 }
 
+/** IDs are minted here, after rendering. The model cannot invent an extra paragraph. */
+export function deliveryParagraphs(text: string) {
+  return text.split(/\r?\n[ \t]*\r?\n/u).map(s => s.trim()).filter(Boolean)
+    .map((body, i) => ({ id: i + 1, text: body }));
+}
+
+function visibleText(s: string): string {
+  return s.normalize("NFC").replace(/^#{1,6}\s+.*$/gmu, "")
+    .replace(/[*_`\u200e\u200f\u2066-\u2069]/gu, "")
+    .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]+/gu, "").replace(/\s+/gu, " ").trim();
+}
+
 export function checkRequirements(plan: TaskPlan, verdict: unknown, text: string): string[] {
   const rows = Array.isArray(verdict) ? verdict : [];
-  // Proof is an exact excerpt of the delivered artifact, not of the model's research notes.
+  if (rows.some(r => !Number.isSafeInteger(r?.id) || r.id < 1 || r.id > plan.requirements.length)) {
+    return plan.requirements;
+  }
+  const bodies = deliveryParagraphs(text).map(p => visibleText(p.text));
   return plan.requirements.filter((_, i) => {
     const matches = rows.filter(r => r && r.id === i + 1);
     const [row] = matches;
-    return matches.length !== 1 || row.covered !== true || typeof row.excerpt !== "string" ||
-      !row.excerpt.trim() || !text.includes(row.excerpt.trim());
+    if (matches.length !== 1 || row.covered !== true) return true;
+    if ("paragraph_ids" in row) {
+      const cited = indices(row.paragraph_ids, bodies.length);
+      return !cited?.length || cited.some(id => !/[\p{L}\p{N}]/u.test(bodies[id - 1]));
+    }
+    // Compatibility for older verdicts only. Never fall back from invalid supplied IDs.
+    const excerpt = typeof row.excerpt === "string" ? visibleText(row.excerpt) : "";
+    return !/[\p{L}\p{N}]/u.test(excerpt) || !bodies.some(p => p.includes(excerpt));
   });
 }
 

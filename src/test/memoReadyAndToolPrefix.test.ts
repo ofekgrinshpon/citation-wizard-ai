@@ -46,8 +46,9 @@ describe("memo_ready marker", () => {
     expect(save).toBeGreaterThan(idx.indexOf('pause_kind: "handoff",\n      },\n    };'));
     expect(save).toBeLessThan(idx.indexOf('await opts.progress?.advance("verifying")'));
     expect(idx.slice(save - 80, save)).toContain("!memoReady && agent.memo");
-    // repairs still call the agent; no global memo short-circuit in the agent
-    expect((idx.match(/await runResearchAgent\(/g) ?? []).length).toBeGreaterThanOrEqual(5);
+    // Initial research and three evidence repairs. Final prose review must not restart the agent.
+    expect((idx.match(/await runResearchAgent\(/g) ?? []).length).toBe(4);
+    expect(idx.slice(idx.indexOf("await reviewVerifiedBlocks("))).not.toContain("await runResearchAgent(");
     expect(agentSrc).not.toMatch(/if \(prior\.memo\) return/);
   });
   it("save failure: logged, no handoff/retry, returns false", () => {

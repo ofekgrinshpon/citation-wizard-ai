@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_BUDGETS, type EvidenceSource, type Footnote, type Intake, type ResearchMemo, type VerificationOutcome } from "../../supabase/functions/legal-research-v2/types";
 import { EvidenceStore } from "../../supabase/functions/legal-research-v2/evidence/evidenceStore";
+import { assessDocumentCoverage } from "../../supabase/functions/legal-research-v2/evidence/documentTools";
 import { EMPTY_ATTACHMENT_TELEMETRY } from "../../supabase/functions/legal-research-v2/evidence/userDocumentSources";
 import { newAgentStats, serializeAgentState, deserializeAgentState, type AgentRunResult } from "../../supabase/functions/legal-research-v2/agent/researchAgent";
 import { StopPolicy } from "../../supabase/functions/legal-research-v2/agent/stopPolicy";
@@ -22,7 +23,7 @@ import { decideResearchRepair } from "../../supabase/functions/legal-research-v2
 import { newTemporalCounters } from "../../supabase/functions/legal-research-v2/verification/temporalValidity";
 import { annotateProvenance, assessPrimaryGap } from "../../supabase/functions/legal-research-v2/verification/primaryProvenance";
 import { assessAnswerCompleteness, PARTIAL_ANSWER_NOTICE } from "../../supabase/functions/legal-research-v2/verification/completeness";
-import { gateAnswerBlocks, applyBlockCoverage, wordCount } from "../../supabase/functions/legal-research-v2/drafting/draft";
+import { citedClaimIds, gateAnswerBlocks, reviewVerifiedBlocks, wordCount } from "../../supabase/functions/legal-research-v2/drafting/draft";
 import { projectVerifiedSynthesis } from "../../supabase/functions/legal-research-v2/drafting/synthesis";
 import { isAcademicDeliverable } from "../../supabase/functions/legal-research-v2/drafting/draftingBrief";
 import { renderAnswer } from "../../supabase/functions/legal-research-v2/drafting/render";
@@ -138,9 +139,9 @@ function fixture({ memo = true, attachment = false }: { memo?: boolean; attachme
     newTemporalCounters,
     assessTemporalValidity: vi.fn(async () => ({ counters: newTemporalCounters(), assessments: [] })),
     assessPrimaryGap, annotateProvenance, projectVerifiedSynthesis, isAcademicDeliverable,
-    gateAnswerBlocks, applyBlockCoverage, agentAnswerWordCount: wordCount,
+    citedClaimIds, gateAnswerBlocks, reviewVerifiedBlocks, agentAnswerWordCount: wordCount,
     checkAnswerBlockCoverage: vi.fn(async () => ({ verdicts: [{ block_index: 0, coverage: "covered", reason: "Fixture verdict" }], checked: 1 })),
-    assessAnswerCompleteness, PARTIAL_ANSWER_NOTICE, buildAcademicYield, egressTelemetry: () => ({}),
+    assessDocumentCoverage, assessAnswerCompleteness, PARTIAL_ANSWER_NOTICE, buildAcademicYield, egressTelemetry: () => ({}),
   });
   runInContext(compiled, context, { filename, timeout: 2000 });
   const pipeline = (context.exports as { runPipeline: RunPipeline }).runPipeline;
@@ -248,7 +249,7 @@ describe("source-mode pipeline finalization", () => {
     expect(result.paused).toBeUndefined();
     expect(result.answer_markdown).toContain(quote);
     expect(result.footnotes).toHaveLength(1);
-    expect(result.footnotes[0].sources.map((s) => s.source_id)).toEqual(["S1"]);
+    expect(result.footnotes[0].sources?.map((s) => s.source_id)).toEqual(["S1"]);
     expect(result.invariant_errors).toEqual([]);
     expect(result.telemetry).toMatchObject({ attachment_sources_cited: ["S1"], cited_source_count: 1, footnote_count: 1, separate_drafter_called: false });
     expect(f.answerRenderer).toHaveBeenCalledOnce();

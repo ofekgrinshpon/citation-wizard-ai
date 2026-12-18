@@ -419,8 +419,10 @@ export interface ResearchMemo {
   answer_blocks?: AgentAnswerBlock[];
 }
 
-/** Evaluation only (agent_authored_answer). Never evidence. */
+/** Authored text. Never evidence. */
 export interface AgentAnswerBlock {
+  /** A drafting hint, not permission to skip any check. */
+  purpose?: "statement" | "analysis" | "proposal";
   type: "heading" | "paragraph" | "list_item";
   text: string;
   /** Claims from the same memo that support the substantive content of this block. */
@@ -503,6 +505,8 @@ export interface VerifiedEvidencePack {
 }
 
 export interface VerificationOutcome {
+  /** Candidate links for answer review only. Rejected claims remain unsupported. */
+  review_bases?: Map<string, string[]>;
   pack: VerifiedEvidencePack;
   rejected: RejectedPair[];
   /** Furthest verification stage each source reached (true per-stage funnel). */
