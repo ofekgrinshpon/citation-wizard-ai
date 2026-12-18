@@ -14,7 +14,7 @@ export function resetSearchResultIds(): void {
 
 // Use provider-returned URLs throughout. Scope hints never turn a snippet
 // into authority. Do not infer jurisdiction from the alphabet of the query.
-export function directSearchInput(query: string, scope: Exclude<SearchScope, "corpus">, limit: number): RawWebSearchInput {
+export function directSearchInput(query: string, scope: Exclude<SearchScope, "corpus">, limit: number, israeliCaseDiscovery = false): RawWebSearchInput {
   if (scope === "academic") return { query: query + " " + (/[א-ת]/u.test(query) ? "מאמר כתב עת" : "journal article"), limit };
   if (scope === "official") {
     const il = /ישראל|כנסת|בג["״]?ץ|חוק החוזים|חוק יסוד|\bIsrael(?:i)?\b/iu.test(query);
@@ -24,21 +24,24 @@ export function directSearchInput(query: string, scope: Exclude<SearchScope, "co
     if (eu && !il && !foreign) return { query, limit, domain_filter: ["europa.eu"] };
     return { query: query + " " + (/[א-ת]/u.test(query) ? "אתר רשמי" : "official"), limit };
   }
-  return { query, limit };
-}
-
-async function directSearch(query: string, scope: Exclude<SearchScope, "corpus">, limit: number,
-  known?: ReadonlyMap<string, SearchResult>, israeliCaseDiscovery = false): Promise<{ results: SearchResult[]; error?: string; reused?: boolean }> {
-  const input = directSearchInput(query, scope, limit);
+  const input: RawWebSearchInput = { query, limit };
   // Limit only a first, expressly Israeli case search. Later searches
   // remain broad. Domains are fixed server-side, never taken from a file.
   if (israeliCaseDiscovery && scope === "web") {
     input.domain_filter = ["court.gov.il", "psakdin.co.il", "he.afiklaw.com", "nevo.co.il", "judgments.org.il"];
     if (!/פסק[י]?[-־ ]דין|פס["״]ד|\d+\/\d+/u.test(input.query)) input.query += " פסק דין";
   }
+  return input;
+}
+
+async function directSearch(query: string, scope: Exclude<SearchScope, "corpus">, limit: number,
+  known?: ReadonlyMap<string, SearchResult>, israeliCaseDiscovery = false, deferResultIds = false): Promise<{ results: SearchResult[]; error?: string; reused?: boolean }> {
+  const input = directSearchInput(query, scope, limit, israeliCaseDiscovery);
   const key = rawQueryKey(input);
   const prior = known && [...known.values()].filter(r => r.query_key === key && r.url);
-  const out = prior?.length ? { results: prior, reused: true, error: undefined } : await runRawWebSearch(input);
+  const out = prior?.length ? { results: prior, reused: true, error: undefined }
+    : deferResultIds ? await runRawWebSearch(input, { deferResultIds: true })
+    : await runRawWebSearch(input);
   const results: SearchResult[] = [];
   const seen = new Set<string>();
   for (const item of out.results) {
@@ -56,10 +59,10 @@ async function directSearch(query: string, scope: Exclude<SearchScope, "corpus">
 
 function toResult(input: Omit<SearchResult, "result_id" | "possible_docket"> & {
   possible_docket?: string;
-}): SearchResult {
+}, deferResultIds: boolean): SearchResult {
   const dockets = detectDockets(`${input.title} ${input.snippet ?? ""}`);
   return {
-    result_id: nextResultId(),
+    result_id: deferResultIds ? "" : nextResultId(),
     ...input,
     possible_docket: input.possible_docket ?? dockets[0]?.number,
   };
@@ -70,6 +73,7 @@ async function corpusSearch(
   query: string,
   limit: number,
   corpusOnly: boolean,
+  deferResultIds: boolean,
 ): Promise<{ results: SearchResult[]; error?: string }> {
   try {
     for (const search_query of localSearchQueries(query)) {
@@ -96,7 +100,7 @@ async function corpusSearch(
           origin: "corpus",
           ...(id ? { local_document_id: id, candidate_kind: "local_document" as const } : {}),
           possible_source_type: typeof row.source_type === "string" ? row.source_type : undefined,
-        }));
+        }, deferResultIds));
         if (results.length >= limit) break;
       }
       if (results.length) return { results };
@@ -123,7 +127,7 @@ export interface SearchToolOutput {
 export async function runSearch(
   admin: SupabaseClient,
   input: SearchToolInput,
-  options?: { corpusOnly: boolean; known?: ReadonlyMap<string, SearchResult>; israeliCaseDiscovery?: boolean },
+  options?: { corpusOnly: boolean; known?: ReadonlyMap<string, SearchResult>; israeliCaseDiscovery?: boolean; deferResultIds?: boolean },
 ): Promise<SearchToolOutput> {
   if (options?.corpusOnly && input.scope !== "corpus") {
     return { results: [], scope: "corpus", error: "corpus_scope_required" };
@@ -133,7 +137,7 @@ export async function runSearch(
   const query = String(input.query ?? "").trim();
   if (!query) return { results: [], scope, error: "empty_query" };
   const out = scope === "corpus"
-    ? await corpusSearch(admin, query, limit, !!options?.corpusOnly)
-    : await directSearch(query, scope, limit, options?.known, options?.israeliCaseDiscovery);
+    ? await corpusSearch(admin, query, limit, !!options?.corpusOnly, !!options?.deferResultIds)
+    : await directSearch(query, scope, limit, options?.known, options?.israeliCaseDiscovery, options?.deferResultIds);
   return { ...out, scope };
 }

@@ -73,11 +73,28 @@ export interface ExtractDeps {
   /** Enable only for the V2 caller that provides isolated PDF extraction. */
   v2?: boolean;
   prior_chars?: number;
+  /** V2 only. Overlap storage I/O for a pair, never the parsers or assembly. */
+  parallelDownloads?: boolean;
 
   /** Canonical docket detector of the calling runtime. */
   detectDockets?: (text: string) => Array<{ docket_id: string; number: string }>;
   /** Dockets named in the question — these files get the expanded limits. */
   priorityDocketNumbers?: string[];
+}
+
+/** The second download can settle before file one is parsed. Observe failures
+ * immediately, and debit only time spent downloading against its own deadline. */
+async function downloadSecond(admin: StorageClientLike, path: string) {
+  const start = Date.now();
+  try {
+    const result = await withTimeout(
+      admin.storage.from("user-documents").download(path), ATTACHMENT_LIMITS.PER_FILE_TIMEOUT_MS, "download",
+    );
+    if (result.error || !result.data || result.data.size > ATTACHMENT_LIMITS.MAX_BYTES_PER_FILE) return null;
+    return { path, result, elapsed: Math.max(0, Date.now() - start) };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -101,6 +118,8 @@ export async function extractUserDocuments(
     ? Math.max(0, V2_DOCUMENT_LIMITS.MAX_CHARS_TOTAL - Math.max(0, deps.prior_chars ?? 0))
     : ATTACHMENT_LIMITS.MAX_CHARS_TOTAL;
   const slice = (attachments ?? []).slice(0, ATTACHMENT_LIMITS.MAX_FILES);
+  const globalDeadline = t0 + ATTACHMENT_LIMITS.TOTAL_TIMEOUT_MS;
+  let second: ReturnType<typeof downloadSecond> | undefined;
 
   for (let idx = 0; idx < slice.length; idx++) {
     const att = slice[idx];
@@ -136,11 +155,32 @@ export async function extractUserDocuments(
     }
 
     try {
-      const deadline = Math.min(t0 + ATTACHMENT_LIMITS.TOTAL_TIMEOUT_MS, Date.now() + ATTACHMENT_LIMITS.PER_FILE_TIMEOUT_MS);
+      let deadline = Math.min(globalDeadline, Date.now() + ATTACHMENT_LIMITS.PER_FILE_TIMEOUT_MS);
       const remaining = () => Math.max(1, deadline - Date.now());
-      const { data: blob, error: dlErr } = await withTimeout(
-        admin.storage.from("user-documents").download(att.storage_path), remaining(), "download",
-      );
+      let downloaded;
+      if (idx === 1 && second) {
+        const ready = await second;
+        if (!ready || ready.path !== att.storage_path) throw new Error("download_failed");
+        deadline = Math.min(globalDeadline, Date.now() + ATTACHMENT_LIMITS.PER_FILE_TIMEOUT_MS - ready.elapsed);
+        if (Date.now() >= deadline) throw new Error("file_timeout");
+        downloaded = ready.result;
+      } else {
+        const current = withTimeout(
+          admin.storage.from("user-documents").download(att.storage_path), remaining(), "download",
+        );
+        // Both files must fit the admission rules even if file one consumes
+        // its entire allocation. Keep larger batches serial: this storage
+        // client cannot cancel a timed-out download before starting a third.
+        if (v2 && deps.parallelDownloads && idx === 0 && slice.length === 2 &&
+          maxChars > V2_DOCUMENT_LIMITS.MAX_CHARS_PER_FILE &&
+          globalDeadline - Date.now() >= 2 * ATTACHMENT_LIMITS.PER_FILE_TIMEOUT_MS &&
+          typeof slice[1]?.storage_path === "string" && slice[1].storage_path !== att.storage_path &&
+          !validateAttachment(slice[1], userId)) {
+          second = downloadSecond(admin, slice[1].storage_path);
+        }
+        downloaded = await current;
+      }
+      const { data: blob, error: dlErr } = downloaded;
       if (dlErr || !blob) throw new Error(dlErr?.message || "download_failed");
       if (blob.size > ATTACHMENT_LIMITS.MAX_BYTES_PER_FILE) throw new Error("file_too_large");
       const arrBuf = await withTimeout(blob.arrayBuffer(), remaining(), "download");

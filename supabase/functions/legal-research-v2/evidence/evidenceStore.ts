@@ -202,6 +202,9 @@ export class EvidenceStore {
   private sources = new Map<string, EvidenceSource>();
   private quotes: ServedQuote[] = [];
   private quoteSeq = 0;
+
+  /** Monotone even when quote retention evicts an older entry. */
+  get quoteRevision(): number { return this.quoteSeq; }
   private byUrl = new Map<string, string>();
   private seq = 0;
 

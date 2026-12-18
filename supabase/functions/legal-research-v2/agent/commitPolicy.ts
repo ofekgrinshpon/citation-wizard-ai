@@ -88,13 +88,15 @@ export function staleText(targets?: Array<{ authority_key: string; untried: numb
 export class CommitTracker {
   private issued = new Set<CommitDirectiveKind>();
   private repeats = new Map<string, number>();
-  /** Consecutive tool rounds that produced no newly read document. */
+  nextDirective?: string;
+  /** Consecutive tool rounds without a new source, excerpt or completed page. */
   stale_streak = 0;
 
   /** Count a tool call key; return a warning when it is being repeated. */
-  noteToolKey(key: string): string | null {
+  noteToolKey(key: string, newContent = false): string | null {
     const n = (this.repeats.get(key) ?? 0) + 1;
     this.repeats.set(key, n);
+    if (newContent) return null;
     if (n === 2) {
       return "אזהרה: קריאה זו כבר בוצעה בריצה זו והחזירה את אותו חומר. אל תחזור עליה שוב.";
     }
@@ -156,6 +158,7 @@ export class CommitTracker {
   toJSON() {
     return {
       issued: [...this.issued],
+      ...(this.nextDirective ? { nextDirective: this.nextDirective } : {}),
       repeats: [...this.repeats.entries()],
       stale_streak: this.stale_streak,
     };
@@ -166,6 +169,7 @@ export class CommitTracker {
     for (const k of json?.issued ?? []) t.issued.add(k as CommitDirectiveKind);
     for (const [k, v] of json?.repeats ?? []) t.repeats.set(k, v);
     t.stale_streak = json?.stale_streak ?? 0;
+    t.nextDirective = json?.nextDirective;
     return t;
   }
 }

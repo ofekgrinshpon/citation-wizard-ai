@@ -3,7 +3,7 @@ import type { EvidenceSource, ResearchMemo } from "../../supabase/functions/lega
 import { chat, newUsageLedger } from "../../supabase/functions/legal-research-v2/shared/model.ts";
 import { verifyMemo } from "../../supabase/functions/legal-research-v2/verification/verify.ts";
 import {
-  applyBlockCoverage, canReplaceAnswer, checkAnswerBlockCoverage, citedClaimIds, gateAnswerBlocks,
+  applyBlockCoverage, reviewVerifiedBlocks, checkAnswerBlockCoverage, citedClaimIds, gateAnswerBlocks,
 } from "../../supabase/functions/legal-research-v2/drafting/draft.ts";
 
 vi.mock("../../supabase/functions/legal-research-v2/shared/model.ts", () => ({
@@ -91,8 +91,18 @@ describe("evidence gates", () => {
     expect(result.requires_repair.map((g) => g.index)).toEqual([1, 2, 3]);
     const failedRepair = applyBlockCoverage(gate, []);
     expect(failedRepair.accepted).toHaveLength(0);
-    expect(canReplaceAnswer(result, pack, failedRepair, pack)).toBe(false);
-    expect(canReplaceAnswer(failedRepair, pack, result, pack)).toBe(true);
+    // Exercise the actual per-block decision used by the live handler.
+    // Neither a missing verdict nor an incomplete sibling may replace good prose.
+    const retained = await reviewVerifiedBlocks({ original: gate, pack, check: async () => checked });
+    expect(retained.gate.accepted).toEqual(result.accepted);
+    expect(retained.gate.requires_repair.map(g => g.index)).toEqual([1, 2, 3]);
+    expect(retained.error).toBe("coverage_incomplete");
+    const unavailable = await reviewVerifiedBlocks({
+      original: gate, pack, check: async () => ({ checked: 0, verdicts: [], error: "coverage_incomplete" }),
+    });
+    expect(unavailable.gate.accepted).toEqual(failedRepair.accepted);
+    expect([...citedClaimIds(unavailable.gate)]).toEqual([]);
+    expect([...citedClaimIds(retained.gate)]).toEqual(["C1"]);
     expect([...citedClaimIds(result)]).toEqual(["C1"]);
     expect([...citedClaimIds(failedRepair)]).toEqual([]);
   });

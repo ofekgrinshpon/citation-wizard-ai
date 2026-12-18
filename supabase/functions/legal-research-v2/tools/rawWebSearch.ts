@@ -70,7 +70,7 @@ interface RawApiResult {
 
 export async function runRawWebSearch(
   input: RawWebSearchInput,
-  deps?: { fetchImpl?: typeof fetch; apiKey?: string | null },
+  deps?: { fetchImpl?: typeof fetch; apiKey?: string | null; deferResultIds?: boolean },
 ): Promise<RawWebSearchOutput> {
   const query_key = rawQueryKey(input);
   const query = String(input.query ?? "").trim();
@@ -124,7 +124,7 @@ export async function runRawWebSearch(
     const title = String(item.title ?? "").trim() || url || "(ללא כותרת)";
     const snippet = typeof item.snippet === "string" ? item.snippet.slice(0, 400) : undefined;
     results.push({
-      result_id: nextResultId(),
+      result_id: deps?.deferResultIds ? "" : nextResultId(),
       title,
       url,
       snippet,

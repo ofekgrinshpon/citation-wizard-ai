@@ -33,6 +33,7 @@ export function initialResearchHint(intake: Intake, store: EvidenceStore): strin
   return [
     "בחיפוש מקומי נמצאו הפניות אפשריות לסעיף " + clause[1] +
       (docs[0].kind === "pdf" ? " בעמודים " : " במקטעים ") + units.join(", ") + ".",
+    ...(units.length > 1 && units.length <= 4 ? ["אם הטווחים דרושים ואינם תלויים זה בזה, בקש אותם באותו תור בקריאות read_range נפרדות עם start=end למספר היחידה."] : []),
     "אלו רמזים בלבד. קרא ב־read_range את ההוראה וההפניות, בדוק מספור, תנאים, סייגים ונספחים. בסס בנפרד את הכלל ואת החריג.",
     finish,
   ].filter(Boolean).join(" ");

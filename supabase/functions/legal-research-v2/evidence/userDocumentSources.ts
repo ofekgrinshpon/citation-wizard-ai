@@ -145,6 +145,7 @@ export async function preloadUserDocuments(
     {
       detectDockets, priorityDocketNumbers: priority,
       v2: true,
+      parallelDownloads: true,
       prior_chars: store.all().filter((s) => s.origin === "user_document").reduce((n, s) => n + s.text_length, 0),
       extractPdfPages: (bytes, deadlineAt) => readUploadPdf(bytes, deadlineAt, extractPdfPagesBounded),
     },

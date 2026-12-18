@@ -28,6 +28,7 @@ import { EvidenceStore, type EvidenceStoreJson } from "../evidence/evidenceStore
 import type { SupabaseClient } from "../shared/primitives.ts";
 import { chat, type ChatMessage, enforceReplayBudget, parseJsonLoose, reasoningReplayEnabled, type ToolSpec, type UsageLedger } from "../shared/model.ts";
 import { runSearch } from "../tools/search.ts";
+import { agentSearchRequest, parallelSearchPair } from "./parallelSearch.ts";
 import { DOCUMENT_TOOL_SPECS, runDocumentTool } from "../evidence/documentTools.ts";
 import { primaryCaseScore, rankByCaseRelevance, selectReadAlternative, wantsCaseLaw } from "../tools/failedReadRecovery.ts";
 import { checkResearchAction, corpusOnlyPlan, hasPrivateInputs, permittedTool, privateCorpusQuery } from "./planTools.ts";
@@ -67,7 +68,7 @@ import {
   AGENT_AUTHORED_ANSWER_ADDENDUM,
   ASK_USER_GUIDANCE,
   ASK_USER_TOOL,
-  AGENT_SYSTEM_PROMPT,
+  researchSystemPrompt,
   buildAgentUserMessage,
   MEMO_TOOL,
 } from "./prompt.ts";
@@ -324,6 +325,11 @@ export interface AgentContextStats
   reasoning_items_dropped: number;
   reasoning_replay_fallback_turns: number;
   context_chars_saved: number;
+  overlapping_search_pairs: number;
+  merged_search_pairs: number;
+  interrupted_search_pairs: number;
+  productive_read_turns: number;
+  duplicate_context_chars_saved: number;
   /** Named-authority acquisition (v2_named_authority_acquisition_v1). */
   lookup_candidates_registered: number;
   acquisition_targets_opened: number;
@@ -381,6 +387,11 @@ export function newAgentStats(): AgentContextStats {
     reasoning_items_dropped: 0,
     reasoning_replay_fallback_turns: 0,
     context_chars_saved: 0,
+    overlapping_search_pairs: 0,
+    merged_search_pairs: 0,
+    interrupted_search_pairs: 0,
+    productive_read_turns: 0,
+    duplicate_context_chars_saved: 0,
     lookup_candidates_registered: 0,
     acquisition_targets_opened: 0,
     identity_autofilled_fetches: 0,
@@ -500,6 +511,10 @@ export function isStoredTextRead(
     !!source.extracted_text?.trim();
 }
 
+function reviewedUnits(intake: Intake): number {
+  return (intake.attachment_manifest ?? []).reduce((count, f) => count + (f.reviewed_units?.length ?? 0), 0);
+}
+
 /** Deterministic key used for repeated-call detection. */
 export function toolCallKey(name: string, args: Record<string, unknown>): string {
   if (name === "search") {
@@ -513,8 +528,13 @@ export function toolCallKey(name: string, args: Record<string, unknown>): string
     });
   }
   if (name === "fetch") {
-    const u = String(args.url ?? args.result_id ?? args.source_id ?? "").trim().toLowerCase();
-    return `fetch:${u}:${String(args.query ?? "")}`;
+    // The same law may be read at several locators. Suppressing a
+    // different subsection (or a PDF continuation) loses real evidence.
+    const expected = args.expected_identity as Record<string, unknown> | undefined;
+    return "fetch:" + JSON.stringify([
+      args.url, args.result_id, args.source_id, args.query, args.locator, args.want,
+      args.find, args.refetch_reason, expected?.statute, expected?.section, expected?.docket,
+    ]);
   }
   if (name === "lookup_authority") {
     return `lookup:${JSON.stringify(args)}`.toLowerCase();
@@ -656,9 +676,9 @@ export async function runResearchAgent(opts: {
     : [
       {
         role: "system",
-        content: (opts.intake.agent_authored_answer
-          ? AGENT_SYSTEM_PROMPT + AGENT_AUTHORED_ANSWER_ADDENDUM
-          : AGENT_SYSTEM_PROMPT) + (opts.intake.ask_user_enabled ? ASK_USER_GUIDANCE : ""),
+        content: researchSystemPrompt(opts.intake) +
+          (opts.intake.agent_authored_answer ? AGENT_AUTHORED_ANSWER_ADDENDUM : "") +
+          (opts.intake.ask_user_enabled ? ASK_USER_GUIDANCE : ""),
       },
       { role: "user", content: buildAgentUserMessage(opts.intake) },
     ];
@@ -692,7 +712,9 @@ export async function runResearchAgent(opts: {
   }
   let stepsThisChunk = 0;
 
-  let pendingDirective: string | undefined;
+  // A chunk boundary must not drop a stop/read hint that has already
+  // been marked issued. Repairs and user replies carry their own directions.
+  if (opts.extraUserMessage) commit.nextDirective = undefined;
 
   /**
    * Discovery backend for the one bounded exact-authority recovery round
@@ -788,9 +810,16 @@ export async function runResearchAgent(opts: {
         store: opts.store,
         ledger,
         policy,
-        directive: pendingDirective,
+        directive: commit.nextDirective,
+        ...(opts.intake.agent_direct_provider?.provider !== "anthropic" ? {
+          visibleMessages: compaction.messages,
+          onSavings: (chars: number) => {
+            stats.context_chars_saved += chars;
+            stats.duplicate_context_chars_saved += chars;
+          },
+        } : {}),
       });
-      pendingDirective = undefined;
+      commit.nextDirective = undefined;
       stats.evidence_context_chars_last_turn = stateMessage.length;
       messages.length = 0;
       messages.push(...compaction.messages, { role: "user", content: stateMessage });
@@ -944,6 +973,8 @@ export async function runResearchAgent(opts: {
       toolTurn = {
         run_id: opts.intake.run_id, step: policy.steps, assistant_index: messages.length - 1,
         readable_before: opts.store.readable().length,
+        quotes_before: opts.store.quoteRevision,
+        units_before: reviewedUnits(opts.intake),
         model_ms: modelMs, context_chars: contextChars,
         prompt_tokens: res.prompt_tokens, completion_tokens: res.completion_tokens,
         tool_ms: 0, turn_action: "", turn_no_op: false,
@@ -966,12 +997,31 @@ export async function runResearchAgent(opts: {
     let turnAction = toolTurn.turn_action;
     let turnNoOp = toolTurn.turn_no_op;
 
+    // Only an independently validated search pair can take this path.
+    // Both results are applied in request order and saved atomically.
+    const interrupted = !!toolTurn.parallel_search;
+    const pair = await parallelSearchPair({
+      calls: batch.length === 2 && !invalidDocumentBatch && !awaitingUser ? res.tool_calls : [],
+      turn: toolTurn, intake: opts.intake, admin: opts.admin,
+      policy, discovered, declared, caseLawRequested, deadlineAt, save: checkpointToolTurn,
+      onStart: () => opts.onActivity?.("searching"),
+    });
+    if (pair.pause) { paused = true; break; }
+    if (pair.outputs) {
+      toolMs += pair.ms;
+      timer.add("search", pair.ms);
+      if (interrupted) stats.interrupted_search_pairs++;
+      else if ([...pair.outputs.values()].some(o => o.reused)) stats.merged_search_pairs++;
+      else stats.overlapping_search_pairs++;
+    }
     for (const call of res.tool_calls) {
       if (paused) break;
+      const paired = pair.outputs?.get(call.id);
+      const pairFirst = paired && call === res.tool_calls[0];
       // A model call (or preceding sibling) can consume the remaining chunk.
       // Keep the original call unanswered in the checkpoint, not a fake source
       // failure. The next chunk executes it before asking the model anything.
-      if (Date.now() >= deadlineAt && !awaitingUser) {
+      if (!paired && Date.now() >= deadlineAt && !awaitingUser) {
         paused = true;
         await checkpointToolTurn();
         break;
@@ -1267,7 +1317,7 @@ export async function runResearchAgent(opts: {
 
 
         const scope = typeof args.scope === "string" ? args.scope as SearchScope : undefined;
-        const policyBlock = policy.checkTool(call.name, scope);
+        const policyBlock = paired ? null : policy.checkTool(call.name, scope);
         // A targeted excerpt is local work. Only the fetch-count ceiling is
         // waived; research/step limits, repetition and HTTP reservations remain.
         const cachedRead = call.name === "fetch" &&
@@ -1288,34 +1338,33 @@ export async function runResearchAgent(opts: {
         const callKey = toolCallKey(call.name, args);
         let repeatWarning: string | null = null;
         let repeatCount = commit.repeatCount(callKey);
-        const noteToolRepetition = () => {
-          repeatWarning = commit.noteToolKey(callKey);
+        const noteToolRepetition = (newContent = false) => {
+          repeatWarning = commit.noteToolKey(callKey, newContent);
           if (repeatWarning) stats.repeated_tool_calls_prevented += 1;
           repeatCount = commit.repeatCount(callKey);
         };
-        if (call.name !== "fetch") noteToolRepetition();
+        if (call.name !== "fetch" && call.name !== "search") noteToolRepetition();
 
         let payload: Record<string, unknown>;
         let summary = "";
         const toolStarted = Date.now();
         if (call.name === "search") {
-          opts.onActivity?.("searching");
-          const requested = typeof args.limit === "number" ? Math.min(10, Math.max(1, Math.floor(args.limit))) : 6;
-          // Rank before truncation. Still one provider request with the same hard cap.
-          const prioritizeCases = caseLawRequested && scope !== "academic";
-          const out = await runSearch(opts.admin, {
-            query: String(args.query ?? ""),
-            scope,
-            limit: prioritizeCases ? 10 : requested,
-          }, { corpusOnly, known: discovered, israeliCaseDiscovery:
-            prioritizeCases && policy.search_calls.web === 0 && !opts.intake.statute_obligations.length &&
-            /ישראל|\bIsrael(?:i)?\b/iu.test(opts.intake.question) &&
-            !/משווה|בריטניה|האיחוד האירופי|ארצות הברית|ארה["״]ב|קנדה|\b(?:US|UK|EU|comparative)\b/iu.test(opts.intake.question) &&
-            !/(?:חוק|תקנות|מאמר|statute|legislation)/iu.test(String(args.query)) });
+          if (!paired) opts.onActivity?.("searching");
+          const { requested, prioritizeCases, input, israeliCaseDiscovery } =
+            agentSearchRequest(opts.intake, args, caseLawRequested, policy.search_calls.web);
+          const out = paired ?? await runSearch(opts.admin, input, {
+            corpusOnly, known: discovered, israeliCaseDiscovery,
+          });
           if (out.reused) stats.direct_search_cache_hits++;
-          else policy.note("search", scope ?? "web");
+          else if (!paired) policy.note("search", scope ?? "web");
           if (prioritizeCases) rankCandidates(out.results, String(args.query ?? ""));
           out.results = out.results.slice(0, requested);
+          // The same words can yield fresh candidates when the first
+          // court-only pass is followed by a wider search.
+          const priorCandidates = [...discovered.values()];
+          noteToolRepetition(out.results.some(r =>
+            (r.local_document_id || r.url) && !priorCandidates.some(prev =>
+              r.local_document_id ? prev.local_document_id === r.local_document_id : prev.url === r.url)));
           for (const r of out.results) {
             discovered.set(r.result_id, r);
             // Provenance only — the relay gate still decides eligibility.
@@ -1335,7 +1384,7 @@ export async function runResearchAgent(opts: {
           if (att.unknown_target) payload.unknown_authority_key = att.unknown_target;
 
           summary = `scope=${out.scope} results=${out.results.length}${out.error ? ` error=${out.error}` : ""}`;
-          timer.add("search", Date.now() - toolStarted);
+          if (!paired) timer.add("search", Date.now() - toolStarted);
         } else if (call.name === "raw_web_search") {
           opts.onActivity?.("searching");
           const rawInput = {
@@ -1556,7 +1605,10 @@ export async function runResearchAgent(opts: {
             await checkpointToolTurn();
             break;
           }
-          noteToolRepetition();
+          // A continuation can return another page even with identical arguments.
+          const extended = (out.pdf_chars_added ?? 0) > 0;
+          if (extended) fetchTurn.extended_text = true;
+          noteToolRepetition(extended || (out.new_quote_count ?? 0) > 0);
           if (out.acquisition_transport === "local_corpus" && !out.already_read) {
             stats.local_corpus_acquisitions += 1;
             if (out.authority_binding_created) stats.local_corpus_bindings += 1;
@@ -1812,7 +1864,9 @@ export async function runResearchAgent(opts: {
 
           // Compact successful repeats only. A cached failure must never be
           // presented as a source with readable evidence.
-          if (out.ok && out.already_read && repeatCount >= 2) {
+          if (out.ok && out.already_read && repeatCount >= 2 && !out.new_quote_count &&
+              out.no_new_evidence === true && out.section_found === undefined &&
+              !out.authority_binding_withheld && !alternateRead) {
             stats.noop_already_read_suppressed += 1;
             turnNoOp = true;
             payload = minimalAlreadyReadPayload(out.source_id, repeatCount, opts.store);
@@ -1822,7 +1876,7 @@ export async function runResearchAgent(opts: {
           // Re-reading a source that yields nothing more, while an authority the
           // agent opened still has an untried concrete path, is exactly where
           // runs used to stall. Deterministic pointer only — nothing is forced.
-          const sourceSpent = out.already_read || out.dead_path ||
+          const sourceSpent = (out.already_read && !out.new_quote_count) || out.dead_path ||
             (out.source_id ? ledger.readState(out.source_id)?.exhausted === true : false) ||
             (typeof args.locator === "string" && ledger.knownMissingLocator(out.source_id ?? "", args.locator));
           if (sourceSpent) {
@@ -1851,9 +1905,14 @@ export async function runResearchAgent(opts: {
           role: "tool",
           tool_call_id: call.id,
           content,
-          digest: JSON.stringify({ tool: call.name, summary }).slice(0, 240),
+          // Preserve locator failures even for a batch larger than the
+          // recent-message window. Missing text does not prove absence.
+          digest: JSON.stringify(call.name === "fetch" && typeof payload.section_found === "boolean"
+            ? { tool: call.name, source_id: payload.source_id, section_found: payload.section_found,
+              section_requested: payload.section_requested, section_coverage: payload.section_coverage }
+            : { tool: call.name, summary }).slice(0, CONTEXT.DIGEST_CHARS),
         });
-        await opts.heartbeat?.();
+        if (!paired) await opts.heartbeat?.();
       } finally {
         if (toolTurn) {
           toolTurn.tool_ms = toolMs;
@@ -1863,8 +1922,10 @@ export async function runResearchAgent(opts: {
         // Clear the marker only with the corresponding result. A worker lost
         // before this save can repeat the external read at most once.
         if (toolTurn && messages.length > messageCountBeforeCall) delete toolTurn.public_fetch;
-        if (!memo && !awaitingUser && messages.length > messageCountBeforeCall) {
+        if (!pairFirst && !memo && !awaitingUser && messages.length > messageCountBeforeCall) {
+          if (paired && toolTurn) delete toolTurn.parallel_search;
           if (!await checkpointToolTurn()) paused = true;
+          if (paired && !paused) await opts.heartbeat?.();
         }
       }
     }
@@ -1877,9 +1938,12 @@ export async function runResearchAgent(opts: {
           content: JSON.stringify({ skipped: memo ? "memo_accepted" : "awaiting_user" }) });
       }
     }
+    const addedSource = opts.store.readable().length > readableBefore;
+    const addedEvidence = addedSource || toolTurn.extended_text === true ||
+      (toolTurn.quotes_before != null && opts.store.quoteRevision > toolTurn.quotes_before) ||
+      (toolTurn.units_before != null && reviewedUnits(opts.intake) > toolTurn.units_before);
+    if (addedEvidence && !addedSource) stats.productive_read_turns++;
     toolTurn = null;
-
-    const addedEvidence = opts.store.readable().length > readableBefore;
     timer.noteTurn({
       turn: policy.steps,
       chunk: opts.chunkIndex ?? 1,
@@ -1891,7 +1955,7 @@ export async function runResearchAgent(opts: {
       context_chars: contextChars,
       action: turnAction || "unknown",
       added_evidence: addedEvidence,
-      no_op: turnNoOp || (!addedEvidence && turnAction === "fetch"),
+      no_op: !addedEvidence && (turnNoOp || turnAction === "fetch"),
     });
 
     if (memo) break;
@@ -1911,7 +1975,9 @@ export async function runResearchAgent(opts: {
       obligations_satisfied: obligationsSatisfied(opts.intake, readable),
       stale_streak: commit.stale_streak,
       research_steps_left: policy.researchStepsLeft,
-      pending_read: canAcquire() && !addedEvidence && [...discovered.values()].some(r =>
+      // A new excerpt from a known source is progress, but it does not
+      // resolve an unread candidate. Plan for the next worker's time slice.
+      pending_read: externalAllowed && policy.checkTool("fetch") === null && !addedSource && [...discovered.values()].some(r =>
         (r.url ? !opts.store.findByUrl(r.url) : !!r.local_document_id) &&
         (!caseLawRequested || primaryCaseScore(r) > 0)),
       unresolved_targets: ledger.unresolvedTargets().map((t) => ({
@@ -1923,7 +1989,7 @@ export async function runResearchAgent(opts: {
       stats.commit_directives.push(`step${policy.steps}:${directive.kind}`);
       // Carried into the next turn's single rolling-state message rather than
       // appended as yet another permanent user message.
-      pendingDirective = directive.text;
+      commit.nextDirective = directive.text;
     }
     // Save the finished round (including commit state) before another model
     // request. False is a persistence failure, not permission to keep working.

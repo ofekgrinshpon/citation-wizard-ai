@@ -6,6 +6,9 @@ export interface PendingToolTurn {
   step: number;
   assistant_index: number;
   readable_before: number;
+  quotes_before?: number;
+  units_before?: number;
+  extended_text?: boolean;
   model_ms: number;
   context_chars: number;
   prompt_tokens: number;
@@ -13,6 +16,8 @@ export interface PendingToolTurn {
   tool_ms: number;
   turn_action: string;
   turn_no_op: boolean;
+  /** The search-only turn was debited together. Never resend it after a crash. */
+  parallel_search?: [string, string];
   /** Crash recovery for the first unanswered public fetch only, scoped to this turn. */
   public_fetch?: { call_id: string; attempts: 1 | 2 };
 }
@@ -62,5 +67,9 @@ export function pendingToolCalls(
   const marker = pending.public_fetch;
   if (marker && (marker.call_id !== calls[results.length]?.id ||
     calls[results.length]?.name !== "fetch" || (marker.attempts !== 1 && marker.attempts !== 2))) return invalid();
-  return calls.slice(results.length);
+  const pendingCalls = calls.slice(results.length);
+  const pair = pending.parallel_search;
+  if (pair !== undefined && (marker || !Array.isArray(pair) || pair.length !== 2 || calls.length !== 2 || pendingCalls.length !== 2 ||
+    pendingCalls.some((c, i) => c.name !== "search" || c.id !== pair[i]))) return invalid();
+  return pendingCalls;
 }

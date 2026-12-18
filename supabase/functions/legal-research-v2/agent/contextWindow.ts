@@ -21,7 +21,7 @@ import { QUOTE_LIMITS } from "../evidence/quotable.ts";
 import type { StopPolicy } from "./stopPolicy.ts";
 
 export const CONTEXT = {
-  /** Most recent tool payloads kept verbatim. */
+  /** Recent tool payloads keep all distinct content, including verbatim excerpts. */
   KEEP_RECENT_TOOL_MESSAGES: 4,
   DIGEST_CHARS: 240,
   ASSISTANT_TEXT_CHARS: 400,
@@ -32,6 +32,70 @@ export interface CompactionResult {
   messages: ChatMessage[];
   compacted: number;
   chars_saved: number;
+}
+
+// Only inspect server-serialized tool results. Never interpret snippets, text
+// inside documents, or the user's/assistant's words as a stored quotation.
+function toolPayload(message: ChatMessage): Record<string, unknown> | undefined {
+  if (message.role !== "tool" || !message.tool_call_id || !message.content?.includes('"quote_id"')) return;
+  try {
+    const data = JSON.parse(message.content);
+    if (typeof data?.source_id === "string" && /^S\d+$/.test(data.source_id) &&
+        JSON.stringify(data) === message.content) return data;
+  } catch { /* A truncated response is never grounds for dropping text. */ }
+}
+
+// Fetch returns both windows[] and exact_source_text[].text. The latter is
+// the citable version and carries IDs. A single nonidentical or reordered
+// window keeps both arrays intact. Keep the full tool API and store unchanged.
+function withoutDuplicateWindows(message: ChatMessage): string | undefined {
+  if (!message.content?.includes('"windows"')) return;
+  const data = toolPayload(message);
+  if (!data || data.ok !== true) return;
+  const { windows, exact_source_text: rows } = data;
+  if (!Array.isArray(windows) || !windows.length || !Array.isArray(rows) ||
+      windows.length !== rows.length || !windows.every((w, i) =>
+        typeof w === "string" && rows[i]?.text === w &&
+        typeof rows[i].quote_id === "string" && /^S\d+-q\d+$/.test(rows[i].quote_id) &&
+        rows[i].quote_id.startsWith(data.source_id + "-q"))) return;
+  delete data.windows;
+  return JSON.stringify(data);
+}
+
+// Recompute after each compaction/resume. A tool digest cannot substitute
+// for a literal. Require the same source, quote ID and entire stored text.
+function visibleQuotes(messages: readonly ChatMessage[], store: EvidenceStore): Set<string> {
+  const visible = new Set<string>();
+  let remaining = CONTEXT.KEEP_RECENT_TOOL_MESSAGES;
+  for (let i = messages.length - 1; i >= 0 && remaining; i--) {
+    if (messages[i].role !== "tool") continue;
+    remaining--;
+    const data = toolPayload(messages[i]);
+    if (!data || data.error || data.ok === false) continue;
+    const check = (id: unknown, text: string) => {
+      if (typeof id !== "string") return;
+      const q = store.quote(id);
+      if (q && q.quote_id === id && q.source_id === data.source_id && q.text === text) visible.add(id);
+    };
+    if (data.ok === true && Array.isArray(data.exact_source_text)) {
+      for (const row of data.exact_source_text) check(row?.quote_id, row?.text);
+    }
+    if (data.private_data !== true) continue;
+    for (const rows of [data.units, data.hits]) {
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows) {
+        if (typeof row?.text !== "string") continue;
+        check(row.quote_id, row.text);
+        if (!Array.isArray(row.quote_windows) || !Number.isSafeInteger(row.offset) || row.offset < 0) continue;
+        for (const span of row.quote_windows) {
+          if (!Number.isSafeInteger(span?.offset) || !Number.isSafeInteger(span.end)) continue;
+          const lo = span.offset - row.offset, hi = span.end - row.offset;
+          if (0 <= lo && lo < hi && hi <= row.text.length) check(span.quote_id, row.text.slice(lo, hi));
+        }
+      }
+    }
+  }
+  return visible;
 }
 
 /**
@@ -48,6 +112,14 @@ export function compactAgentMessages(messages: ChatMessage[]): CompactionResult 
   let compacted = 0;
   let chars_saved = 0;
   const out = messages.map((m, i) => {
+    if (keep.has(i)) {
+      const content = withoutDuplicateWindows(m);
+      if (content) {
+        compacted++;
+        chars_saved += m.content.length - content.length;
+        return { ...m, content };
+      }
+    }
     if (m.role === "tool" && !keep.has(i) && (m.content?.length ?? 0) > CONTEXT.DIGEST_CHARS) {
       const digest = (m.digest ?? m.content).slice(0, CONTEXT.DIGEST_CHARS);
       compacted += 1;
@@ -82,6 +154,9 @@ export function buildResearchStateMessage(input: {
   ledger: AcquisitionLedger;
   policy: StopPolicy;
   directive?: string;
+  /** Post-compaction messages that will actually accompany this state. */
+  visibleMessages?: readonly ChatMessage[];
+  onSavings?: (chars: number) => void;
 }): string {
   const { intake, store, ledger, policy } = input;
   const sources = store.all().map((s) => {
@@ -144,26 +219,38 @@ export function buildResearchStateMessage(input: {
   // rejects. Full bodies still never enter the conversation.
   const allQuotes = store.servedQuotes();
   const quotes = allQuotes.slice(-QUOTE_LIMITS.STATE_QUOTES);
+  const active = intake.agent_direct_provider?.provider === "anthropic" ? undefined : input.visibleMessages;
+  const visible = active ? visibleQuotes(active, store) : new Set<string>();
+  const literals = new Set(quotes.map(q => q.quote_id));
+  let saved = 0;
   if (quotes.length) {
     parts.push(
       `קטעים מילוליים שכבר הוגשו לך (העתק מהם מילה במילה ב-quoted_span; אין לנסח מחדש):\n${
         quotes
-          .map((q) => `[${q.quote_id}] ${q.source_id}${q.issue ? ` — ${q.issue}` : ""}:\n${q.text.slice(0, QUOTE_LIMITS.STATE_CHARS)}`)
+          .map((q) => {
+            const text = q.text.slice(0, QUOTE_LIMITS.STATE_CHARS);
+            const key = `[${q.quote_id}] ${q.source_id}${q.issue ? ` — ${q.issue}` : ""}`;
+            const original = `${key}:\n${text}`;
+            if (!visible.has(q.quote_id)) return original;
+            const pointer = `${key} (הטקסט בתוצאת הכלי)`;
+            saved += original.length - pointer.length;
+            return pointer;
+          })
           .join("\n\n")
       }`,
     );
   }
-  // Durable quote catalog (durable_quote_references_v1): ids + a short preview
-  // of EVERY excerpt still held server-side, including ones whose literal text
-  // has long since been compacted out of the conversation. Any of them can be
+  // Durable quote catalog (durable_quote_references_v1): every id, with a
+  // preview unless the literal is already in this request. Any of them can be
   // cited in the memo as {source_id, quote_id} — no verbatim text needed.
   const catalog = allQuotes.slice(-QUOTE_LIMITS.CATALOG_MAX);
   if (catalog.length) {
     const bySource = new Map<string, string[]>();
     for (const q of catalog) {
-      const line = `${q.quote_id}${q.issue ? ` | ${q.issue.slice(0, 60)}` : ""} | "${
-        q.text.slice(0, QUOTE_LIMITS.CATALOG_PREVIEW_CHARS)
-      }…"`;
+      const preview = ` | "${q.text.slice(0, QUOTE_LIMITS.CATALOG_PREVIEW_CHARS)}…"`;
+      const duplicate = active && (literals.has(q.quote_id) || visible.has(q.quote_id));
+      const line = `${q.quote_id}${q.issue ? ` | ${q.issue.slice(0, 60)}` : ""}${duplicate ? "" : preview}`;
+      if (duplicate) saved += preview.length;
       const list = bySource.get(q.source_id) ?? [];
       list.push(line);
       bySource.set(q.source_id, list);
@@ -177,6 +264,7 @@ export function buildResearchStateMessage(input: {
     );
   }
 
+  if (saved > 0) input.onSavings?.(saved);
   if (authorities.length) parts.push(`מצב הבאת אסמכתאות:\n${authorities.join("\n")}`);
   if (openTargets.length) {
     parts.push(
