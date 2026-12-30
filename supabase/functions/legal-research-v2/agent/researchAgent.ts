@@ -1,3 +1,4 @@
+import { autonomousResearch, autonomySpec, PIN_QUOTES } from "./autonomy.ts";
 import { EVIDENCE_GUIDANCE, usesAnswerReview } from "./answerCorrection.ts";
 import { ordinaryFailureIsDefinitive } from "../shared/ordinaryDirect.ts";
 import { runtimeDiagnostic, setRuntimeDiagnosticStep } from "../shared/runtimeDiagnostics.ts";
@@ -297,6 +298,7 @@ export interface AgentContextStats
   evidence_context_chars_last_turn: number;
   repeated_tool_calls_prevented: number;
   commit_directives: string[];
+  pin_updates?: number;
   /** ask_user clarification pauses (answer mode). */
   ask_user_calls: number;
   user_clarification_turns: number;
@@ -657,14 +659,16 @@ export async function runResearchAgent(opts: {
   const keepAskDeclaration = opts.intake.agent_direct_provider?.provider === "anthropic" && !!opts.intake.ask_user_enabled;
   const privateInputs = hasPrivateInputs(opts.intake);
   const canDiscover = permittedTool(opts.intake, "search");
-  const caseLawRequested = wantsCaseLaw(opts.intake);
+  const autonomous = autonomousResearch(opts.intake);
+  // Keep the agent's scope, ranking and limit even on the first web search.
+  const caseLawRequested = !autonomous && wantsCaseLaw(opts.intake);
   const rankCandidates = (results: SearchResult[], query: string) => {
     if (caseLawRequested) rankByCaseRelevance(results, query);
   };
   // Keep specs stable across a run, including repair/resume. The dispatcher
   // enforces the same policy for replayed or undeclared tool calls.
   const toolSpecs: ToolSpec[] = [
-    ...baseSpecs,
+    ...(autonomous ? [...baseSpecs.map(autonomySpec), PIN_QUOTES] : baseSpecs),
     ...(privateInputs ? DOCUMENT_TOOL_SPECS : []),
     ...(askUserAllowed || keepAskDeclaration ? [ASK_USER_TOOL as ToolSpec] : []),
   ].filter(t => permittedTool(opts.intake, t.name)).map(t => corpusOnly ? localToolSpec(t) : t);
@@ -719,7 +723,7 @@ export async function runResearchAgent(opts: {
 
   // A chunk boundary must not drop a stop/read hint that has already
   // been marked issued. Repairs and user replies carry their own directions.
-  if (opts.extraUserMessage) commit.nextDirective = undefined;
+  if (autonomous || opts.extraUserMessage) commit.nextDirective = undefined;
 
   /**
    * Discovery backend for the one bounded exact-authority recovery round
@@ -817,6 +821,7 @@ export async function runResearchAgent(opts: {
         ledger,
         policy,
         directive: commit.nextDirective,
+        correctionResearchTurns: opts.answerCorrection ? chunkCap - stepsThisChunk : undefined,
         ...(opts.intake.agent_direct_provider?.provider !== "anthropic" ? {
           visibleMessages: compaction.messages,
           onSavings: (chars: number) => {
@@ -1187,7 +1192,7 @@ export async function runResearchAgent(opts: {
           // an authority that was opened, never acquired, and still has an
           // untried concrete path. If that attempt produces new evidence, the
           // memo is handed back ONCE so it can take the new body into account.
-          const gateKey = !ledger.memoGateUsed() && candidateMemo?.claims.length
+          const gateKey = !autonomous && !ledger.memoGateUsed() && candidateMemo?.claims.length
             ? pickMemoAcquisitionTarget(ledger, candidateMemo.claims)
             : null;
           if (gateKey && !submissionOnly && canAcquire()) {
@@ -1345,12 +1350,23 @@ export async function runResearchAgent(opts: {
           messages.push({
             role: "tool",
             tool_call_id: call.id,
-            content: JSON.stringify({ error: blocked, advice: "סיים והגש תזכיר עם מה שכבר אומת." }),
+            content: JSON.stringify(autonomous ? { error: blocked, executed: false } :
+              { error: blocked, advice: "סיים והגש תזכיר עם מה שכבר אומת." }),
             digest: JSON.stringify({ error: blocked }),
           });
           continue;
         }
 
+        if (autonomous && call.name === PIN_QUOTES.name) {
+          const ok = Object.keys(args).length === 1 && opts.store.pinQuotes(args.quote_ids);
+          const ids = opts.store.pinnedQuoteIds();
+          if (ok) stats.pin_updates = (stats.pin_updates ?? 0) + 1;
+          const summary = ok ? `pinned=${ids.length}` : "invalid_quote_selection";
+          trace.push({ step: policy.steps, tool: call.name, input: {}, summary });
+          messages.push({ role: "tool", tool_call_id: call.id,
+            content: JSON.stringify({ ok, pinned: ids, ...(!ok ? { error: summary } : {}) }) });
+          continue;
+        }
         const callKey = toolCallKey(call.name, args);
         let repeatWarning: string | null = null;
         let repeatCount = commit.repeatCount(callKey);
@@ -1638,7 +1654,7 @@ export async function runResearchAgent(opts: {
           // existing server-issued results. Do not derive outbound queries
           // from private material, and do not restart the research agent.
           let alternateRead: { reason: string; recovered: boolean; result_id: string } | undefined;
-          if (!out.ok && !out.already_read && !out.deduped && canAcquire() && !args.source_id &&
+          if (!autonomous && !out.ok && !out.already_read && !out.deduped && canAcquire() && !args.source_id &&
             (out.failure_class === "http_404_not_found" || out.error === "http_404")) {
             const alternate = selectReadAlternative({
               intake: opts.intake, discovered,
@@ -1684,6 +1700,7 @@ export async function runResearchAgent(opts: {
           if (
             // Secondary enrichment may use model-authored search hints.
             // Never expose this network path to an uploaded document.
+            (!autonomous || args.recover_same_work === true) &&
             !alternateRead && !privateInputs && canAcquire() &&
             out.alternative_copy_worth_trying && !out.already_read &&
             typeof args.source_id !== "string"
@@ -1985,7 +2002,9 @@ export async function runResearchAgent(opts: {
     // ── Deterministic commit discipline ──────────────────────────────────
     const readable = opts.store.readable();
     commit.noteRound(addedEvidence);
-    const directive = commit.directive({
+    // In D3, the rolling state carries resources and evidence, not an early
+    // stop instruction. The hard tool and submission checks above still apply.
+    const directive = autonomous ? null : commit.directive({
       readable_count: readable.length,
       obligations_total: opts.intake.docket_obligations.length + opts.intake.statute_obligations.length,
       obligations_satisfied: obligationsSatisfied(opts.intake, readable),

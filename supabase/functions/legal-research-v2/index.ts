@@ -63,6 +63,7 @@ import {
   serializeAgentState,
 } from "./agent/researchAgent.ts";
 import { auditFinalAnswer, improvesFinalAnswer, type FinalAnswerAudit } from "./beta/finalAnswerAudit.ts";
+import { autonomousResearch } from "./agent/autonomy.ts";
 import { buildCorrectionMessage, correctionBlocker, correctionWindow, usesAnswerReview, type BlockFeedback, type DeliveryChecks } from "./agent/answerCorrection.ts";
 import { buildCoverageRepairMessage, buildRepairMessage } from "./agent/prompt.ts";
 import { verifyMemo, type ExpectedIdentity } from "./verification/verify.ts";
@@ -111,7 +112,7 @@ import {
   releaseOperationLock,
 } from "../_shared/operationLock.ts";
 import { judgmentReview } from "./agent/judgmentReview.ts";
-import { requiresApplication } from "./beta/taskPlan.ts";
+import { localCorpusOnly, requiresApplication, restrictsExternalSearch } from "./beta/taskPlan.ts";
 import { applicationMissing } from "./drafting/application.ts";
 import { runDrafter } from "./drafting/draft.ts";
 import { projectVerifiedSynthesis } from "./drafting/synthesis.ts";
@@ -1310,6 +1311,12 @@ async function runPipeline(
   });
 
   const telemetry: V2Telemetry & Record<string, unknown> = {
+    ...(intake.research_variant ? { research_experiment: {
+      variant: intake.research_variant,
+      autonomous_at_delivery: autonomousResearch(intake),
+      pins_retained: store.pinnedQuoteIds().length,
+      pin_updates: agent.stats.pin_updates ?? 0,
+    } } : {}),
     research_profile: intake.research_profile ?? "standard",
     agent_step_ceiling: intake.budgets.max_agent_steps,
     run_id: intake.run_id,
@@ -2073,6 +2080,19 @@ async function handleRequest(req: Request): Promise<Response> {
     (authHeader === `Bearer ${serviceKey}` ||
       (!!presented && smokeTokens.includes(presented)));
 
+  // Both comparison arms share a single fixed gateway configuration.
+  // Reject overrides, attachments, public requests and attempts to switch a
+  // saved run. Normal launches and all resumes omit research_variant.
+  const variant = body.research_variant;
+  if (variant !== undefined) {
+    if (!isSmoke) return json({ error: "internal_evaluation_required" }, 403);
+    if ((variant !== "d3" && variant !== "control") || body.background !== true ||
+      typeof body.question !== "string" || localCorpusOnly(question) || restrictsExternalSearch(question) ||
+      Object.keys(body).some(k => !["question", "background", "research_variant", "label"].includes(k))) {
+      return json({ error: "invalid_research_experiment" }, 400);
+    }
+  }
+
   // Fixed synthetic check for the existing internal launcher only. It cannot
   // accept URLs/PDFs/settings, read user data, create a run or reach a model.
   // Runtime-bound service credentials remain entirely within this project.
@@ -2168,6 +2188,9 @@ async function handleRequest(req: Request): Promise<Response> {
     if (!runId) return json({ error: "run_not_found" }, 404);
     const { data: row } = await admin.from("v2_eval_runs")
       .select("id, run_id, status, agent_state").eq("run_id", runId).maybeSingle();
+    if (row?.agent_state?.intake?.research_variant && (!isSmoke || body.attachments !== undefined)) {
+      return json({ error: "internal_text_reply_required" }, 403);
+    }
     const directReply = isDirectPilotState(row?.agent_state);
     const pauseId = directReply ? directPilotPauseId(row?.agent_state) : null;
     if (directReply && (!isSmoke || row?.id !== runId || !pauseId ||
@@ -2686,6 +2709,11 @@ async function handleRequest(req: Request): Promise<Response> {
       : "answer",
   });
 
+  if (variant === "control" || variant === "d3") {
+    if (!intake.agent_authored_answer) return json({ error: "agent_answer_required" }, 409);
+    Object.assign(intake, ORDINARY_RESEARCH_SETTINGS, { research_variant: variant });
+  }
+
   // Background execution: evaluation runs routinely exceed the synchronous
   // request limit, so the result is persisted and polled instead.
   if (body.background === true) {
@@ -2703,6 +2731,7 @@ async function handleRequest(req: Request): Promise<Response> {
       question: intake.question,
       status: "running",
     });
+    if (intake.research_variant && runInsertError) return json({ error: "experiment_setup_failed" }, 503);
     if (intake.agent_direct_provider && runInsertError) return json({ error: "direct_checkpoint_setup_failed" }, 503);
     const task = driveRun(admin, intake, null, supabaseUrl, serviceKey);
     if (typeof EdgeRuntime !== "undefined" && EdgeRuntime?.waitUntil) {

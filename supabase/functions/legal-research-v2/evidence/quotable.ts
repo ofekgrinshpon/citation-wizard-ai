@@ -53,6 +53,9 @@ export interface ServedQuote {
   text: string;
 }
 
+/** Part of the existing six excerpt slots may be chosen by the agent. */
+export const MAX_PINNED_QUOTES = 4;
+
 export const QUOTE_LIMITS = {
   MAX_KEPT: 24,
   DOCUMENT_FOCUS: 6,
