@@ -1,0 +1,24 @@
+name: Isolated quick citation concurrency
+on:
+  push:
+    branches: [checks/quick-citation-4b6be5e]
+permissions: {}
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Get public test revision without credentials
+        run: |
+          git init -q
+          git fetch --depth=1 https://github.com/ofekgrinshpon/citation-wizard-ai.git "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Run concurrent sessions on a disposable PostgreSQL instance
+        run: |
+          set -euo pipefail
+          docker run --rm -d --name pgquick -e POSTGRES_DB=quick_synthetic -e POSTGRES_PASSWORD=fixture-only -p 127.0.0.1:55472:5432 postgres:17.6
+          trap 'docker stop pgquick' EXIT
+          npm install --ignore-scripts --no-fund --no-audit --prefix "$RUNNER_TEMP/deps" pg@8.16.3
+          for i in {1..45}; do docker exec pgquick pg_isready -h 127.0.0.1 -U postgres -d quick_synthetic && break; sleep 1; done
+          NODE_PATH="$RUNNER_TEMP/deps/node_modules" node scripts/check-quick-concurrency.cjs
