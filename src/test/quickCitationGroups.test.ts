@@ -97,6 +97,7 @@ beforeAll(async () => {
     "20261125220000_takbull_settle_paid_package","20261125223000_pool_free_sources_after_pass"]) await db.exec(sqlFile(name));
   await db.exec(sqlFile("20261130140000_open_ended_citation_passes").replace(/DO \$guard\$[\s\S]*?\$guard\$;/, ""));
   await db.exec(sqlFile("20261229000000_quick_citation_groups"));
+  await db.exec(sqlFile("20261230000000_quick_country_compat"));
 }, 30000);
 beforeEach(async () => {
   await db.exec("BEGIN; select set_config('test.role','service_role',true)");
@@ -304,6 +305,46 @@ describe("Quick Citation groups, real local SQL with synthetic accounts", () => 
     expect(await value("(select cardinality(hits) from public.quick_suggestion_limits where user_id=$1)",[user])).toBe(6);
     expect(await value("(select count(*)::int from public.citation_usage_requests)")).toBe(0);
     expect(await value("(select count(*)::int from public.citation_history)")).toBe(0);
+  });
+
+  it.each([
+    ["AU","Wattle v Harbour [2020] FCA","case",{neutralYear:"2020",court:"FCA"}],
+    ["CA","R v Jordan, 2016 SCC","case",{neutralYear:"2016"}],
+    ["AU","Racial Discrimination Act (Cth)","statute",{code:"Cth"}],
+    ["CA","Sample Act, RSC","statute",{revisionYear:"1985"}],
+  ] as const)("retains %s input when the recovery schema lacks the lookup for %s",async (jurisdiction,text,kind,parsedFields)=>{
+    // The installed recovery enum differs from the old fixture. Simulate the
+    // observed set inside this test's rolled-back transaction only.
+    const definition=await value<string>("pg_get_functiondef('public._citation_recovery_valid(jsonb,text)'::regprocedure)");
+    const installed=definition.replace('["US","UK","OTHER","UNKNOWN","AU","CA"]',
+      '["US","UK","OTHER","UNKNOWN","SG","NZ","IE","DE","ES"]');
+    expect(installed).not.toEqual(definition);
+    await db.exec(installed);
+    const rows=[parts[0],{kind:"source",text},parts[2]];
+    const plan=planFor(rows);
+    const lookup={enabled:true,kind,rawInput:text,jurisdiction,parsedFields};
+    const inputs=[plan[0],{...plan[1],foreignLookup:lookup},null];
+    const r=await begin([],rows,inputs);
+    expect(r.claims.map(c=>c.index)).toEqual([0]);
+    const done=await finish(r.claims[0],"succeeded","First 2026.");
+    expect(done).toMatchObject({charged:1,reserved:0,items:[
+      {status:"succeeded"},{status:"preserved",text,requestId:null},{status:"preserved"},
+    ]});
+    expect(done.output).toContain(text+" [נשמר ללא עיבוד]");
+    expect(await begin([],rows,inputs)).toEqual(done);
+    expect(await value("(select count(*)::int from public.citation_usage_requests)")).toBe(1);
+    expect(await value("(select formatted_output from public.citation_history)")).toBe(done.output);
+  });
+
+  it("does not change the shared validator or drop a lookup when the installed schema accepts it", async () => {
+    const rows=[{kind:"source",text:"R v Jordan, 2016 SCC"},parts[0]];
+    const [first,second]=planFor(rows);
+    const lookup={enabled:true,kind:"case",rawInput:rows[0].text,jurisdiction:"CA"};
+    const inputs=[{...first,foreignLookup:lookup},second];
+    // The fixture already accepts CA. Preserve the exact qualified lookup.
+    const r=await begin([],rows,inputs);
+    expect(r.claims.map(c=>c.index)).toEqual([0,1]);
+    expect(await value("(select plan #>> '{0,foreignLookup,jurisdiction}' from public.quick_citation_groups)")).toBe("CA");
   });
 
   it("on older validators preserves an unsupported country free and completes the other source", async () => {
