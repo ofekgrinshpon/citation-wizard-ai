@@ -18,6 +18,7 @@ import type { AcquisitionLedger } from "../tools/acquisitionLedger.ts";
 import type { Intake } from "../types.ts";
 import { documentProgress } from "../evidence/documentTools.ts";
 import { QUOTE_LIMITS } from "../evidence/quotable.ts";
+import { autonomousResearch } from "./autonomy.ts";
 import type { StopPolicy } from "./stopPolicy.ts";
 
 export const CONTEXT = {
@@ -154,6 +155,8 @@ export function buildResearchStateMessage(input: {
   ledger: AcquisitionLedger;
   policy: StopPolicy;
   directive?: string;
+  /** Includes the current tool turn but excludes the last correction submission. */
+  correctionResearchTurns?: number;
   /** Post-compaction messages that will actually accompany this state. */
   visibleMessages?: readonly ChatMessage[];
   onSavings?: (chars: number) => void;
@@ -198,7 +201,10 @@ export function buildResearchStateMessage(input: {
     });
 
 
-  const budgets = `תקציב שנותר: צעדי מחקר ${policy.researchStepsLeft}, search ${
+  const autonomous = autonomousResearch(intake);
+  const researchTurns = autonomous && input.correctionResearchTurns !== undefined
+    ? Math.min(policy.researchStepsLeft, Math.max(0, input.correctionResearchTurns)) : policy.researchStepsLeft;
+  const budgets = `תקציב שנותר: צעדי מחקר ${researchTurns}, search ${
     Math.max(0, intake.budgets.max_search_calls - policy.totalSearchCalls)
   }, fetch ${Math.max(0, intake.budgets.max_fetch_calls - policy.fetch_calls)}, lookup ${
     Math.max(0, intake.budgets.max_lookup_calls - policy.lookup_calls)
@@ -218,7 +224,14 @@ export function buildResearchStateMessage(input: {
   // quote from and would reconstruct spans from memory — which the verifier
   // rejects. Full bodies still never enter the conversation.
   const allQuotes = store.servedQuotes();
-  const quotes = allQuotes.slice(-QUOTE_LIMITS.STATE_QUOTES);
+  const pins = new Set(autonomous ? store.pinnedQuoteIds() : []);
+  // Use the same number of slots. The agent may replace the oldest slots
+  // with selected excerpts without duplicating them in the fresh tail.
+  const quotes = pins.size ? [
+    ...allQuotes.filter(q => pins.has(q.quote_id)),
+    ...allQuotes.filter(q => !pins.has(q.quote_id)).slice(pins.size - QUOTE_LIMITS.STATE_QUOTES),
+  ] : allQuotes.slice(-QUOTE_LIMITS.STATE_QUOTES);
+  if (pins.size) parts.push("קטעים שבחרת לשמור בהקשר — " + [...pins].join(", "));
   const active = intake.agent_direct_provider?.provider === "anthropic" ? undefined : input.visibleMessages;
   const visible = active ? visibleQuotes(active, store) : new Set<string>();
   const literals = new Set(quotes.map(q => q.quote_id));
@@ -277,7 +290,11 @@ export function buildResearchStateMessage(input: {
   parts.push(intake.task_plan?.search_scope === "corpus"
     ? `מחקר במאגר המקומי בלבד. צעדים שנותרו: ${policy.researchStepsLeft}, חיפושי corpus: ${Math.max(0, intake.budgets.max_search_calls - policy.totalSearchCalls)}, קריאות מקומיות: ${Math.max(0, intake.budgets.max_fetch_calls - policy.fetch_calls)}.`
     : intake.task_plan?.external_search === false ? `צעדי עבודה שנותרו: ${policy.researchStepsLeft}. השתמש בכלי המסמך בלבד.` : budgets);
-  if (input.directive) parts.push(input.directive);
+  if (autonomous) {
+    parts.push(`יתרת raw_web_search היא ${Math.max(0, policy.rawSearchBudget - policy.raw_search_calls)}. ` +
+      (researchTurns === 0 ? "נותרה הגשה או אישור בלבד." :
+        "יתרת תורי המחקר כוללת את התור הנוכחי. אפשר להגיש כשיש מענה מבוסס או למצות את היתרה לפי הצורך."));
+  } else if (input.directive) parts.push(input.directive);
   return parts.join("\n\n");
 }
 

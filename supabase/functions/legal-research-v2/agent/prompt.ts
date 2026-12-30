@@ -5,6 +5,7 @@
  */
 
 import type { Intake } from "../types.ts";
+import { autonomousResearch } from "./autonomy.ts";
 import { buildAcademicWritingGuide } from "../academic/writingGuide.ts";
 import { planBrief } from "../beta/taskPlan.ts";
 import { hasPrivateInputs } from "./planTools.ts";
@@ -57,7 +58,15 @@ const SUBMIT = "בסיום קרא ל־submit_research_memo עם המבנה המ�
 // synthesis, answer and clarification rules independent of batching.
 export const AGENT_SYSTEM_PROMPT = [ROLE, WEB_RESEARCH, STRATEGY, EVIDENCE, SYNTHESIS, SUBMIT].join("\n\n");
 
+// Text-only D3. Describe a professional standard and a tool contract. The
+// agent owns the route, depth and stopping decision inside the hard budget.
+const AUTONOMY = `אתה אחראי למענה המשפטי כולו. בחר בעצמך אילו סוגיות טעונות מחקר, מאיפה להתחיל, אילו כלים להפעיל, כמה להעמיק ומתי לעבור לכתיבה. אפשר לשנות כיוון, לוותר על מקור, לעבוד במקביל או לסיים מוקדם. שקול מה עוד עשוי לשנות את התוצאה עבור השואל.
+הערך את איכות הראיות לפי הסמכות, התוקף וההתאמה לעובדות. חפש גם הסבר מתחרה כשהוא עשוי להשפיע על ההכרעה. הבחן בין מה שנפסק, טענות הצדדים, עמדות נפרדות והניתוח שלך. כבד כל בקשה מפורשת לגבי מקורות, חלופות והיקף התשובה.
+תוצאות חיפוש משמשות לגילוי בלבד. אל תנחש כתובות או זהות של מקור. קרא בגוף המקור לפני הסתמכות עליו. לכל סעיף חוק אפשר לבקש locator נפרד באותו source_id. טענה על הדין העדכני מחייבת current_state_claim=true וביסוס חקיקתי עדכני. pin_quotes מאפשר לשמור לפי בחירתך קטעים שכבר קראת גם כשהקטלוג מתחלף.
+הביסוס נבדק בנפרד אחרי ההגשה. אל תסמן ראיה כמאומתת בעצמך. אם חסר ביסוס מהותי ציין את החסר ב־unresolved_questions וסמן research_complete=false. שמור את החלק המבוסס. הגשת תזכיר, אישורו או שאלת הבהרה יישלחו כל אחד בתור נפרד.`;
+
 export function researchSystemPrompt(intake: Intake): string {
+  if (autonomousResearch(intake)) return [ROLE, AUTONOMY, EVIDENCE, SUBMIT].join("\n\n");
   const plan = intake.task_plan;
   if (plan?.search_scope === "corpus") return [ROLE, LOCAL_RESEARCH, STRATEGY, EVIDENCE, SYNTHESIS, SUBMIT].join("\n\n");
   if (plan?.external_search !== false) return AGENT_SYSTEM_PROMPT;
@@ -107,7 +116,7 @@ export function buildAgentUserMessage(intake: Intake): string {
   if (intake.conversation_context) parts.push(intake.conversation_context);
 
   // Chat UI: the user never picks a mode; the agent infers the deliverable.
-  if (intake.output_mode !== "sources") parts.push(DELIVERABLE_INFERENCE_GUIDE);
+  if (intake.output_mode !== "sources" && !autonomousResearch(intake)) parts.push(DELIVERABLE_INFERENCE_GUIDE);
 
   parts.push(
     "העריך בעצמך את היקף המחקר שבקשת המשתמש מחייבת: אילו ממדים וסוגי מקורות נדרשים כדי להשיב עליה בפועל. המשך לחקור כל עוד קיים צורך מחקרי מהותי וקונקרטי, והפסק כשאין כזה. תקציבי הכלים הם תקרות, לא יעדים.",

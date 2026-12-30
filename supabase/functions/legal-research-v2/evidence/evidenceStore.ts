@@ -29,7 +29,7 @@ import {
 import type { BibliographicMetadata } from "../shared/bibliographic.ts";
 import { isGarbageMetadataValue } from "../shared/bibliographic.ts";
 import type { AcquisitionStatus, PdfExtractionMeta } from "../types.ts";
-import { cleanQuotableText, QUOTE_LIMITS, type ServedQuote, snapWindow } from "./quotable.ts";
+import { cleanQuotableText, MAX_PINNED_QUOTES, QUOTE_LIMITS, type ServedQuote, snapWindow } from "./quotable.ts";
 import { judgmentLocator, judgmentWindows } from "./judgmentPassages.ts";
 import { userDocumentTitle } from "../../_shared/userDocumentsCore.ts";
 
@@ -201,12 +201,32 @@ export interface EvidenceStoreJson {
   sources: EvidenceSource[];
   quotes?: ServedQuote[];
   quoteSeq?: number;
+  pinned_quote_ids?: string[];
 }
 
 export class EvidenceStore {
   private sources = new Map<string, EvidenceSource>();
   private quotes: ServedQuote[] = [];
   private quoteSeq = 0;
+  private pinned = new Set<string>();
+
+  pinnedQuoteIds(): string[] { return [...this.pinned]; }
+
+  // Replace atomically. Only already-served public handles from this run
+  // are eligible. This never creates evidence or grants source trust.
+  pinQuotes(ids: unknown): boolean {
+    if (!Array.isArray(ids) || ids.length > MAX_PINNED_QUOTES || new Set(ids).size !== ids.length) return false;
+    for (const id of ids) {
+      if (typeof id !== "string") return false;
+      const quote = this.quote(id);
+      if (!quote || quote.quote_id !== id || !id.startsWith(quote.source_id + "-q")) return false;
+      const source = this.get(quote.source_id);
+      if (!source?.is_actual_document || source.fetch_status !== "ok" ||
+          source.user_document || source.origin === "user_document") return false;
+    }
+    this.pinned = new Set(ids);
+    return true;
+  }
 
   /** Monotone even when quote retention evicts an older entry. */
   get quoteRevision(): number { return this.quoteSeq; }
@@ -475,7 +495,7 @@ export class EvidenceStore {
       const protectedQuotes = new Set(this.quotes.filter(q => q.document_focus).slice(-QUOTE_LIMITS.DOCUMENT_FOCUS));
       let excess = this.quotes.length - QUOTE_LIMITS.MAX_KEPT;
       this.quotes = this.quotes.filter(q => {
-        if (excess <= 0 || protectedQuotes.has(q)) return true;
+        if (excess <= 0 || protectedQuotes.has(q) || this.pinned.has(q.quote_id)) return true;
         excess--;
         return false;
       });
@@ -503,7 +523,8 @@ export class EvidenceStore {
 
 
   toJSON(): EvidenceStoreJson {
-    return { seq: this.seq, sources: this.all(), quotes: this.quotes, quoteSeq: this.quoteSeq };
+    return { seq: this.seq, sources: this.all(), quotes: this.quotes, quoteSeq: this.quoteSeq,
+      ...(this.pinned.size ? { pinned_quote_ids: this.pinnedQuoteIds() } : {}) };
   }
 
   static fromJSON(json: EvidenceStoreJson | null | undefined): EvidenceStore {
@@ -526,6 +547,7 @@ export class EvidenceStore {
       store.sources.set(s.source_id, s);
       if (s.url) store.byUrl.set(normalizeUrlKey(s.url), s.source_id);
     }
+    if (json?.pinned_quote_ids) store.pinQuotes(json.pinned_quote_ids);
     return store;
   }
 }

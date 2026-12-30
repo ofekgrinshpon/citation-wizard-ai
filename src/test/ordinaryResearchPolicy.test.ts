@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { localCorpusOnly, restrictsExternalSearch } from "../../supabase/functions/legal-research-v2/beta/taskPlan";
 import { assistantAccess } from "../../supabase/functions/legal-research-v2/beta/adminAccess";
 import { ownedAttachments } from "../../supabase/functions/legal-research-v2/beta/ownedAttachments";
 import { ORDINARY_RESEARCH_MODEL, ORDINARY_RESEARCH_SETTINGS } from "../../supabase/functions/legal-research-v2/shared/ordinaryResearchPolicy";
@@ -35,10 +36,11 @@ const baseDeps = {
   json: (body: unknown, status = 200) => new Response(JSON.stringify(body), { status }),
   parseDirectProvider, directProviderConfigError, directPilotRunError, isDirectPilotState, directPilotPauseId,
   parseEvaluationReasoningEffort, modelConfig: () => ({ agent: env.V2_AGENT_MODEL }),
+  localCorpusOnly, restrictsExternalSearch,
   assistantAccess, ownedAttachments, ORDINARY_RESEARCH_SETTINGS, buildIntake, resolveOrdinaryTransport: () => undefined, ORDINARY_RESEARCH_MODEL,
 };
 const classifierResult = { ok: true, http_status: 200, terminal: false, content: '{"action":"research","model":"astra"}', tool_calls: [], finish_reason: "stop", prompt_tokens: 2, completion_tokens: 1 };
-function fixture(options: { conversation?: boolean; academicEnabled?: boolean; saved?: { intake: Intake; resume: unknown }; classifierFailure?: boolean } = {}) {
+function fixture(options: { insertFails?: boolean; conversation?: boolean; academicEnabled?: boolean; saved?: { intake: Intake; resume: unknown }; classifierFailure?: boolean } = {}) {
   const runs: Array<{ intake: Intake; resume: unknown }> = [];
   const charges: unknown[] = [];
   const classifier = vi.fn(async () => { if (options.classifierFailure) throw new Error("classifier unavailable"); return classifierResult; });
@@ -55,6 +57,7 @@ function fixture(options: { conversation?: boolean; academicEnabled?: boolean; s
       return null;
     };
     const result = () => {
+      if (options.insertFails && inserted && table === "v2_eval_runs") return { data: null, error: "fixture" };
       const row: Record<string, unknown> | null = candidate();
       return { data: row && [...filters].every(([name, value]) => row[name] === value) ? row : null, error: null };
     };
@@ -87,6 +90,60 @@ function fixture(options: { conversation?: boolean; academicEnabled?: boolean; s
   return { runs, charges, classifier, invoke };
 }
 afterEach(() => vi.unstubAllGlobals());
+
+describe("isolated research comparison through the request handler", () => {
+  const experiment = { research_variant: "d3", background: true };
+
+  it.each(["control", "d3"] as const)("pins %s with identical settings and a server run id", async variant => {
+    const f = fixture();
+    const response = await f.invoke({ ...experiment, research_variant: variant }, true);
+    expect(response.status).toBe(202);
+    const id = (await response.json()).run_id;
+    expect(id).toMatch(/^[a-f0-9-]{36}$/);
+    expect(f.runs).toHaveLength(1);
+    expect(f.runs[0].intake).toMatchObject({ run_id: id, research_variant: variant, ...ORDINARY_RESEARCH_SETTINGS,
+      budgets: DEFAULT_BUDGETS, agent_authored_answer: true, output_mode: "answer", attachments: [] });
+    expect(f.runs[0].intake.agent_transport).toBeUndefined();
+    expect(f.runs[0].intake.agent_direct_provider).toBeUndefined();
+    expect(f.charges).toHaveLength(0);
+    expect(f.classifier).not.toHaveBeenCalled();
+  });
+
+  it("keeps an authenticated app user out of experiments before charging", async () => {
+    const f = fixture();
+    expect((await f.invoke(experiment)).status).toBe(403);
+    expect(f.charges).toHaveLength(0);
+    expect(f.runs).toHaveLength(0);
+  });
+
+  it("rejects unknown arms, scope changes, overrides and re-selection on control requests", async () => {
+    const f = fixture();
+    for (const changes of [
+      { question: "בדוק במאגר המקומי בלבד" }, { question: "השב ללא מחקר חיצוני" },
+      { research_variant: "D3" }, { research_variant: null }, { background: false },
+      { mode: "source_search" }, { attachments: [] }, { attachment_text: "private" },
+      { agent_model: "other" }, { agent_provider: "openai" }, { agent_reasoning_effort: "high" },
+      { budgets: { max_agent_steps: 1000 } }, { research_contract: "new" }, { run_id: "chosen" },
+      { resume_run_id: "saved" }, { action: "answer_clarification" }, { action: "resume_watchdog" },
+    ]) expect((await f.invoke({ ...experiment, ...changes }, true)).status).toBe(400);
+    expect(f.runs).toHaveLength(0);
+  });
+
+  it("never starts an untracked experiment after a failed insert", async () => {
+    const f = fixture({ insertFails: true });
+    expect((await f.invoke(experiment, true)).status).toBe(503);
+    expect(f.runs).toHaveLength(0);
+  });
+
+  it("restores the saved arm for the next worker", async () => {
+    const intake: Intake = { ...buildIntake({ run_id: "saved", question: "q", ...ORDINARY_RESEARCH_SETTINGS }),
+      research_variant: "d3" };
+    const f = fixture({ saved: { intake, resume: { chunk_index: 1 } } });
+    expect((await f.invoke({ resume_run_id: "saved" }, true)).status).toBe(202);
+    expect(f.runs[0].intake).toBe(intake);
+    expect(f.runs[0].intake.research_variant).toBe("d3");
+  });
+});
 
 describe("new ordinary research policy through the actual request handler", () => {
   it.each([
