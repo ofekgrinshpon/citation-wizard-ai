@@ -2,6 +2,7 @@ import { citationRecoveryInput, type CitationRecoveryInput } from "../_shared/ci
 import { QUICK_MAX_LENGTH, QUICK_MAX_PARTS, isEuRegulation, isQuickReview, quickCutPoints, quickPartsAtOffsets, splitQuickInput, validateQuickParts, type QuickPart } from "../_shared/quickSplit.ts";
 import { isIsraeliPrimaryLawInput } from "../_shared/israeliLaw/resolver.ts";
 import { parseCountryLocal, renderCountryLocal } from "../_shared/citationPure/countryLocal.ts";
+import { rulepackCapability } from "../_shared/citationPure/rulepack.ts";
 import { prepareFreeformHandoff } from "../_shared/citationPure/freeformInterpret.ts";
 import { citationTextOnly } from "../_shared/citationPure/segments.ts";
 import { cleanSingleCitation, completeLegacyReferralCitation } from "./referralQualification.ts";
@@ -91,8 +92,11 @@ async function execute(job:QuickJob, deps:QuickServices):Promise<{status:string;
   if (!output && !job.input.foreignLookup) {
     const country = parseCountryLocal(raw);
     if (country?.complete) {
+      // An enabled template can reproduce an already formatted citation exactly.
+      // Check the template directly so disabled raw fallbacks never reach verification.
+      if (!country.templateId || !rulepackCapability(country.family, country.jurisdiction, country.templateId).local) return failed;
       const result = renderCountryLocal(country);
-      if (result.citation === raw || !cleanSingleCitation(result.citation) ||
+      if (!cleanSingleCitation(result.citation) ||
           !await deps.verify(raw,result.citation,"לועזי").catch(()=>false)) return failed;
       output = result.citation;
     }
