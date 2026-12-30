@@ -6,7 +6,8 @@ import { hasPrivateInputs } from "./planTools.ts";
 // Opt in only at an authenticated internal launch. Nothing in a user question,
 // model tool call, document, or resume request can select an experiment arm.
 export function autonomousResearch(intake: Intake): boolean {
-  return intake.research_variant === "d3" && !!intake.agent_authored_answer &&
+  return (intake.research_variant === "d3" || intake.research_variant === "d4") &&
+    !!intake.agent_authored_answer &&
     !intake.task_plan && !intake.agent_direct_provider && !intake.agent_transport &&
     !intake.academic_context && !intake.paper && !hasPrivateInputs(intake) &&
     intake.output_mode !== "sources";

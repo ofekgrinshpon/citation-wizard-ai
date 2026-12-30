@@ -74,7 +74,7 @@ import {
   buildAgentUserMessage,
   MEMO_TOOL,
 } from "./prompt.ts";
-import { normalizeAnswerBlocks } from "../drafting/draft.ts";
+import { AGENT_ANSWER_LIMITS, normalizeAnswerBlocks } from "../drafting/draft.ts";
 import { type AskUserRequest, parseAskUserArgs } from "../beta/clarification.ts";
 import {
   buildCoverageReflection,
@@ -449,6 +449,21 @@ export interface AgentRunResult {
   pending_tool_turn?: PendingToolTurn | null;
 }
 
+// The regular normalizer removes bracketed numbers and clips long text.
+// D4 keeps the submitted strings intact. Enforce the same size bounds by
+// rejecting an invalid payload instead of silently publishing an excerpt.
+function independentMemo(raw: Record<string, unknown>): ResearchMemo | null {
+  const blocks = raw.answer_blocks;
+  if (!Array.isArray(blocks) || !blocks.length || blocks.length > AGENT_ANSWER_LIMITS.MAX_BLOCKS ||
+    blocks.some(b => typeof b?.text !== "string" || !b.text.trim() ||
+      b.text.length > AGENT_ANSWER_LIMITS.MAX_BLOCK_CHARS)) return null;
+  // Reuse metadata normalization without passing prose through citation cleanup.
+  const memo = normalizeMemo({ ...raw, answer_blocks: blocks.map(b => ({ ...b, text: "." })) });
+  if (!memo?.answer_blocks || memo.answer_blocks.length !== blocks.length) return null;
+  memo.answer_blocks.forEach((b, i) => { b.text = blocks[i].text; });
+  return memo;
+}
+
 export function normalizeMemo(raw: unknown): ResearchMemo | null {
   const r = raw as Partial<ResearchMemo> | null;
   if (!r || typeof r !== "object") return null;
@@ -660,6 +675,7 @@ export async function runResearchAgent(opts: {
   const privateInputs = hasPrivateInputs(opts.intake);
   const canDiscover = permittedTool(opts.intake, "search");
   const autonomous = autonomousResearch(opts.intake);
+  const independent = autonomous && opts.intake.research_variant === "d4";
   // Keep the agent's scope, ranking and limit even on the first web search.
   const caseLawRequested = !autonomous && wantsCaseLaw(opts.intake);
   const rankCandidates = (results: SearchResult[], query: string) => {
@@ -671,7 +687,8 @@ export async function runResearchAgent(opts: {
     ...(autonomous ? [...baseSpecs.map(autonomySpec), PIN_QUOTES] : baseSpecs),
     ...(privateInputs ? DOCUMENT_TOOL_SPECS : []),
     ...(askUserAllowed || keepAskDeclaration ? [ASK_USER_TOOL as ToolSpec] : []),
-  ].filter(t => permittedTool(opts.intake, t.name)).map(t => corpusOnly ? localToolSpec(t) : t);
+  ].filter(t => (!independent || t.name !== CONFIRM_MEMO_TOOL_NAME) && permittedTool(opts.intake, t.name))
+    .map(t => corpusOnly ? localToolSpec(t) : t);
   const declared = new Set(toolSpecs.map(t => t.name));
   const canAcquire = () => externalAllowed && Date.now() < deadlineAt && policy.checkTool("fetch") === null;
   const boundedFetch: typeof runFetch = (store, results, input, history, options) =>
@@ -685,8 +702,8 @@ export async function runResearchAgent(opts: {
       {
         role: "system",
         content: researchSystemPrompt(opts.intake) +
-          (opts.intake.agent_authored_answer ? AGENT_AUTHORED_ANSWER_ADDENDUM : "") +
-          (usesAnswerReview(opts.intake) ? EVIDENCE_GUIDANCE : "") +
+          (!independent && opts.intake.agent_authored_answer ? AGENT_AUTHORED_ANSWER_ADDENDUM : "") +
+          (!independent && usesAnswerReview(opts.intake) ? EVIDENCE_GUIDANCE : "") +
           (opts.intake.ask_user_enabled ? ASK_USER_GUIDANCE : ""),
       },
       { role: "user", content: buildAgentUserMessage(opts.intake) },
@@ -711,7 +728,7 @@ export async function runResearchAgent(opts: {
     });
   // Restore a pending reflection only for the same run; a new user message
   // (clarification) keeps the honest diagnostics but ends confirmability.
-  let pending: PendingCoverage | null = opts.pendingCoverage ? parsePendingCoverage(opts.pendingCoverage) : null;
+  let pending: PendingCoverage | null = !independent && opts.pendingCoverage ? parsePendingCoverage(opts.pendingCoverage) : null;
   if (pending && pending.run_id !== opts.intake.run_id) pending = null;
   if (pending) {
     if (opts.extraUserMessage) pending.confirmable = false;
@@ -1171,7 +1188,7 @@ export async function runResearchAgent(opts: {
           // BEFORE anything else looks at the memo: a quote_id becomes the exact
           // stored text, an unknown or foreign id is refused, and verification
           // then runs on ordinary verbatim spans, unchanged.
-          const resolved = resolveMemoQuoteRefs(normalizeMemo(args), opts.store);
+          const resolved = resolveMemoQuoteRefs(independent ? independentMemo(args) : normalizeMemo(args), opts.store);
           const candidateMemo = resolved.memo;
           stats.quote_ids_referenced_in_memo += resolved.stats.quote_ids_referenced_in_memo;
           stats.memo_evidence_resolved_from_quote_id +=
@@ -1237,7 +1254,7 @@ export async function runResearchAgent(opts: {
           // (agent_owned_coverage_check_v1). No quota, no forced source use:
           // the agent alone decides whether a requested dimension is missing.
           if (
-            !opts.answerCorrection && shouldRunCoverageCheck({
+            !independent && !opts.answerCorrection && shouldRunCoverageCheck({
               memo: candidateMemo,
               readable: opts.store.readable(),
               alreadyUsed: stats.memo_coverage_check_triggered > 0,
@@ -1504,7 +1521,7 @@ export async function runResearchAgent(opts: {
             payload = { dropped: key ?? null, note: "היעד הוסר מרשימת יעדי ההשגה." };
             summary = `dropped_target=${key ?? "none"}`;
             timer.add("lookup", Date.now() - toolStarted);
-            if (repeatWarning) payload.repetition_warning = repeatWarning;
+            if (!independent && repeatWarning) payload.repetition_warning = repeatWarning;
             trace.push({ step: policy.steps, tool: call.name, input: privateInputs ? {} : args, summary });
             messages.push({
               role: "tool",
@@ -1912,7 +1929,7 @@ export async function runResearchAgent(opts: {
           const sourceSpent = (out.already_read && !out.new_quote_count) || out.dead_path ||
             (out.source_id ? ledger.readState(out.source_id)?.exhausted === true : false) ||
             (typeof args.locator === "string" && ledger.knownMissingLocator(out.source_id ?? "", args.locator));
-          if (sourceSpent) {
+          if (!independent && sourceSpent) {
             const workable = ledger.workableTargets()[0];
             if (workable) {
               payload.untried_acquisition_path = {
@@ -1930,7 +1947,8 @@ export async function runResearchAgent(opts: {
         }
         toolMs += Date.now() - toolStarted;
 
-        if (repeatWarning) payload.repetition_warning = repeatWarning;
+        if (independent) delete payload.instruction;
+        else if (repeatWarning) payload.repetition_warning = repeatWarning;
         trace.push({ step: policy.steps, tool: call.name, input: privateInputs ? {} : args, summary });
         const content = JSON.stringify(payload).slice(0, 12_000);
         stats.largest_tool_response_chars = Math.max(stats.largest_tool_response_chars, content.length);
@@ -2002,7 +2020,7 @@ export async function runResearchAgent(opts: {
     // ── Deterministic commit discipline ──────────────────────────────────
     const readable = opts.store.readable();
     commit.noteRound(addedEvidence);
-    // In D3, the rolling state carries resources and evidence, not an early
+    // In autonomous runs, the rolling state carries resources and evidence, not an early
     // stop instruction. The hard tool and submission checks above still apply.
     const directive = autonomous ? null : commit.directive({
       readable_count: readable.length,

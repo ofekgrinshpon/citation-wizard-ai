@@ -94,7 +94,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("isolated research comparison through the request handler", () => {
   const experiment = { research_variant: "d3", background: true };
 
-  it.each(["control", "d3"] as const)("pins %s with identical settings and a server run id", async variant => {
+  it.each(["control", "d3", "d4"] as const)("pins %s with identical settings and a server run id", async variant => {
     const f = fixture();
     const response = await f.invoke({ ...experiment, research_variant: variant }, true);
     expect(response.status).toBe(202);
@@ -112,6 +112,7 @@ describe("isolated research comparison through the request handler", () => {
   it("keeps an authenticated app user out of experiments before charging", async () => {
     const f = fixture();
     expect((await f.invoke(experiment)).status).toBe(403);
+    expect((await f.invoke({ ...experiment, research_variant: "d4" })).status).toBe(403);
     expect(f.charges).toHaveLength(0);
     expect(f.runs).toHaveLength(0);
   });
@@ -125,7 +126,11 @@ describe("isolated research comparison through the request handler", () => {
       { agent_model: "other" }, { agent_provider: "openai" }, { agent_reasoning_effort: "high" },
       { budgets: { max_agent_steps: 1000 } }, { research_contract: "new" }, { run_id: "chosen" },
       { resume_run_id: "saved" }, { action: "answer_clarification" }, { action: "resume_watchdog" },
-    ]) expect((await f.invoke({ ...experiment, ...changes }, true)).status).toBe(400);
+    ]) {
+      for (const research_variant of ["d3", "d4"]) {
+        expect((await f.invoke({ ...experiment, research_variant, ...changes }, true)).status).toBe(400);
+      }
+    }
     expect(f.runs).toHaveLength(0);
   });
 

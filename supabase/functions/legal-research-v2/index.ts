@@ -63,6 +63,7 @@ import {
   serializeAgentState,
 } from "./agent/researchAgent.ts";
 import { auditFinalAnswer, improvesFinalAnswer, type FinalAnswerAudit } from "./beta/finalAnswerAudit.ts";
+import { assertD4Scope, finishD4Evaluation } from "./verification/externalAudit.ts";
 import { autonomousResearch } from "./agent/autonomy.ts";
 import { buildCorrectionMessage, correctionBlocker, correctionWindow, usesAnswerReview, type BlockFeedback, type DeliveryChecks } from "./agent/answerCorrection.ts";
 import { buildCoverageRepairMessage, buildRepairMessage } from "./agent/prompt.ts";
@@ -328,6 +329,9 @@ async function runPipeline(
   | { ok: true; paused: true; run_id: string; resume: ResumeState; awaiting_user?: AskUserRequest }
 > {
   const resume = opts.resume ?? null;
+  if (intake.research_variant === "d4") {
+    assertD4Scope(intake, opts.chunked, !!opts.job, !!resume?.pending_attachments?.length);
+  }
   const invocationStart = Date.now();
   const started = resume?.started_at ?? invocationStart;
   // A continuation is optional. Do not give it a fresh worker window after
@@ -540,6 +544,8 @@ async function runPipeline(
     };
   }
 
+  // A persisted memo is also the immutable D4 submission on recovery.
+  const submittedAt = memoReady ? resume?.paused_at ?? Date.now() : Date.now();
   if (opts.chunked && !memoReady && agent.memo) {
     await saveMemoReadyCheckpoint(admin, intake, {
       agent_state: freezeForCheckpoint(serializeAgentState({ result: agent, store })),
@@ -547,7 +553,7 @@ async function runPipeline(
       usage: freezeForCheckpoint(usage),
       started_at: started,
       timing: timer.toJSON(),
-      paused_at: Date.now(),
+      paused_at: intake.research_variant === "d4" ? submittedAt : Date.now(),
       pause_kind: "checkpoint",
       pipeline_phase: "memo_ready",
       pipeline_phase_version: MEMO_READY_VERSION,
@@ -560,6 +566,15 @@ async function runPipeline(
     dockets: intake.docket_obligations.map((d) => d.display),
     statutes: intake.statute_obligations.map((s) => ({ statute: s.statute, section: s.section })),
   };
+
+  if (intake.research_variant === "d4") {
+    // No feedback, revision, citation rewriting or public delivery in this arm.
+    assertD4Scope(intake, opts.chunked, !!opts.job, !!resume?.pending_attachments?.length);
+    return finishD4Evaluation({
+      intake, agent, store, expected, started, submittedAt, chunkIndex: chunk_index,
+      model: models.verifier, usage, recovered: memoReady,
+    });
+  }
 
   // Same policy for interactive answers and internal evaluations. Source packs,
   // chapter assembly, rollback drafter and pinned provider pilots stay unchanged.
@@ -2080,13 +2095,13 @@ async function handleRequest(req: Request): Promise<Response> {
     (authHeader === `Bearer ${serviceKey}` ||
       (!!presented && smokeTokens.includes(presented)));
 
-  // Both comparison arms share a single fixed gateway configuration.
+  // All comparison arms share a single fixed gateway configuration.
   // Reject overrides, attachments, public requests and attempts to switch a
   // saved run. Normal launches and all resumes omit research_variant.
   const variant = body.research_variant;
   if (variant !== undefined) {
     if (!isSmoke) return json({ error: "internal_evaluation_required" }, 403);
-    if ((variant !== "d3" && variant !== "control") || body.background !== true ||
+    if ((variant !== "d3" && variant !== "d4" && variant !== "control") || body.background !== true ||
       typeof body.question !== "string" || localCorpusOnly(question) || restrictsExternalSearch(question) ||
       Object.keys(body).some(k => !["question", "background", "research_variant", "label"].includes(k))) {
       return json({ error: "invalid_research_experiment" }, 400);
@@ -2709,7 +2724,7 @@ async function handleRequest(req: Request): Promise<Response> {
       : "answer",
   });
 
-  if (variant === "control" || variant === "d3") {
+  if (variant === "control" || variant === "d3" || variant === "d4") {
     if (!intake.agent_authored_answer) return json({ error: "agent_answer_required" }, 409);
     Object.assign(intake, ORDINARY_RESEARCH_SETTINGS, { research_variant: variant });
   }
