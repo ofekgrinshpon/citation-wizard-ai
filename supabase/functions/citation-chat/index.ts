@@ -1643,7 +1643,10 @@ const SYSTEM_PROMPT = `אתה מומחה לכללי האזכור האחיד בכ
 *** 2. רע"א 1908/94 בנק המזרחי המאוחד נ' מגדל כפר שיתופי (1995) ***
 *** לאיזה פסק דין התכוונת?" ***`;
 
-serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutcome(async () => {
+type QuickPermit = { userId: string; requestId: string; approved?: string; candidate?: string; rejected?: boolean; uncertain?: boolean };
+serve((req) => handleCitationRequest(req));
+function handleCitationRequest(req: Request, permit?: QuickPermit): Promise<Response> {
+  return withCostTelemetry("citation-chat", () => withCitationProviderOutcome(async () => {
   if (req.method === "OPTIONS")
     return new Response(null, { headers: corsHeaders });
 
@@ -1695,6 +1698,7 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
   let pastedContract: PastedCitationContract | null = null;
   let bookInput: CitationRecoveryInput | null = null;
   const refundIfCharged = async (reason: string) => {
+    if (permit) permit.rejected = !citationProviderOutcomeUnknown();
     const settlement = await usageGuard?.finish("failed", reason);
     return { refunded: settlement?.refunded === true,
       status: settlement?.confirmed ? "failed" as const : "unknown" as const,
@@ -1724,17 +1728,27 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
     const { body, result } = prepareBookAwareCitationDelivery(await response.clone().json(), bookInput, creditRequestId, pastedContract?.rawInput);
     const completion = await usageGuard?.finish("succeeded", "citation_delivered", result ?? undefined);
     let referralBonusGranted = false;
+    if (permit) {
+      permit.uncertain = citationProviderOutcomeUnknown();
+      const text = typeof body.content === "string" ? body.content : "";
+      if (body.publicationVerified === true && cleanSingleCitation(text)) permit.approved = text;
+      if (eligibility === "article" && cleanSingleCitation(text)) permit.approved = text;
+      if (!body.foreignLookup && !body.hebrewArticleValidation && !body.hebrewBookLookup &&
+          !body.hebrewArticleSuggestion && pastedContract?.route !== "preserve") permit.candidate = text;
+    }
     if (response.ok && !citationProviderOutcomeUnknown() && creditRequestId) {
       let qualifies = false;
       try {
         if (cacheFingerprint) {
           qualifies = usableVerifiedReferralCitation(body.content);
-        } else if (completion?.confirmed && result && referralProviderFingerprint) {
+        } else if ((permit || (completion?.confirmed && result)) && referralProviderFingerprint) {
           if (eligibility === "legacy") qualifies = !body.foreignLookup && completeLegacyReferralCitation(body.content);
           if (eligibility === "article") qualifies = !!cleanSingleCitation(body.content);
           if (eligibility === "country" && bookInput?.foreignLookup) {
             const country = validateCountryRequest(bookInput.foreignLookup);
-            qualifies = !!country && acceptCountryResponse(country, country.rawInput, body.foreignLookup).kind === "done";
+            const accepted = country && acceptCountryResponse(country, country.rawInput, body.foreignLookup);
+            qualifies = accepted?.kind === "done";
+            if (permit && accepted?.kind === "done") permit.approved = accepted.citation;
           }
           if (eligibility === "typed" && bookInput && body.foreignLookup) {
             const book = boundBookCompletion(bookInput);
@@ -1745,6 +1759,7 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
                 localFields, book.local.suppliedFields, book.bound.missing);
               qualifies = !resolved.bookEditionChoice && resolved.completion.completeness === "complete" &&
                 resolved.status === "valid" && !!cleanSingleCitation(resolved.citation);
+              if (permit && qualifies) permit.approved = resolved.citation;
             } else if (bookInput.foreignLookup && pastedContract?.route !== "preserve") {
               const incoming = bookInput.foreignLookup;
               const raw = bookInput.rawInput ?? (typeof incoming.rawInput === "string" ? incoming.rawInput : "");
@@ -1765,13 +1780,14 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
                     : request.kind === "journal_article" && lookup.articleResolution === "resolved" ? renderJournalArticle(f) : null;
                   qualifies = !!rendered && !rendered.missing.length && !rendered.warnings.length && !rendered.unrepresented?.length &&
                     !!cleanSingleCitation(rendered.citation);
+                  if (permit && qualifies && rendered) permit.approved = rendered.citation;
                 }
               }
             }
           }
         }
       } catch { /* An unrecognized outcome is not a success. */ }
-      if (qualifies) {
+      if (qualifies && !permit) {
         const proof = cacheFingerprint ?? referralProviderFingerprint;
         if (proof) referralBonusGranted = await confirmReferral(creditRequestId, proof, cacheFingerprint ? "local" : "provider");
       }
@@ -1800,6 +1816,48 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
       return new Response(JSON.stringify({ error: "INVALID_INPUT", messageHe: INVALID_INPUT_MSG_HE }), {
         status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
+    }
+    if (!permit && Object.hasOwn(requestBody, "quickGroup")) {
+      const headers = { ...corsHeaders, "Content-Type": "application/json" };
+      if (Deno.env.get("QUICK_CITATION_GROUPS") !== "1") {
+        return new Response(JSON.stringify({ ok: false, error: "QUICK_DISABLED" }), { headers });
+      }
+      const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+      if (!key) return new Response(JSON.stringify({ ok: false, error: "QUICK_DISABLED" }), { headers });
+      const db = createClient(SUPABASE_URL_ENV, key);
+      setTelemetryFromBody(requestBody, "uniform_citation");
+      const { handleQuickGroup } = await import("./quickGroup.ts");
+      const { suggestQuickBoundaries, verifyQuickCandidate } = await import("./quickGateway.ts");
+      const result = await handleQuickGroup(requestBody.quickGroup, {
+        userId,
+        db: async (name, args) => {
+          const { data, error } = await db.rpc(name, args);
+          if (error || !data) throw new Error("QUICK_DB_UNCONFIRMED");
+          return data;
+        },
+        allowSuggestion: async () => {
+          const { data, error } = await db.rpc("allow_quick_suggestion", { _user_id: userId });
+          return !error && data === true;
+        },
+        onSuccess: async ({ input, requestId }) =>
+          confirmReferral(requestId, await citationFingerprint(input), "provider"),
+        propose: (raw, offsets) => suggestQuickBoundaries(raw, offsets, Deno.env.get("LOVABLE_API_KEY") ?? ""),
+        verify: (raw, citation, label) => verifyQuickCandidate(SUPABASE_URL_ENV, SUPABASE_ANON_KEY, authHeader, raw, citation, label),
+        run: async ({ input, requestId }) => {
+          // A private invocation parameter binds this exact dispatch to its reservation.
+          // No public request body, header or client-provided token grants this path.
+          const claim: QuickPermit = { userId, requestId };
+          const internal = new Request(req.url, {
+            method: "POST", headers: { Authorization: authHeader, "Content-Type": "application/json" },
+            body: JSON.stringify({ ...input, citationRequestVersion: 3, requestId, telemetryRequestId: crypto.randomUUID() }),
+          });
+          const response = await handleCitationRequest(internal, claim);
+          const result = await response.json();
+          if (!response.ok) return { uncertain: result.status === "unknown" && !claim.rejected };
+          return { approved: claim.approved, candidate: claim.candidate, uncertain: claim.uncertain };
+        },
+      });
+      return new Response(JSON.stringify(result), { headers });
     }
     if (Object.hasOwn(requestBody, "referralVerifiedSource")) {
       const headers = { ...corsHeaders, "Content-Type": "application/json" };
@@ -1836,6 +1894,10 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
       citationDiagnostic: diagnosticRequest,
       rawInput,
     } = requestBody;
+    if (permit ? (permit.userId !== userId || permit.requestId !== clientReqId || !!retryOfRequestId || !!clientBatchId)
+      : [clientReqId, retryOfRequestId].some(value => typeof value === "string" && value.startsWith("quick-item:"))) {
+      return new Response(JSON.stringify({ error: "INVALID_REQUEST_ID" }), { status: 400, headers: corsHeaders });
+    }
     // Temporary observation is opt-in, expiring, current-admin-only and bound to one exact public fixture.
     const diagnosticTag = diagnosticRequest ? await authorizeCitationDiagnostic(diagnosticRequest, foreignLookupRequest, async (signal) => {
       if (!userId) return false;
@@ -2042,7 +2104,7 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
             // same own-account debit as deterministic frontend outputs. Keep
             // legacy paid retry behavior, but route trial successors through
             // their existing claim/ancestry guard.
-            const trialCacheAccounting = Deno.env.get("CITATION_SOURCE_TRIAL") !== "false";
+            const trialCacheAccounting = !permit && Deno.env.get("CITATION_SOURCE_TRIAL") !== "false";
             const canUseVerifiedMatch = bestMatch && !hasPinpoint &&
               (!articleRequest || (hasVerifiedCandidates && resolveHebrewArticle(articleRequest, articleEvidence).conflicts.length === 0));
             let skipCacheForTrialRetry = false;
@@ -2104,12 +2166,14 @@ serve((req) => withCostTelemetry("citation-chat", () => withCitationProviderOutc
         status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
-    usageGuard = new CitationUsageGuard(
+    if (!permit) usageGuard = new CitationUsageGuard(
       createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY), userId, clientReqId,
     );
     const fingerprint = await citationFingerprint(recoveryInput);
     referralProviderFingerprint = fingerprint;
-    const claim = await usageGuard.begin(fingerprint, usageBatchId, retryOfRequestId ?? null, recoveryInput);
+    const claim: Record<string, unknown> = usageGuard
+      ? await usageGuard.begin(fingerprint, usageBatchId, retryOfRequestId ?? null, recoveryInput)
+      : { ok: true, execute: true };
     if (claim.ok !== true || claim.execute !== true) {
       const error = typeof claim.error === "string" ? claim.error
         : claim.ok === true ? "REQUEST_ALREADY_STARTED" : "CREDIT_CHARGE_FAILED";
@@ -3797,6 +3861,7 @@ isCombinedVersion=true אם החוק הוא בנוסח משולב.`,
                 const proof = projectHebrewBookProof({ candidates, search_results: bookSearchResults });
                 const choice = buildHebrewBookChoice(bookQuery, proof);
                 const single = choice?.options.length === 1 ? selectHebrewBook(choice, choice.options[0].id, bookQuery) : null;
+                if (permit && single && cleanSingleCitation(single.citation)) permit.candidate = single.citation;
                 return completeResponse(new Response(JSON.stringify({
                   content: single?.reply ?? (isBook || choice ? hebrewBookPartial(bookQuery) : `${bookQuery}\n⚠️ לא זוהה ספר תואם במקור. אם הכוונה לספר, הוסיפו מחבר או בחרו בסוג מקור ספר.`), sourceType: isBook || choice ? "book" : "unknown", hebrewBookLookup: { version: 1, rawInput: bookQuery },
                   ...(choice ? { hebrewBookChoice: choice } : {}),
@@ -4529,5 +4594,6 @@ ${articleRequest.kind === "journal" ? "חפש רשומת פרסום של המא�
       { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
   }
-})));
+}));
+}
 

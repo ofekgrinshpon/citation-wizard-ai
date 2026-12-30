@@ -11,6 +11,9 @@ import { clearItemsWithPrefix, loadRecord, recordGeneration, saveRecord } from "
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { DEFAULT_APP_MODE, effectiveAppMode, isLegalAssistantLink, visibleAppModes, type AppMode } from "@/lib/appModes";
 import { CitationRequestStatusLink } from "@/components/CitationRequestStatusLink";
+import { QuickCitationReview } from "@/components/QuickCitationReview";
+import { useQuickCitation } from "@/hooks/useQuickCitation";
+import { splitQuickInput } from "../../supabase/functions/_shared/quickSplit";
 import { MessageBubble } from "@/components/MessageBubble";
 import { LoadingDots } from "@/components/LoadingDots";
 import { BibliographyGenerator } from "@/components/BibliographyGenerator";
@@ -277,7 +280,22 @@ const Index = () => {
     : paidPasses.error ? "סטטוס החבילות לא זמין"
     : sidebarCitationPassLabel(paidPasses.passes);
   const sidebarPackBadges = user && !isOfficeAddin && paidPasses.resolved && !paidPasses.error ? activeCitationPackBadges(paidPasses.passes) : [];
+  const quick = useQuickCitation({
+    userId: user?.id, projectId, active: mode === "freetext" && !isOfficeAddin,
+    onDraft: setInput,
+    onSettled: () => {
+      setCitationRefreshKey(k => k + 1);
+      void refreshQuota();
+      void paidPasses.refresh?.();
+      void subscription.refresh?.();
+    },
+  });
   const quotaBlocksNew = !!sourceQuota && (sourceQuota.loading || sourceQuota.remaining <= 0);
+  // Detached references can be saved even after the last paid unit is used.
+  const freeReviewParts = quick.enabled && quotaBlocksNew && !sourceQuota?.loading
+    ? splitQuickInput(input.trim()) : [];
+  const quotaBlocksSend = quotaBlocksNew &&
+    (!freeReviewParts.length || freeReviewParts.some(part => part.kind === "source"));
   const showTrialPackPrompt = canChoosePack && !paidPass && !quotaError &&
     !!sourceQuota && !sourceQuota.loading && sourceQuota.remaining === 0;
   useEffect(() => {
@@ -335,7 +353,7 @@ const Index = () => {
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, loading]);
+  }, [messages, loading, quick.review?.raw, quick.review?.combined]);
 
   // Show loading spinner while auth is hydrating (prevents white screen in Word add-in)
   if (authLoading) {
@@ -1087,10 +1105,20 @@ const Index = () => {
     }
   };
 
+  // Review the whole paste before entering the existing single-source path.
+  // Keyboard and pointer submission must use the same quota decision.
+  const submitCitation = () => {
+    if (!loading && !quotaBlocksSend && quick.show(input.trim())) {
+      clearCitationRetry();
+      return;
+    }
+    void handleSend();
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      handleSend();
+      submitCitation();
     }
   };
 
@@ -1107,7 +1135,7 @@ const Index = () => {
   // Explicit regeneration of one reply with a chosen source type (picker, Israeli list or country question).
   const regenerateMessageAs = async (i: number, newType: SourceType, plan?: GenerationPlan) => {
     const rawInput = rawInputFor(i);
-    if (!rawInput) return;
+    if (!rawInput || quick.show(rawInput)) return;
     setMessageSourceTypes((prev) => ({ ...prev, [i]: newType }));
     setLoading(true);
     let citationStale = false;
@@ -1307,7 +1335,7 @@ const Index = () => {
         ) : (
           <>
             {/* Welcome screen */}
-            {messages.length === 0 && (
+            {messages.length === 0 && !quick.review && (
               <div className="py-6 sm:py-10 text-center" style={{ direction: "rtl" }}>
                 <div className="mb-3 sm:mb-4 flex justify-center"><ReLexLogo size={56} /></div>
                 <h2 className="text-foreground text-xl font-bold mb-2 font-sans">
@@ -1382,6 +1410,7 @@ const Index = () => {
                   onEdit={
                     msg.role === "user"
                       ? async (newContent: string) => {
+                          if (quick.show(newContent.trim())) return;
                           setCitationStatus(null);
                           // Replace user message and remove the following assistant message, then re-generate
                           const updatedMessages = [...messages];
@@ -1675,6 +1704,7 @@ const Index = () => {
               {showTrialPackPrompt && (
                 <div ref={packPromptRef} tabIndex={-1}><CitationPackPrompt onChoose={showPacks} /></div>
               )}
+              {quick.review && <QuickCitationReview {...quick.review} />}
               <div ref={chatEndRef} />
               {citationStatus?.isCurrent() && <div className="my-3">
                 <CitationRequestStatusLink requestId={citationStatus.requestId} />
@@ -1692,7 +1722,7 @@ const Index = () => {
       </div>
 
       {/* Input bar (only in freetext mode) */}
-      {mode === "freetext" && (
+      {mode === "freetext" && !quick.review && (
         <div className="input-bar sticky bottom-0 px-2 sm:px-4 py-2 sm:py-3">
           <div
             className="flex gap-1.5 sm:gap-2.5 items-end"
@@ -1734,7 +1764,14 @@ const Index = () => {
                 onChange={(value) => { clearCitationRetry(); setInput(value); }}
                 onKeyDown={handleKeyDown}
                 onSelectCitation={async (citation, source) => {
-                  if (loading || quotaBlocksNew) return;
+                  if (loading) return;
+                  if ((quick.enabled && quotaBlocksSend) || quick.show(input.trim())) {
+                    // Autocomplete sets the selected name first. Keep the original
+                    // paste in the persisted draft until the group is confirmed.
+                    setInput(input);
+                    return;
+                  }
+                  if (quotaBlocksNew) return;
                   clearCitationRetry();
                   setLoading(true);
                   let serverCitation: string | null;
@@ -1755,8 +1792,8 @@ const Index = () => {
                 className="w-full flex-1 bg-transparent border-none outline-none focus:outline-none focus:ring-0 px-2.5 sm:px-3.5 py-2.5 sm:py-3 text-foreground text-sm leading-relaxed font-sans resize-none"
               />
               <button
-                onClick={handleSend}
-                disabled={loading || quotaBlocksNew || !input.trim()}
+                onClick={submitCitation}
+                disabled={loading || quotaBlocksSend || !input.trim()}
                 className="btn-send px-4 py-2.5 m-1.5 text-primary-foreground text-base flex-shrink-0 disabled:text-muted-foreground"
               >
                 {loading ? (
@@ -1827,6 +1864,7 @@ const Index = () => {
               <CitationHistorySidebar
                 projectId={projectId ?? null}
                 refreshKey={citationRefreshKey}
+                onReviewGroup={quick.enabled && !quick.review && !loading ? quick.reviewGroup : undefined}
               />
             )}
           </div>

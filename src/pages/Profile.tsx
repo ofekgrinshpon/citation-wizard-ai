@@ -1,3 +1,5 @@
+import { FormattedCitation } from "@/components/FormattedCitation";
+import { copyCitationRich } from "@/lib/citationRichText";
 import { isGoogleReferralEnabled } from "@/lib/googleReferralIntent";
 import { useCitationSourceQuota } from "@/hooks/useCitationSourceQuota";
 import { useState, useEffect } from "react";
@@ -466,7 +468,15 @@ const Profile = () => {
                         {format(new Date(c.created_at), "dd/MM/yyyy HH:mm")}
                         {c.source_type && <span className="mr-2 text-primary">• {c.source_type}</span>}
                       </div>
-                      <p className="text-sm text-foreground">{c.formatted_output}</p>
+                      {c.citation_request_id?.startsWith("quick-group:") ? <>
+                        <p className="text-sm text-foreground whitespace-pre-wrap [overflow-wrap:anywhere]" dir="auto">
+                          <FormattedCitation text={c.formatted_output} />
+                        </p>
+                        <button type="button" className="text-xs text-primary underline" onClick={() =>
+                          void copyCitationRich(c.formatted_output).then(() => toast.success("הועתק ללוח")).catch(() => toast.error("שגיאה בהעתקה"))}>
+                          העתק את כל הפלט
+                        </button>
+                      </> : <p className="text-sm text-foreground">{c.formatted_output}</p>}
                     </div>
                   ))}
                 </div>
