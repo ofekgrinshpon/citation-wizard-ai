@@ -9,6 +9,10 @@ const penal = "חוק העונשין";
 const court = 'ע"א 6821/93 בנק המזרחי נ׳ מגדל';
 const eu = "Regulation (EU) 2016/679";
 const ibid = "שם בס' 5 (1).";
+const book = "Author: Jane Doe; Book: Synthetic Collection; Year: 2020";
+const chapter = "Author: Jane Doe; Chapter: Quiet Rules; Collection: Synthetic Collection; First page: 12; Year: 2020";
+const parallel = "Donoghue v Stevenson [1932] UKHL 100; [1932] AC 562 (HL)";
+const wrapped = "ע״א 512/22\nפלוני נגד אלמוני\nפסק דין";
 const source = (text: string): QuickPart => ({ text, kind: "source" });
 
 // Recreate the observed shape, including a damaged parenthesis left by copy/paste.
@@ -34,6 +38,14 @@ describe("quick citation segmentation before classification", () => {
     "חוק העונשין\nהתשל״ז–1977",
     "חוק העונשין\nס״ח 1981",
     "ע״א 123/99\nפלוני נ׳ אלמוני",
+    wrapped, book, chapter, parallel,
+    "Author: Jane Doe; Book: Synthetic Collection",
+    "Title: Catch 22; Editor: Jane Doe; Year: 2021; Pinpoint: 15",
+    "Author: Jane Doe; Chapter: Hidden Costs, Courts and Memory; Collection: Synthetic Collection 2020; First page: 12; Pinpoint: 15; Editor: Jane Doe; Year: 2020",
+    "Author: Jane Doe; Article: Quiet Rules; Journal: Notes; Volume: 6; Year: 2020",
+    "Maple v. Cedar, 2020 SCC 12; [2020] 2 S.C.R. 100 (Can.).",
+    "Wattle v Harbour [2020] FCA 123; (2020) 270 FCR 10",
+    "Brown v. Board of Education, 347 U.S. 483; 74 S. Ct. 686; 98 L. Ed. 873 (1954)",
     "א׳ כהן ׳חוק; חוק ב׳, משפטים (2000)",
     "שם המחבר: אפרת כהן\nשם הספר: המדריך",
     "GDPR: A Legal Analysis (2023)",
@@ -50,6 +62,12 @@ describe("quick citation segmentation before classification", () => {
   it.each([
     ["ס׳ 6 לחוק העונשין", "; ", "ס׳ 5 לחוק הגנת הפרטיות"],
     [law, "; ", penal], [law, "\r\n  ", court], [penal, "؛", court],
+    [book, "; ", law], [penal, "; ", chapter], [parallel, "; ", law],
+    [wrapped, "\n", penal], [wrapped, "\n", court],
+    [book, "; ", "Author: Lee Roe; Book: Another Collection; Year: 2022"],
+    [chapter, "\n", "Author: Lee Roe; Book: Another Collection; Year: 2022"],
+    [parallel, "; ", "Smith v Jones [2003] UKHL 12"],
+    [book, "; ", "Jane Roe, A Book (2000)"],
     [penal, "\n", "משה לוי מבוא למשפט (2021)"],
     [law, ";\n", "Brown v. Board, 347 U.S. 483 (1954)"],
     ["Jane Doe, “Law; a title”, 45 L. Rev. 2 (1964)", "; ", "Jane Roe, A Book (2000)"],
@@ -73,7 +91,7 @@ describe("quick citation segmentation before classification", () => {
     },
   );
 
-  it.each(["שם", "שם.", "שם, בעמ׳ 13", ibid, "שם בס’ 5(1).", "שם בפס‘ 4", "Ibid. at 23", "Id. at 2"])(
+  it.each(["שם", "שם.", "שם, בעמ׳ 13", ibid, "שם בס’ 5(1).", "שם בסע׳ 5(1).", "שם בסע’ 5(1).", "שם בפס‘ 4", "Ibid. at 23", "Id. at 2"])(
     "keeps a standalone ibid unpaid: %s", (text) => {
       expect(splitQuickInput(text)).toEqual([{ text, kind: "ibid" }]);
       expect(isQuickReview(text, splitQuickInput(text))).toBe(true);
@@ -91,6 +109,18 @@ describe("quick citation segmentation before classification", () => {
   it("retains reference order before and after an EU source", () => {
     expect(splitQuickInput(`${eu}\n${ibid}`)).toEqual([source(eu), { text: ibid, kind: "ibid" }]);
     expect(splitQuickInput(`${ibid}; ${eu}`)).toEqual([{ text: ibid, kind: "ibid" }, source(eu)]);
+  });
+
+  it("rejects accidental AI or manual cuts inside a labelled work or parallel report", () => {
+    for (const item of [book, chapter, parallel]) {
+      const raw = item + "; שם בסע׳ 5(1).";
+      const parts = [source(item), { text: "שם בסע׳ 5(1).", kind: "ibid" as const }];
+      expect(splitQuickInput(raw)).toEqual(parts);
+      const start = raw.indexOf("; ") + 2;
+      expect(quickCutPoints(raw).some(point => point.end === start)).toBe(false);
+      expect(quickPartsAtOffsets(raw, [start, item.length + 2])).toBeNull();
+      expect(quickPartsAtOffsets(raw, [item.length + 2])).toEqual(parts);
+    }
   });
 
   it("recognizes sentence-adjacent references without splitting abbreviations", () => {

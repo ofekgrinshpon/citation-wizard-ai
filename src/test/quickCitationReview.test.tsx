@@ -185,6 +185,20 @@ describe("QuickCitationReview", () => {
     expect(props.onRetry).not.toHaveBeenCalled();
   });
 
+  it("allows retry only for a confirmed failure when another position is on hold", () => {
+    const props = propsFor();
+    const combined = "חוק־יסוד [לא הושלם]; חוק העונשין [ממתין לבירור]";
+    render(<QuickCitationReview {...props} reserved={1} combined={combined} results={[
+      { status: "failed", output: "חוק־יסוד [לא הושלם]", charged: 0 },
+      { status: "pending", output: "חוק העונשין [ממתין לבירור]", charged: 0 },
+    ]}/>);
+    const retries=screen.getAllByRole("button", { name: /נסה שוב/ });
+    expect(retries).toHaveLength(1);
+    fireEvent.click(retries[0]);
+    expect(props.onRetry).toHaveBeenCalledWith(0);
+    expect(props.onConfirm).not.toHaveBeenCalled();
+  });
+
   it("can check status without re-dispatching on pending or incomplete receipts", () => {
     const props = propsFor();
     const { rerender } = render(<QuickCitationReview {...props} results={[]} combined="חוק העונשין" />);

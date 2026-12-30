@@ -3,6 +3,8 @@
  * UTF-16 offsets. No classification, lookup, normalization or billing here.
  */
 import { CASE_TYPE_PREFIX_RE } from "./caseTypePrefixes.ts";
+import { extractLocationChains } from "./citationPure/caseLocations.ts";
+import { extractCountryChains } from "./citationPure/countryLookup.ts";
 
 export const QUICK_MAX_LENGTH = 32_000;
 export const QUICK_MAX_PARTS = 100;
@@ -21,7 +23,7 @@ export function isEuRegulation(text: string): boolean {
   return /^(?:(?:(?:commission|council|delegated|implementing)\s+)*regulation\s*\((?:EU|EC|EEC|EU,?\s*Euratom)\)|(?:general data protection regulation|GDPR)(?=\s*(?:$|[.,(]|art(?:icle)?s?\b|regulation\b|סעיף|ס['׳]))|תקנ[תה]\s+(?:האיחוד האירופי|\(EU\)|ה[-־]?GDPR)(?:\s|$))/iu.test(stripCue(text));
 }
 
-const IBID = /^(?:שם(?=$|[.,:]|\s+(?:\d|[בכל]?(?:ס['׳]|סעי[ףפ]|פס['׳]|פיסק|פסק|עמ['׳]|עמוד|תקנ|פרק|חלק|ה["״]ש)|at\b))|ibid(?:em)?\b|id\.(?=$|[\s,]))/iu;
+const IBID = /^(?:שם(?=$|[.,:]|\s+(?:\d|[בכל]?(?:סע?['׳]|סעי[ףפ]|פס['׳]|פיסק|פסק|עמ['׳]|עמוד|תקנ|פרק|חלק|ה["״]ש)|at\b))|ibid(?:em)?\b|id\.(?=$|[\s,]))/iu;
 const SUPRA = /(?:^|[,\s])(?:לעיל\s+(?:ה["״׳']?ש|הערה)(?=$|[\s,.:\d])|(?:supra|infra)\s+(?:note\b|n\.))/iu;
 const beginsReference = (text: string) => IBID.test(text) || text.search(SUPRA) === 0;
 const SEMI = /[;؛]/u;
@@ -32,6 +34,54 @@ const quotes: Record<string, string> = {
 };
 
 type Gap = { start: number; end: number; semicolon: boolean; line: boolean; uncertain: boolean };
+
+// Semicolons are field separators in labelled book, chapter and journal
+// input. A repeated field starts a new block. A following unlabelled item
+// (e.g. a law, a case caption or a short reference) is outside the block.
+const FIELD = /^(authors?|book(?: title)?|title|chapter(?: title)?|article(?: title)?|journal|editors?|translators?|collection|in|edition|volume|publisher(?: status)?|(?:original )?year|pages?|first page|pinpoint|section|paragraph)\s*:\s*\S/iu;
+const WORK_FIELD = /^(?:book|title|chapter|article|journal|collection|in)$/;
+
+function keepStructuredSpans(text: string, gaps: Gap[]): Gap[] {
+  const separators = gaps.filter(g => g.semicolon || g.line);
+  if (!separators.length) return gaps;
+  const protectedAt = new Uint8Array(text.length);
+  if (text.includes(":")) {
+    const keys = new Set<string>();
+    let start = 0, end = 0;
+    const flush = () => {
+      if (keys.size >= 2 && [...keys].some(key => WORK_FIELD.test(key))) protectedAt.fill(1, start, end);
+      keys.clear();
+    };
+    for (let i = 0; i <= separators.length; i++) {
+      const at = separators[i - 1]?.end ?? 0;
+      const until = separators[i]?.start ?? text.length;
+      const key = FIELD.exec(text.slice(at, until))?.[1].toLowerCase()
+        .replace(/^(author|editor|translator|page)s$/u, "$1").replace(/ title$/u, "");
+      if (!key || keys.has(key)) flush();
+      if (!key) continue;
+      if (!keys.size) start = at;
+      keys.add(key);
+      end = until;
+    }
+    flush();
+  }
+  // Reuse the existing report-chain readers. Parallel locations of a
+  // single decision do not create additional work or billable positions.
+  if (/\d/u.test(text) && /[a-z]/iu.test(text)) {
+    for (const country of ["US", "UK"] as const) {
+      for (const chain of extractLocationChains(text, country)) {
+        if (chain.locations.length + Number(!!chain.neutral) > 1) protectedAt.fill(1, chain.start, chain.end);
+      }
+    }
+    for (const country of ["AU", "CA"] as const) {
+      for (const chain of extractCountryChains(text, country)) {
+        if (chain.tokens.length > 1 && chain.tokens.filter(t => t.type === "neutral").length <= 1)
+          protectedAt.fill(1, chain.start, chain.end);
+      }
+    }
+  }
+  return gaps.filter(g => !protectedAt[g.start]);
+}
 
 /** Protect balanced spans, including nested groups. An unfinished group cannot
  * hide a fresh line containing a stand-alone reference in a pasted PDF. */
@@ -79,7 +129,7 @@ function scan(text: string) {
     const uncertain = stack.length > 0 && stack[0].index < start;
     gaps.push({ start, end, semicolon, line, uncertain });
   }
-  return { gaps, visible };
+  return { gaps: keepStructuredSpans(text, gaps), visible };
 }
 
 /** Recompute the kind after a manual edit. An unknown may be kept for review
@@ -104,7 +154,8 @@ function evidence(text: string) {
   const reference = kind === "ibid" || kind === "supra";
   const docket = DOCKET_START.test(clean);
   const caption = CAPTION.test(clean);
-  const legal = isEuRegulation(clean) || LEGAL_START.test(clean) || docket || caption;
+  const labelled = FIELD.test(clean) && /[;؛\r\n]/u.test(clean);
+  const legal = isEuRegulation(clean) || LEGAL_START.test(clean) || docket || caption || labelled;
   const year = YEAR.test(clean);
   const title = /(?:^|\s)["״“«][^"״”»]+["״”»]/u.test(clean);
   return { reference, legal, year, title, caption, docket, strong: reference || legal || year || title };
@@ -138,7 +189,8 @@ function suggest(raw: string, gaps: Gap[]): Span[] {
     const next = raw.slice(gap.end, dividers[i + 1]?.start);
     const right = evidence(next);
     const wrappedCaption = !gap.semicolon && left.docket && !left.caption && right.caption && !right.docket;
-    const continuation = wrappedCaption || (!right.reference && !right.legal && CONTINUATION.test(next));
+    const decisionLabel = gap.line && !gap.semicolon && (left.docket || left.caption) && /^פסק[־ -]דין[.:]?$/u.test(next);
+    const continuation = wrappedCaption || decisionLabel || (!right.reference && !right.legal && CONTINUATION.test(next));
     const repeat = left.reference || right.reference;
     // A new author/title ending in a parenthesised year after a statute is
     // stronger evidence than a statute's own wrapped year or gazette details.

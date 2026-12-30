@@ -213,7 +213,7 @@ export function QuickCitationReview({
                   </div>
                   <p dir="auto" className="whitespace-pre-wrap text-start leading-relaxed">{part.text}</p>
                   {result?.status === "failed" && part.kind === "source" && (
-                    <Button type="button" variant="outline" size="sm" disabled={busy || pending} className="h-auto min-h-9 whitespace-normal" onClick={() => onRetry(index)}>
+                    <Button type="button" variant="outline" size="sm" disabled={busy || (pending && !pendingReceipt)} className="h-auto min-h-9 whitespace-normal" onClick={() => onRetry(index)}>
                       <RefreshCw aria-hidden />נסה שוב את פריט {index + 1} (עד יחידה אחת)
                     </Button>
                   )}
