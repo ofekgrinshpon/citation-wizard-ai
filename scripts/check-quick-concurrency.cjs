@@ -87,7 +87,7 @@ async function main(){
  for(const t of more.claims){await start(a,t,extra);await finish(a,t,"Third 2026.",extra)}
  const x=uuid(),y=uuid();
  const [winner,loser]=await race("last available trial unit",db=>begin(db,x,1),db=>begin(db,y,1));
- assert.equal(winner.claims.length,1);assert.equal(loser.error,"TRIAL_EXHAUSTED");
+ assert.equal(winner.claims.length,1);assert.equal(loser.ok,false);assert.equal(loser.error,"INSUFFICIENT_CREDITS");
  const t=winner.claims[0];await start(a,t,x);await finish(a,t,"Final 2026.",x);
  assert.equal(await q(c,"select count(*)::int from public.citation_trial_sources where state='succeeded'"),5);
  assert.equal(await q(c,"select count(*)::int from public.citation_history"),3);
