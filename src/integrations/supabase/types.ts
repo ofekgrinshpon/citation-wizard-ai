@@ -1325,6 +1325,73 @@ export type Database = {
         }
         Relationships: []
       }
+      quick_citation_groups: {
+        Row: {
+          group_id: string
+          history_id: string | null
+          items: NonNullable<Json>
+          manifest_hash: string
+          plan: Json | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          group_id: string
+          history_id?: string | null
+          items: NonNullable<Json>
+          manifest_hash: string
+          plan?: Json | null
+          user_id: string
+        }
+        Update: {
+          group_id?: string
+          history_id?: string | null
+          items?: NonNullable<Json>
+          manifest_hash?: string
+          plan?: Json | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "quick_citation_groups_history_id_fkey"
+            columns: ["history_id"]
+            isOneToOne: true
+            referencedRelation: "citation_history"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "quick_citation_groups_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      quick_suggestion_limits: {
+        Row: {
+          hits: string[]
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          hits: string[]
+          user_id: string
+        }
+        Update: {
+          hits?: string[]
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "quick_suggestion_limits_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: true
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       research_conversations: {
         Row: {
           archived_at: string | null
@@ -2011,9 +2078,18 @@ export type Database = {
       _plan_period_length: { Args: { _plan: string }; Returns: string }
       _plan_reset_mode: { Args: { _plan: string }; Returns: string }
       _plan_window_limit: { Args: { _plan: string }; Returns: number }
+      _quick_group_view: {
+        Args: { _group_id: string; _user_id: string }
+        Returns: Json
+      }
+      _quick_literal: { Args: { _text: string }; Returns: string }
       _require_usage_service: {
         Args: Record<PropertyKey, never>
         Returns: undefined
+      }
+      _save_quick_group: {
+        Args: { _group_id: string; _user_id: string }
+        Returns: Json
       }
       acquire_operation_lock: {
         Args: {
@@ -2028,6 +2104,7 @@ export type Database = {
         Args: { _amount: number; _reason?: string; _user_id: string }
         Returns: Json
       }
+      allow_quick_suggestion: { Args: { _user_id: string }; Returns: boolean }
       attest_usage_failure: {
         Args: { _reason: string; _request_id: string; _user_id: string }
         Returns: Json
@@ -2045,6 +2122,18 @@ export type Database = {
       }
       begin_google_referral_intent: {
         Args: { _referral_code: string }
+        Returns: Json
+      }
+      begin_quick_group: {
+        Args: {
+          _group_id: string
+          _parts: Json
+          _plan: Json
+          _project_id: string
+          _raw: string
+          _retry?: Json
+          _user_id: string
+        }
         Returns: Json
       }
       bulk_update_legal_chunk_embeddings: {
@@ -2127,6 +2216,18 @@ export type Database = {
         }
         Returns: Json
       }
+      finish_quick_item: {
+        Args: {
+          _attempt_token: string
+          _group_id: string
+          _output: string
+          _recovery_result: Json
+          _request_id: string
+          _status: string
+          _user_id: string
+        }
+        Returns: Json
+      }
       get_citation_checkout_status: {
         Args: Record<PropertyKey, never>
         Returns: Json
@@ -2142,6 +2243,10 @@ export type Database = {
       get_google_referral_enabled: {
         Args: Record<PropertyKey, never>
         Returns: boolean
+      }
+      get_quick_group: {
+        Args: { _group_id: string; _user_id: string }
+        Returns: Json
       }
       get_usage_status: { Args: Record<PropertyKey, never>; Returns: Json }
       grant_referral_bonus_if_eligible: {
@@ -2361,6 +2466,15 @@ export type Database = {
       settle_ordinary_native_spend: {
         Args: { p_attempt_id: string; p_usd: number }
         Returns: boolean
+      }
+      start_quick_item: {
+        Args: {
+          _attempt_token: string
+          _group_id: string
+          _request_id: string
+          _user_id: string
+        }
+        Returns: Json
       }
       v2_resume_watchdog_tick: {
         Args: Record<PropertyKey, never>
