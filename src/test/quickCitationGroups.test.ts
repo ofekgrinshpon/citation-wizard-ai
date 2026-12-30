@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { handleQuickGroup, type QuickDb, type QuickServices } from "../../supabase/functions/citation-chat/quickGroup";
 import { citationFingerprint } from "../../supabase/functions/_shared/citationUsageGuard";
 import { splitQuickInput } from "../../supabase/functions/_shared/quickSplit";
+import { RULEPACK_MANIFEST } from "../../supabase/functions/_shared/citationPure/rulepack";
 import { escapeCitationLiteral } from "../../supabase/functions/_shared/citationPure/segments";
 
 const user = "00000000-0000-4000-8000-000000000001";
@@ -152,6 +153,62 @@ describe("Quick Citation groups, real local SQL with synthetic accounts", () => 
     expect(stored.items[1].output).toBe(outputs[1]);
     expect(await value("(select formatted_output from public.citation_history)")).toBe(stored.output);
     expect(await value("(select count(*)::int from public.citation_trial_sources where state='succeeded')")).toBe(2);
+  });
+
+  const jordan = "R v Jordan, 2016 SCC 27, [2016] 1 S.C.R. 631 (Can.).";
+  it.each([jordan, jordan.slice(0, -1)])("verifies a complete Canadian citation even when already formatted: %s", async raw => {
+    const body = action("חוק העונשין; " + raw);
+    const checks: string[][] = [];
+    const deps: QuickServices = {...localServices, verify: async (...args) => {
+      checks.push(args);
+      return true;
+    }};
+    const done = await handleQuickGroup(body, deps);
+    expect(done).toMatchObject({ok:true, charged:2, reserved:0, items:[
+      {status:"succeeded"}, {status:"succeeded", output:jordan, charged:1},
+    ]});
+    expect(await handleQuickGroup(body, deps)).toEqual(done);
+    expect(checks).toEqual([[raw, jordan, "לועזי"]]);
+    expect(await value("(select formatted_output from public.citation_history)")).toBe((await read()).output);
+    expect(await value("(select count(*)::int from public.citation_trial_sources where state='succeeded')")).toBe(2);
+  });
+
+  it("refunds an unchanged citation on rejection and retries only that source once", async () => {
+    let checks = 0;
+    const deps: QuickServices = {...localServices, verify: async () => ++checks === 2};
+    const body = action("חוק העונשין; " + jordan);
+    const partial = await handleQuickGroup(body, deps);
+    expect(partial).toMatchObject({ok:true, charged:1, reserved:0, items:[
+      {status:"succeeded"}, {status:"failed", charged:0, output:jordan + " [לא הושלם]"},
+    ]});
+    const [law, failed] = (await read()).items;
+    const retry = {version:1, action:"retry", groupId:group, projectId:project, retryOf:failed.requestId};
+    const done = await handleQuickGroup(retry, deps);
+    expect(done).toMatchObject({ok:true, charged:2, reserved:0, items:[
+      {requestId:law.requestId, status:"succeeded"}, {status:"succeeded", output:jordan},
+    ]});
+    expect(await handleQuickGroup(retry, deps)).toEqual(done);
+    expect(checks).toBe(2);
+    expect(await value("(select count(*)::int from public.citation_history)")).toBe(1);
+    expect(await value("(select count(*)::int from public.citation_trial_sources where state<>'failed')")).toBe(2);
+  });
+
+  it("never sends a disabled template's raw fallback to verification or charges for it", async () => {
+    const template = RULEPACK_MANIFEST.find(entry => entry.id === "ca.case.scc_neutral")!;
+    const status = template.status;
+    let calls = 0;
+    try {
+      template.status = "planned_disabled";
+      const result = await handleQuickGroup(action("חוק העונשין; " + jordan), {
+        ...localServices, verify: async () => { calls++; return true; },
+      });
+      expect(result).toMatchObject({ok:true, charged:1, reserved:0, items:[
+        {status:"succeeded"}, {status:"failed", charged:0},
+      ]});
+      expect(calls).toBe(0);
+    } finally {
+      template.status = status;
+    }
   });
 
   it("does not debit a plausible unverified citation or silently reduce a multi-line provider answer", async () => {

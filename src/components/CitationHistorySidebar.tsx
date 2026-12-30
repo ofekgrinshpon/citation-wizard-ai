@@ -6,7 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { normalizeHebrewNumberRanges } from "@/lib/hebrewNumberRange";
-import { citationHistoryHtml } from "@/lib/citationHistoryMarkup";
+import { citationHistoryHtml, historyCitationMarkup } from "@/lib/citationHistoryMarkup";
+import { copyRichText } from "@/lib/clipboard";
 import { FormattedCitation } from "./FormattedCitation";
 import { citationToPlain, copyCitationRich } from "@/lib/citationRichText";
 import { lineDirection } from "@/lib/textDirection";
@@ -115,30 +116,14 @@ function ScopedHistory({ ownerId, projectId, refreshKey, onReviewGroup }: Props 
     return citationLines.length > 0 ? citationLines[citationLines.length - 1] : normalized;
   };
 
-  // Both the display and HTML clipboard accept only generated emphasis tags.
-  // Stored text (including HTML-looking source titles) stays literal.
-  const markdownToHtml = citationHistoryHtml;
-
-  /** Strip markdown for plain text fallback */
-  const stripMarkdown = (text: string) =>
-    text.replace(/\*\*(.+?)\*\*/g, "$1").replace(/\*(.+?)\*/g, "$1").replace(/_(.+?)_/g, "$1");
-
-  const handleCopy = async (entry: CitationRecord) => {
+  const handleCopy = async (citation: string, group: boolean) => {
     try {
-      if (isGroup(entry)) {
-        await copyCitationRich(entry.formatted_output);
-        toast.success("הועתק ללוח");
-        return;
+      if (group) {
+        await copyCitationRich(citation);
+      } else {
+        const html = `<div dir="${lineDirection(citation)}" style="font-family: David, 'Times New Roman', serif;">${citationHistoryHtml(citation)}</div>`;
+        await copyRichText(html, citationToPlain(citation));
       }
-      const citation = extractCitationOnly(entry.formatted_output);
-      const html = `<div dir="rtl" style="font-family: David, 'Times New Roman', serif;">${markdownToHtml(citation)}</div>`;
-      const plain = stripMarkdown(citation);
-      await navigator.clipboard.write([
-        new ClipboardItem({
-          "text/html": new Blob([html], { type: "text/html" }),
-          "text/plain": new Blob([plain], { type: "text/plain" }),
-        }),
-      ]);
       toast.success("הועתק ללוח");
     } catch {
       toast.error("שגיאה בהעתקה");
@@ -184,13 +169,15 @@ function ScopedHistory({ ownerId, projectId, refreshKey, onReviewGroup }: Props 
           <div className="p-2 space-y-1.5">
             {filtered.map((c) => {
               const groupId = GROUP_ID.exec(c.citation_request_id ?? "")?.[1];
+              const group = isGroup(c);
+              const citation = group ? c.formatted_output : historyCitationMarkup(extractCitationOnly(c.formatted_output));
               return (
                 <div key={c.id}>
                   <button
                     type="button"
-                    onClick={() => handleCopy(c)}
+                    onClick={() => handleCopy(citation, group)}
                     className="w-full text-right p-2.5 rounded-lg hover:bg-sidebar-accent transition-colors group cursor-pointer"
-                    title={`${isGroup(c) ? citationToPlain(c.formatted_output) : stripMarkdown(extractCitationOnly(c.formatted_output))}\n\nלחץ להעתקה`}
+                    title={`${citationToPlain(citation)}\n\nלחץ להעתקה`}
                   >
                     <div className="flex items-center gap-1.5 mb-1">
                       {c.source_type && (
@@ -208,16 +195,10 @@ function ScopedHistory({ ownerId, projectId, refreshKey, onReviewGroup }: Props 
                         {formatTime(c.created_at)}
                       </span>
                     </div>
-                    {isGroup(c) ? (
-                      <p dir={lineDirection(c.formatted_output)} className="text-xs text-sidebar-foreground leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] text-start">
-                        <FormattedCitation text={c.formatted_output} />
-                      </p>
-                    ) : (
-                      <p dir={lineDirection(extractCitationOnly(c.formatted_output))}
-                        className="text-xs text-sidebar-foreground leading-relaxed line-clamp-4 [overflow-wrap:anywhere] text-start"
-                        dangerouslySetInnerHTML={{ __html: markdownToHtml(extractCitationOnly(c.formatted_output)) }}
-                      />
-                    )}
+                    <p dir={lineDirection(citation)}
+                      className={`text-xs text-sidebar-foreground leading-relaxed [overflow-wrap:anywhere] text-start ${group ? "whitespace-pre-wrap" : "line-clamp-4"}`}>
+                      <FormattedCitation text={citation} />
+                    </p>
                     <p className="text-[10px] text-muted-foreground mt-1 line-clamp-1 opacity-0 group-hover:opacity-100 transition-opacity">
                       📋 העתק
                     </p>

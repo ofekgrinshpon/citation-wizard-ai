@@ -1,4 +1,5 @@
 import { FormattedCitation } from "@/components/FormattedCitation";
+import { historyCitationMarkup } from "@/lib/citationHistoryMarkup";
 import { copyCitationRich } from "@/lib/citationRichText";
 import { isGoogleReferralEnabled } from "@/lib/googleReferralIntent";
 import { useCitationSourceQuota } from "@/hooks/useCitationSourceQuota";
@@ -9,6 +10,7 @@ import { useCredits } from "@/hooks/useCredits";
 import { useAccountProfile } from "@/hooks/useAccountProfile";
 import { useCreditLedger, type LedgerRow } from "@/hooks/useCreditLedger";
 import { supabase } from "@/integrations/supabase/client";
+import type { Tables } from "@/integrations/supabase/types";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -121,7 +123,7 @@ const Profile = () => {
   const [searchParams] = useSearchParams();
   const defaultTab = searchParams.get("tab") || "profile";
   const [activities, setActivities] = useState<ActivityLog[]>([]);
-  const [citations, setCitations] = useState<any[]>([]);
+  const [citations, setCitations] = useState<Tables<"citation_history">[]>([]);
   const [referralsGranted, setReferralsGranted] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
   useEffect(() => {
@@ -476,7 +478,11 @@ const Profile = () => {
                           void copyCitationRich(c.formatted_output).then(() => toast.success("הועתק ללוח")).catch(() => toast.error("שגיאה בהעתקה"))}>
                           העתק את כל הפלט
                         </button>
-                      </> : <p className="text-sm text-foreground">{c.formatted_output}</p>}
+                      </> : (
+                        <p className="text-sm text-foreground whitespace-pre-wrap [overflow-wrap:anywhere]" dir="auto">
+                          <FormattedCitation text={historyCitationMarkup(c.formatted_output)} />
+                        </p>
+                      )}
                     </div>
                   ))}
                 </div>

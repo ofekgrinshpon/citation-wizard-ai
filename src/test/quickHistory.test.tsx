@@ -73,6 +73,36 @@ async function copy(button: HTMLElement) {
 }
 
 describe("Quick Citation history", () => {
+  const article = "Oliver Wendell Holmes, Jr., ##The Path of the Law##, 10 ^^Harv. L. Rev.^^ 457 (1897).";
+  const articleText = "Oliver Wendell Holmes, Jr., The Path of the Law, 10 Harv. L. Rev. 457 (1897).";
+  const single = { ...row, raw_input: "Holmes", citation_request_id: null, source_type: "article" };
+
+  it("renders and copies the saved Holmes article with the same text, italics and small caps", async () => {
+    db.rows = [{ ...single, formatted_output: article }];
+    render(<CitationHistorySidebar projectId="fixture-project" />);
+    const button = await screen.findByRole("button", { name: /Wendell Holmes/ });
+    expect(button.title).toBe(articleText + "\n\nלחץ להעתקה");
+    const { html, plain } = await copy(button);
+    expect(plain).toBe(articleText);
+    for (const target of [button.querySelector("p")!, html]) {
+      expect(target.textContent).toBe(articleText);
+      expect(target.querySelector("em,i")).toHaveTextContent("The Path of the Law");
+      expect(target.querySelector('[style*="small-caps"]')).toHaveTextContent("Harv. L. Rev.");
+    }
+  });
+
+  it("falls back to clean plain text for a single source, preserving literal punctuation", async () => {
+    const title = "A**B & C##, x^^2, *3, *5 <img src=x> https://fixture.invalid/a_b_c";
+    db.rows = [{ ...single, formatted_output: "##" + escapeCitationLiteral(title) + "## (1999)." }];
+    write.mockRejectedValueOnce(new Error("Plain clipboard only"));
+    render(<CitationHistorySidebar projectId="fixture-project" />);
+    const button = await screen.findByRole("button", { name: /fixture.invalid/ });
+    expect(button.querySelector("p")?.textContent).toBe(title + " (1999).");
+    expect(button.querySelector("img")).toBeNull();
+    fireEvent.click(button);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(title + " (1999)."));
+  });
+
   it("shows a complete group and copies identical content and styles, including unfinished inputs", async () => {
     const literal = '<img src=x onerror="alert(1)"> & C## Guide **';
     const formatted = `**חוק העונשין**; ##Regulation (EU) 2016/679##, 2016 O.J. (L 119) 1; ${escapeCitationLiteral(literal)}\nחלק שני [לא הושלם]; שם בס׳ 5(1). [חסר הקשר להפניה]`;
