@@ -144,8 +144,11 @@ export class CitationRecoveryApi {
     await this.session(accountId, isCurrent);
     if (response.error) return fail("CITATION_RECOVERY_UNAVAILABLE");
     const page = parseCitationRecoveryPage(response.data, snapshot);
-    page.requests.forEach(record => authenticatedRecoveryRecords.add(record));
-    return page;
+    // Grouped attempts settle and retry only through the group receipt. Keep
+    // the original paging cursor while excluding them from single-source UI.
+    const requests = page.requests.filter(record => !record.requestId.startsWith("quick-item:"));
+    requests.forEach(record => authenticatedRecoveryRecords.add(record));
+    return requests.length === page.requests.length ? page : freeze({ ...page, requests });
   }
 
   async read(accountId: string, requestId: string, isCurrent: () => boolean = () => true): Promise<CitationRecoveryRecord | null> {
