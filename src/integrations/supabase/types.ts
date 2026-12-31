@@ -2104,6 +2104,10 @@ export type Database = {
         Args: { _amount: number; _reason?: string; _user_id: string }
         Returns: Json
       }
+      admin_growth_report: {
+        Args: { _channel: string; _days: number; _device: string }
+        Returns: Json
+      }
       allow_quick_suggestion: { Args: { _user_id: string }; Returns: boolean }
       attest_usage_failure: {
         Args: { _reason: string; _request_id: string; _user_id: string }
@@ -2358,6 +2362,18 @@ export type Database = {
           }
       rebuild_hnsw_index: {
         Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      record_growth_event: {
+        Args: {
+          _action: string
+          _channel: string
+          _device: string
+          _event: string
+          _method: string
+          _origin: string
+          _session: string
+        }
         Returns: undefined
       }
       record_legal_acceptance: { Args: { _version: string }; Returns: Json }

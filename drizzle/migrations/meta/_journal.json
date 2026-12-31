@@ -141,6 +141,13 @@
       "when": 1798727060000,
       "tag": "0019_growth_events",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798727819013,
+      "tag": "0020_growth_noop",
+      "breakpoints": true
     }
   ]
 }
