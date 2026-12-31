@@ -291,7 +291,8 @@ export async function recoverAssistantMessage(
       return await postAssistantMessage(admin, jobId, {
         kind: "clarification",
         content: clarificationMessageText(c),
-        metadata: { ...metadata, options: c.options ?? [], ask_user: true, clarification_id: result.clarification_id },
+        metadata: { ...metadata, options: c.options ?? [], ask_user: true, clarification_id: result.clarification_id,
+          ...(result.text_only_research === true ? { text_only_research: true } : {}) },
       });
     }
     if (job.status === "timed_out" || (job.status === "error" && result.pipeline_version === "v2")) {

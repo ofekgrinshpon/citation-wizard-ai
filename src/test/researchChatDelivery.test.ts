@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { retryableTurn } from "@/components/research-chat/ResearchConversationPanel";
+import { retryableTurn, outOfScopeReply } from "@/components/research-chat/ResearchConversationPanel";
 import { chatMimeType, resumeClarification, startResearchForMessage, type MessageRow, type JobState } from "@/lib/researchConversation";
 import { invokeFunction } from "@/lib/functionError";
 
@@ -16,6 +16,17 @@ const request = { conversationId: "chat", message: userMessage, projectId: null,
 const job = { status: "running", id: "job", trigger_message_id: userMessage.id } as JobState;
 
 describe("conversation delivery", () => {
+  it("preflights text-only pauses without blocking ordinary replies or offering an impossible retry", () => {
+    const pause = { ...userMessage, id: "pause", role: "assistant" as const, kind: "clarification" as const,
+      job_id: job.id, metadata: { text_only_research: true } };
+    const reply = { ...userMessage, content: "בלי חיפוש", metadata: { request_version: 1, clarification_message_id: "pause", job_id: job.id } };
+    expect(outOfScopeReply(pause, "כן", 0)).toBe(false);
+    expect(outOfScopeReply(pause, "כן", 1)).toBe(true);
+    expect(outOfScopeReply(pause, "בדוק רק במאגר המקומי", 0)).toBe(true);
+    expect(outOfScopeReply(pause, reply.content, 0)).toBe(true);
+    expect(outOfScopeReply({ ...pause, metadata: {} }, "כן", 1)).toBe(false);
+    expect(retryableTurn([pause, reply], { ...job, status: "awaiting_user" })).toBeNull();
+  });
   it("reuses one persisted request id for transport retries", async () => {
     await startResearchForMessage(request);
     await startResearchForMessage(request);

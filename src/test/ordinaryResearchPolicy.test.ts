@@ -1,3 +1,4 @@
+import { enrollD4Chat } from "../../supabase/functions/legal-research-v2/beta/d4Pilot.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
@@ -40,7 +41,7 @@ const baseDeps = {
   assistantAccess, ownedAttachments, ORDINARY_RESEARCH_SETTINGS, buildIntake, resolveOrdinaryTransport: () => undefined, ORDINARY_RESEARCH_MODEL,
 };
 const classifierResult = { ok: true, http_status: 200, terminal: false, content: '{"action":"research","model":"astra"}', tool_calls: [], finish_reason: "stop", prompt_tokens: 2, completion_tokens: 1 };
-function fixture(options: { insertFails?: boolean; conversation?: boolean; academicEnabled?: boolean; saved?: { intake: Intake; resume: unknown }; classifierFailure?: boolean } = {}) {
+function fixture(options: { chatPilot?: string; charged?: boolean; insertFails?: boolean; conversation?: boolean; academicEnabled?: boolean; saved?: { intake: Intake; resume: unknown }; classifierFailure?: boolean } = {}) {
   const runs: Array<{ intake: Intake; resume: unknown }> = [];
   const charges: unknown[] = [];
   const classifier = vi.fn(async () => { if (options.classifierFailure) throw new Error("classifier unavailable"); return classifierResult; });
@@ -70,14 +71,21 @@ function fixture(options: { insertFails?: boolean; conversation?: boolean; acade
     };
     return q;
   } };
-  const userClient = { auth: { getUser: async () => ({ data: { user: { id: "owner" } } }) }, rpc: async (name: string, args: unknown) => { charges.push({ name, args }); return { data: { ok: true }, error: null }; } };
+  const userClient = { auth: { getUser: async () => ({ data: { user: { id: "owner" } } }) }, rpc: async (name: string, args: unknown) => { charges.push({ name, args }); return { data: { ok: true, admin: options.chatPilot && !options.charged ? true : undefined }, error: null }; } };
   const handler = loadFunction<(req: Request) => Promise<Response>>("handleRequest", {
-    ...baseDeps, createClient: (_url: string, key: string) => key === env.SUPABASE_SERVICE_ROLE_KEY ? admin : userClient,
+    ...baseDeps, enrollD4Chat,
+    Deno: { env: { get: (k: string) => k === "V2_D4_CHAT_ADMINS" ? options.chatPilot :
+      k === "V2_TASK_PLANNER_USERS" && options.chatPilot ? "owner" : env[k] } },
+    planTurn: async () => ({ turn: { action: "research", attachments: [], plan: {
+      kind: "answer", version: 1, external_search: true, document_scope: "none", target_words: 300,
+      word_limit: "max", jurisdictions: [], public_terms: [], requirements: ["fixture"], chapters: [], as_of: null,
+    } }, route: { action: "research" } }),
+    createClient: (_url: string, key: string) => key === env.SUPABASE_SERVICE_ROLE_KEY ? admin : userClient,
     parseProjectContext: () => ({ chapter: { index: 1, title: "fixture", role: "body" } }),
     academicWritingEnabled: () => options.academicEnabled ?? true,
     RESEARCH_CREDIT_COST: 10, SOURCE_SEARCH_CREDIT_COST: 3, ACADEMIC_CHAPTER_CREDIT_COST: 20,
     resolveOwnedProjectId: async () => null, setCostCorrelation: () => {},
-    loadOwnedConversationContext: async () => ({ conversationId: options.conversation === false ? null : "conversation", context: "context", triggerAttachments: [] }),
+    loadOwnedConversationContext: async () => ({ conversationId: options.conversation === false ? null : "conversation", context: options.chatPilot ? null : "context", turnIndex: 1, previousAttachments: [], triggerAttachments: [] }),
     routeModel: (input: Parameters<typeof routeModel>[0]) => routeModel(input, { chat: classifier as never }),
     acquireOperationLock: async () => ({ ok: true, bypass: true }),
     driveRun: async (_admin: unknown, intake: Intake, resume: unknown) => { runs.push({ intake, resume }); },
@@ -94,7 +102,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("isolated research comparison through the request handler", () => {
   const experiment = { research_variant: "d3", background: true };
 
-  it.each(["control", "d3", "d4"] as const)("pins %s with identical settings and a server run id", async variant => {
+  it.each(["control", "d3", "d4", "d4_fast"] as const)("pins %s with identical settings and a server run id", async variant => {
     const f = fixture();
     const response = await f.invoke({ ...experiment, research_variant: variant }, true);
     expect(response.status).toBe(202);
@@ -109,9 +117,23 @@ describe("isolated research comparison through the request handler", () => {
     expect(f.classifier).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["owner", false, "v1"], ["someone-else", false, undefined], ["owner", true, undefined],
+  ] as const)("selects only the enrolled zero-delta chat preview (%s, charged %s)", async (chatPilot, charged, value) => {
+    const f = fixture({ chatPilot, charged });
+    expect((await f.invoke({ trigger_message_id: "message" })).status).toBe(202);
+    expect(f.charges).toHaveLength(1);
+    expect(f.runs).toHaveLength(1);
+    expect(f.runs[0].intake.d4_chat).toBe(value);
+    expect(f.runs[0].intake.task_plan?.target_words).toBe(300);
+    expect(f.runs[0].intake.research_variant).toBeUndefined();
+  });
+
   it("keeps an authenticated app user out of experiments before charging", async () => {
     const f = fixture();
     expect((await f.invoke(experiment)).status).toBe(403);
+    expect((await f.invoke({ d4_chat: "v1" })).status).toBe(403);
+    expect((await f.invoke({ ...experiment, research_variant: "d4_fast" })).status).toBe(403);
     expect((await f.invoke({ ...experiment, research_variant: "d4" })).status).toBe(403);
     expect(f.charges).toHaveLength(0);
     expect(f.runs).toHaveLength(0);
@@ -127,7 +149,7 @@ describe("isolated research comparison through the request handler", () => {
       { budgets: { max_agent_steps: 1000 } }, { research_contract: "new" }, { run_id: "chosen" },
       { resume_run_id: "saved" }, { action: "answer_clarification" }, { action: "resume_watchdog" },
     ]) {
-      for (const research_variant of ["d3", "d4"]) {
+      for (const research_variant of ["d3", "d4", "d4_fast"]) {
         expect((await f.invoke({ ...experiment, research_variant, ...changes }, true)).status).toBe(400);
       }
     }

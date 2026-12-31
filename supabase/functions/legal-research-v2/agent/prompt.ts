@@ -5,7 +5,7 @@
  */
 
 import type { Intake } from "../types.ts";
-import { autonomousResearch } from "./autonomy.ts";
+import { autonomousResearch, efficientD4, independentAuthor } from "./autonomy.ts";
 import { buildAcademicWritingGuide } from "../academic/writingGuide.ts";
 import { planBrief } from "../beta/taskPlan.ts";
 import { hasPrivateInputs } from "./planTools.ts";
@@ -65,7 +65,7 @@ const AUTONOMY = `אתה אחראי למענה המשפטי כולו. בחר ב�
 תוצאות חיפוש משמשות לגילוי בלבד. אל תנחש כתובות או זהות של מקור. קרא בגוף המקור לפני הסתמכות עליו. לכל סעיף חוק אפשר לבקש locator נפרד באותו source_id. טענה על הדין העדכני מחייבת current_state_claim=true וביסוס חקיקתי עדכני. pin_quotes מאפשר לשמור לפי בחירתך קטעים שכבר קראת גם כשהקטלוג מתחלף.
 הביסוס נבדק בנפרד אחרי ההגשה. אל תסמן ראיה כמאומתת בעצמך. אם חסר ביסוס מהותי ציין את החסר ב־unresolved_questions וסמן research_complete=false. שמור את החלק המבוסס. הגשת תזכיר, אישורו או שאלת הבהרה יישלחו כל אחד בתור נפרד.`;
 
-// D4 is an isolated text-only experiment. The author owns the answer and
+// D4 has a text-only author path. The author owns the answer and
 // supplies a separate evidence map for an observer that cannot revise it.
 const INDEPENDENT_AUTHOR = `אתה חוקר משפטי ישראלי. כתוב לשואל תשובה מדויקת, שימושית ומנומקת. בחר בעצמך את שיטת המחקר, הכלים, המקורות, עומק הבדיקה ומועד הסיום. אפשר לשנות כיוון ולתקן את הניתוח והנוסח עד ההגשה.
 האחריות לאימות בידיך. בדוק בגוף המקורות שקראת את זהותם, תוקפם ומה בדיוק הם מבססים. תוצאת חיפוש לבדה אינה ראיה. הבחֵן בין הכרעה לבין עמדות אחרות ובין מה שנאמר במקור לניתוח שלך. יישם את הדין על העובדות, שקול טענות נגד וסייג מסקנות לפי הראיות. לפני ההגשה בדוק שהשבת לכל חלקי הבקשה ושכל הפניה מדויקת. אם נותר ספק מהותי פרט אותו לקורא.
@@ -74,7 +74,12 @@ const INDEPENDENT_AUTHOR = `אתה חוקר משפטי ישראלי. כתוב ל
 בנפרד, לצורך ביקורת חיצונית בלבד, קשר כל פסקה מהותית לטענות התומכות באמצעות claim_ids. תעד לכל טענה ב־claims קטע מדויק ורצוף שנקרא באותו source_id באמצעות quote_id או quoted_span. סמן current_state_claim כשנדרש תוקף עדכני. תעד פערים שנותרו ב־unresolved_questions וב־research_complete. הביקורת לא תערוך את תשובתך.`;
 
 export function researchSystemPrompt(intake: Intake): string {
-  if (intake.research_variant === "d4" && autonomousResearch(intake)) return INDEPENDENT_AUTHOR;
+  if (independentAuthor(intake) && autonomousResearch(intake)) {
+    if (!efficientD4(intake)) return INDEPENDENT_AUTHOR;
+    return INDEPENDENT_AUTHOR + "\n" +
+      "אפשר לחסוך תורים כשפעולות אינן תלויות זו בזו. אפשר לבקש יחד שני חיפושים, או עד ארבע קריאות fetch נפרדות גם לאותו source_id עם locator שונה. אין צורך לחזור על קריאה שכבר סיפקה את הקטע. בחר מה לאגד והעמק ככל שהסוגיה דורשת. " +
+      "השתמש ב־quote_id כשהקטע השמור מתאים. שמור על הפניות משפטיות בגוף הטקסט ללא כתובות אינטרנט, מספרי הערות או מזהים פנימיים.";
+  }
   if (autonomousResearch(intake)) return [ROLE, AUTONOMY, EVIDENCE, SUBMIT].join("\n\n");
   const plan = intake.task_plan;
   if (plan?.search_scope === "corpus") return [ROLE, LOCAL_RESEARCH, STRATEGY, EVIDENCE, SYNTHESIS, SUBMIT].join("\n\n");
