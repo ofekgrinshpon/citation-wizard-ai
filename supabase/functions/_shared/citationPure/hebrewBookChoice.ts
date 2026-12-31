@@ -52,3 +52,5 @@ export function selectHebrewBook(choice:HebrewBookChoice,id:string,raw:string):{
  const warningMsg=o.year?'נבחרה רשומה מהמקור; מומלץ לבדוק את המהדורה שבידך.':'שנת הפרסום לא אומתה ונשארה חסרה.';
  return {citation,reply:`${citation}\n⚠️ ${warningMsg}`,status:'warning',warningMsg,sourceType:'book',sourceLabel:'ספר'};
 }
+
+export { parseHebrewBookReply } from "./hebrewBookReply.ts";

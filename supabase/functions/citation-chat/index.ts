@@ -8,7 +8,7 @@ import { buildGroundedHebrewJournalResultType, buildHebrewArticleValidation } fr
 import { fetchHebrewArticleRecords } from "../_shared/hebrewArticleRecord.ts";
 import { PADI_EVIDENCE_DOMAINS, verifiedPadiPublication, findTypedPadiEvidence, findTypedPadiCitation, mergeTypedPadiEvidence, typedPadiDraftMatches, typedPadiMarker, typedSupremeFilingYear, type TypedPadiEvidence, type TypedPadiTarget } from "../_shared/padiPublicationEvidence.ts";
 import { isRoleWordParty } from "../_shared/partyRoleWords.ts";
-import { isHebrewBookTitleQuery, projectHebrewBookProof, buildHebrewBookChoice, hebrewBookPartial, selectHebrewBook } from "../_shared/citationPure/hebrewBookChoice.ts";
+import { parseHebrewBookReply, isHebrewBookTitleQuery, projectHebrewBookProof, buildHebrewBookChoice, hebrewBookPartial, selectHebrewBook } from "../_shared/citationPure/hebrewBookChoice.ts";
 import { resolveNeutralDocket } from "./neutralDocket.ts";
 import { authorizeBookEvidence, bookEvidenceEnabled, evaluateBookEvidence } from "./bookEvidenceRoute.ts";
 import { bookCrossrefTarget } from "./bookCrossrefTarget.ts";
@@ -3880,10 +3880,15 @@ isCombinedVersion=true אם החוק הוא בנוסח משולב.`,
                   ...(choice ? { hebrewBookChoice: choice } : {}),
                 }), { headers: { ...corsHeaders, "Content-Type": "application/json" } }));
               }
-              const bookJsonMatch = bookContent.match(/\{[\s\S]*?\}/);
-              if (bookJsonMatch) {
+              // The title-only route returned above. Only the explicit Hebrew
+              // book route changes parsing; the other classifications retain
+              // their earlier extraction and all routes still use the same gates.
+              const parseFullBook = classMatch?.[1] === "ספר" && !foreignLookupRequest && /[א-ת]/u.test(bookQuery);
+              const bookJsonMatch = parseFullBook ? null : bookContent.match(/\{[\s\S]*?\}/);
+              if (bookJsonMatch || (parseFullBook && bookContent.includes("{") && bookContent.includes("}"))) {
                 try {
-                  const bookParsed = JSON.parse(bookJsonMatch[0]);
+                  const bookParsed = bookJsonMatch ? JSON.parse(bookJsonMatch[0]) : parseHebrewBookReply(bookContent);
+                  if (!bookParsed) throw new Error("Invalid or ambiguous book response");
                   // ── Journal-clue guard: Perplexity sometimes returns "book" for journal articles.
                   // If the publisher / journalName / bookTitle hints at a journal, treat as unusable
                   // and let the cross-type fallback (article search) take over.
