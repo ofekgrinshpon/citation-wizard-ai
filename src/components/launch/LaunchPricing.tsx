@@ -1,4 +1,4 @@
-import { CITATION_CHECKOUT_NOT_OPEN, CITATION_OFFERS } from "@/lib/citationOffers";
+import { CITATION_CHECKOUT_NOT_OPEN, CITATION_OFFERS, CITATION_UNIT_DISCLOSURE } from "@/lib/citationOffers";
 import { Button } from "@/components/ui/button";
 
 export function LaunchPricing({ enabled = false, onSignIn }: { enabled?: boolean; onSignIn?: () => void } = {}) {
@@ -14,7 +14,7 @@ export function LaunchPricing({ enabled = false, onSignIn }: { enabled?: boolean
             <h3 className="text-lg font-bold">{offer.label}</h3>
             <p className="text-3xl font-bold">{offer.priceLabel}</p>
             <p className="text-primary font-semibold">{offer.allowanceLabel}</p>
-            <p className="text-sm text-muted-foreground">אזכור אחיד, ביבליוגרפיה והערות שוליים. מסלול תיקון DOCX בהכנה להשקה.</p>
+            <p className="text-sm text-muted-foreground">אזכור מהיר, ביבליוגרפיה ובדיקת הערות שוליים בקובצי Word נתמכים.</p>
             <p className="text-sm">תשלום חד־פעמי, ללא מנוי וללא חידוש אוטומטי.</p>
             <Button type="button" disabled={!enabled || !onSignIn} className="mt-auto w-full" onClick={onSignIn}>
               {enabled ? 'כניסה לרכישה' : 'הרכישה עדיין לא נפתחה'}
@@ -23,8 +23,7 @@ export function LaunchPricing({ enabled = false, onSignIn }: { enabled?: boolean
         ))}
       </div>
       <div className="max-w-2xl mx-auto text-center text-sm text-muted-foreground space-y-2">
-        <p>המכסה המתוכננת נספרת לפי מקורות, לא לפי מסמכים.</p>
-        <p>הורדה חוזרת או הטמעה של תוצאה קיימת לא אמורות לצרוך מקור נוסף.</p>
+        <p>{CITATION_UNIT_DISCLOSURE}</p>
         {!enabled && <p>{CITATION_CHECKOUT_NOT_OPEN}</p>}
       </div>
     </div>
