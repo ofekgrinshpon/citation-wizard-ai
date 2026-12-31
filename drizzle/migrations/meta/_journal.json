@@ -134,6 +134,13 @@
       "when": 1798665910291,
       "tag": "0018_quick_country_compat",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798732800000,
+      "tag": "0019_growth_events",
+      "breakpoints": true
     }
   ]
 }

@@ -11,7 +11,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { parseCitationSegments } from "@/lib/citationSegments";
 
 const b = vi.hoisted(() => ({
-  copyRichText: vi.fn(async (_html: string, _plain: string) => {}),
+  copyRichText: vi.fn(async (_html: string, _plain: string) => true),
   copyPlainText: vi.fn(async (_plain: string) => {}),
   insert: vi.fn(async (_text: string) => ({ mode: "footnote" as const })),
   runCitation: vi.fn(),
@@ -89,6 +89,16 @@ describe("MessageBubble — chat copy uses safe shared formatting", () => {
     await act(async () => { fireEvent.click(button); });
     expect(b.copyRichText).toHaveBeenCalledTimes(1);
     expect(lastRich().plain).toContain("The Concept of Law");
+  });
+
+  it("does not show a success message when all clipboard methods fail", async () => {
+    const observed = vi.fn();
+    b.copyRichText.mockResolvedValueOnce(false);
+    render(<MessageBubble msg={{role: "assistant", content: BOOK}} onCopyResult={observed} />);
+    await act(async () => { fireEvent.click(screen.getByTitle("העתק")); });
+    expect(observed).toHaveBeenCalledWith(false);
+    expect(b.toast.success).not.toHaveBeenCalled();
+    expect(b.toast.error).toHaveBeenCalledOnce();
   });
 
   const content = "##<img src=x onerror=alert(1)>## v. Roe, 1 ^^U.S.^^ 1 (2000) https://example.org/a?q=1&x=2\n⚠️ " + WARNING;

@@ -2042,6 +2042,14 @@ export type Database = {
       }
     }
     Functions: {
+      record_growth_event: {
+        Args: { _event: string; _session: string; _device: string; _channel: string; _method: string; _origin: string; _action: string | null }
+        Returns: undefined
+      }
+      admin_growth_report: {
+        Args: { _days: number; _device: string; _channel: string }
+        Returns: Json
+      }
       _citation_canonical_json: { Args: { _value: Json }; Returns: string }
       _citation_execution_fingerprint: {
         Args: { _input: Json }

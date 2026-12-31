@@ -1,3 +1,4 @@
+import { trackGrowth } from "@/lib/growth";
 import { useId, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, Copy, Sparkles } from "lucide-react";
 import { copyHomeCitationDemo } from "./homeCitationDemoClipboard";
@@ -20,6 +21,7 @@ export function HomeCitationDemo() {
     event.preventDefault();
     setCopyStatus("");
     setRevealed(true);
+    trackGrowth("demo_view");
   }
 
   async function copyCitation() {

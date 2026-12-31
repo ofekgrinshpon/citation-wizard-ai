@@ -1,3 +1,4 @@
+import { trackGrowth } from "@/lib/growth";
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { toast } from "sonner";
@@ -63,8 +64,16 @@ export function CitationPassPurchaseOptions({ ready }: { ready: boolean }) {
   const purchase = async (offerId: CitationOfferId) => {
     if (!user || !ready || busy) return;
     setBusy(offerId);
-    try { window.location.assign(await startCitationPassCheckout(offerId)); }
-    catch { toast.error("לא ניתן לפתוח כרגע את עמוד התשלום. לא בוצע חיוב ב-ReLex."); setBusy(null); }
+    trackGrowth("checkout_start");
+    try {
+      const url = await startCitationPassCheckout(offerId);
+      trackGrowth("redirect_sent");
+      window.location.assign(url);
+    } catch {
+      trackGrowth("checkout_error");
+      toast.error("לא ניתן לפתוח כרגע את עמוד התשלום. לא בוצע חיוב ב-ReLex.");
+      setBusy(null);
+    }
   };
   return <CitationPlanOffers enabled={ready && !!user} busy={busy} onPurchase={offerId => void purchase(offerId)} />;
 }
