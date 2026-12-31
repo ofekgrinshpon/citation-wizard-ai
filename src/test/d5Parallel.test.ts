@@ -123,7 +123,7 @@ describe("D5 adjacent search pairs", () => {
     expect(queries).toEqual(["a", "d"]);
     expect(result.stats).toMatchObject({ merged_search_pairs: 1, direct_search_cache_hits: 2 });
     expect(result.policy.totalSearchCalls).toBe(2);
-    expect(JSON.parse(result.messages.at(-1)!.content).error).toContain("budget_exhausted:search");
+    expect(JSON.parse(result.messages[result.messages.length - 1].content).error).toContain("budget_exhausted:search");
   });
 
   it("keeps denied queries local and never prefetches across a clarification", async () => {
