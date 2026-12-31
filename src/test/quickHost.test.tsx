@@ -5,18 +5,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { splitQuickInput } from "../../supabase/functions/_shared/quickSplit";
 import { quickRecord } from "../../supabase/functions/citation-chat/quickRecords";
 import { bindQuickRequest, decodeQuickReceipt, quickHint } from "@/lib/quickCitationApi";
+import type { CitationPassStatus } from "@/lib/citationPassClient";
 const mock = vi.hoisted(()=>({
   office:false,remaining:3,
+  passes:[] as CitationPassStatus[], passLoading:false, passResolved:true, passError:false,
+  isAdmin:false, quotaLoading:false, quotaError:false,
   account:"offline-test",invoke:vi.fn(),single:vi.fn(),classify:vi.fn(),increment:vi.fn(),copy:vi.fn(),refresh:vi.fn(),
 }));
-vi.mock("@/hooks/useAuth",()=>({useAuth:()=>({user:{id:mock.account},loading:false,isAdmin:false})}));
+vi.mock("@/hooks/useAuth",()=>({useAuth:()=>({user:{id:mock.account},loading:false,isAdmin:mock.isAdmin,isAdminResolved:true})}));
 vi.mock("@/hooks/useProjects",()=>({useProjects:()=>({currentProject:null})}));
 vi.mock("@/hooks/useActivityLog",()=>({useActivityLog:()=>({log:vi.fn()})}));
 vi.mock("@/hooks/useOffice",()=>({useOffice:()=>({isOfficeAddin:mock.office})}));
 vi.mock("@/hooks/useSubscription",()=>({useSubscription:()=>({isLimitReached:false,incrementCount:mock.increment})}));
 vi.mock("@/hooks/useCredits",()=>({useCredits:()=>({planMeta:{label:"test"}})}));
-vi.mock("@/hooks/useCitationPasses",()=>({useCitationCheckoutReady:()=>false,useCitationPasses:()=>({passes:[],resolved:true})}));
-vi.mock("@/hooks/useCitationSourceQuota",()=>({useCitationSourceQuota:()=>({sourceQuota:{remaining:mock.remaining},refreshQuota:mock.refresh})}));
+vi.mock("@/hooks/useCitationPasses",()=>({useCitationCheckoutReady:()=>false,useCitationPasses:()=>({
+  passes:mock.passes,resolved:mock.passResolved,error:mock.passError,loading:mock.passLoading,
+})}));
+vi.mock("@/hooks/useCitationSourceQuota",()=>({useCitationSourceQuota:()=>({
+  sourceQuota:{remaining:mock.remaining,loading:mock.quotaLoading},quotaError:mock.quotaError,refreshQuota:mock.refresh,
+})}));
 vi.mock("@/integrations/supabase/client",()=>({supabase:{
   auth:{getSession:async()=>({data:{session:{user:{id:mock.account},access_token:"fake"}}})},
   functions:{invoke:mock.invoke},
@@ -68,12 +75,54 @@ beforeEach(()=>{
   mock.account="offline-test";
   mock.office=false;
   mock.remaining=3;
+  mock.passes=[];mock.passLoading=false;mock.passResolved=true;mock.passError=false;
+  mock.isAdmin=false;mock.quotaLoading=false;mock.quotaError=false;
   localStorage.clear();sessionStorage.clear();vi.resetAllMocks();
   mock.invoke.mockImplementation(async (_name,{body})=>({data:receipt(body.quickGroup.groupId)}));
   mock.classify.mockResolvedValue({sourceType:"primary_legislation",source:"regex"});
   mock.copy.mockResolvedValue(undefined);
 });
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.unstubAllEnvs();});
+describe("first citation screen",()=>{
+  const pass: CitationPassStatus = {id:"order",offerId:"citation_pro_v1",status:"pending",
+    activatedAt:null,expiresAt:null,usedRatio:0};
+  it("does not scroll, send or charge when an example fills the empty form",async()=>{
+    mock.remaining=5;
+    await mount();
+    const send=screen.getByRole("button",{name:"יצירת אזכור"});
+    expect(send).toBeDisabled();
+    expect(screen.getByText("נותרו 5 אזכורים בחינם")).toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:/אפרופים/}));
+    expect(screen.getByLabelText("entry")).toHaveValue('ע"א 4628/93');
+    expect(send).toBeEnabled();
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+    expect(mock.invoke).not.toHaveBeenCalled();
+    expect(mock.single).not.toHaveBeenCalled();
+    expect(mock.increment).not.toHaveBeenCalled();
+  });
+  it.each([1,5])("keeps %i free source(s) visible during a pending checkout refresh",async remaining=>{
+    mock.passes=[pass];mock.remaining=remaining;mock.passLoading=true;
+    await mount();
+    expect(screen.getByText(remaining===1?"נותר אזכור אחד בחינם":"נותרו 5 אזכורים בחינם")).toBeVisible();
+  });
+  it("ignores a past expiry even before its status is refreshed",async()=>{
+    mock.passes=[{...pass,status:"active",expiresAt:"2001-01-01T00:00:00Z"}];
+    await mount();
+    expect(screen.getByText("נותרו 3 אזכורים בחינם")).toBeVisible();
+  });
+  it.each(["active","exhausted"] as const)("keeps a settled %s pass separate from trial messaging",async status=>{
+    mock.passes=[{...pass,status,usedRatio:status==="active"?0.7:1}];
+    await mount();
+    expect(screen.queryByText(/אזכורים בחינם/)).toBeNull();
+    expect(screen.getByText(/אזכורים בחבילה/)).toBeVisible();
+  });
+  it.each([{passError:true},{passResolved:false},{quotaError:true},{quotaLoading:true},{isAdmin:true},{remaining:0}])(
+    "does not display a misleading free count with %j",async state=>{
+      Object.assign(mock,state);
+      await mount();
+      expect(screen.queryByText(/נותרו .* אזכורים בחינם/)).toBeNull();
+    });
+});
 describe("real Quick Cite page with offline transport",()=>{
   it("does no work before approval and restores the draft on cancel",async()=>{
     await mount();submit(raw);

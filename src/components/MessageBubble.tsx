@@ -347,15 +347,19 @@ export function MessageBubble({ msg: rawMsg, detectedType, onChangeSourceType, o
               </div>
             )}
 
-            {!hebrewBookChoice && <div className={`absolute top-2 left-2 flex gap-1 transition-opacity ${isOfficeAddin ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}>
-              <button
-                onClick={copyContent}
-                className="text-xs bg-surface hover:bg-surface-hover border border-border rounded-md px-2 py-1 text-muted-foreground hover:text-foreground"
-                title="העתק"
-              >
-                📋
-              </button>
-            </div>}
+            {!hebrewBookChoice && (
+              <div className={isOfficeAddin ? "absolute top-2 left-2 flex gap-1" : "mt-2 flex justify-end"}>
+                <button
+                  type="button"
+                  onClick={copyContent}
+                  className={`text-xs bg-surface hover:bg-surface-hover border border-border rounded-md text-muted-foreground hover:text-foreground ${isOfficeAddin ? "px-2 py-1" : "min-h-11 px-3 py-2"}`}
+                  title="העתק"
+                  aria-label="העתק"
+                >
+                  {isOfficeAddin ? "📋" : "העתק"}
+                </button>
+              </div>
+            )}
 
             {showPartyCheck && (
               <PartyNameCheck

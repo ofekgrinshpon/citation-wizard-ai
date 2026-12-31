@@ -275,6 +275,12 @@ const Index = () => {
   const quotaError = !isAdmin && meteredQuotaError;
   const paidPass = paidPasses.resolved && !paidPasses.error ? activePassSummary(paidPasses.passes, Date.now(), freeRemaining) : null;
   const paidPassPending = !!user && !paidPasses.resolved;
+  // Only a settled, unexpired pass replaces this label. A pending checkout
+  // (including its background refresh) must leave the free balance visible.
+  const trialRemaining = user && isAdminResolved && !isAdmin && !paidPass &&
+    paidPasses.resolved && !paidPasses.error &&
+    !quotaError && sourceQuota && !sourceQuota.loading && sourceQuota.remaining > 0
+    ? sourceQuota.remaining : null;
   const sidebarPassLabel = !user || isOfficeAddin ? null
     : paidPassPending ? "בודקים חבילות…"
     : paidPasses.error ? "סטטוס החבילות לא זמין"
@@ -352,6 +358,7 @@ const Index = () => {
   }, [messages, projectId]);
 
   useEffect(() => {
+    if (messages.length === 0 && !loading && quick.review?.raw === undefined) return;
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading, quick.review?.raw, quick.review?.combined]);
 
@@ -1339,11 +1346,10 @@ const Index = () => {
               <div className="py-6 sm:py-10 text-center" style={{ direction: "rtl" }}>
                 <div className="mb-3 sm:mb-4 flex justify-center"><ReLexLogo size={56} /></div>
                 <h2 className="text-foreground text-xl font-bold mb-2 font-sans">
-                  {"\n"}
+                  איזה מקור תרצו לאזכר?
                 </h2>
                 <p className="text-text-dim text-sm mb-2">
-                  הכנס מקור משפטי בטקסט חופשי או בצורה ידנית – המערכת תזהה,
-                  תסווג ותעצב את האזכור אוטומטית
+                  הדביקו למטה מספר הליך, שם חוק או פרטים של ספר או מאמר ולחצו על ״יצירת אזכור״.
                 </p>
                 <p className="text-text-faint text-xs mb-8">
                   🏷 מסווג סוג מקור • 📐 מציין מספר כלל • ⚠️ מתריע על פרטים חסרים
@@ -1351,7 +1357,7 @@ const Index = () => {
 
                 <div className="mb-3">
                   <p className="text-text-faint text-xs mb-3">
-                    דוגמאות לניסיון:
+                    אפשר גם לבחור דוגמה כדי למלא את השדה, לערוך אותה וללחוץ על ״יצירת אזכור״.
                   </p>
                   <div className="flex flex-wrap gap-2 justify-center">
                     {CITATION_EXAMPLES.map(({ label, input: exampleInput }) => (
@@ -1724,6 +1730,11 @@ const Index = () => {
       {/* Input bar (only in freetext mode) */}
       {mode === "freetext" && !quick.review && (
         <div className="input-bar sticky bottom-0 px-2 sm:px-4 py-2 sm:py-3">
+          {trialRemaining !== null && (
+            <p role="status" className="mb-2 text-center text-xs font-medium text-foreground" dir="rtl">
+              {trialRemaining === 1 ? "נותר אזכור אחד בחינם" : `נותרו ${trialRemaining} אזכורים בחינם`}
+            </p>
+          )}
           <div
             className="flex gap-1.5 sm:gap-2.5 items-end"
             style={{ maxWidth: 860, margin: "0 auto", direction: "rtl" }}
@@ -1794,21 +1805,15 @@ const Index = () => {
               <button
                 onClick={submitCitation}
                 disabled={loading || quotaBlocksSend || !input.trim()}
-                className="btn-send px-4 py-2.5 m-1.5 text-primary-foreground text-base flex-shrink-0 disabled:text-muted-foreground"
+                aria-label={loading ? "מעבד את המקור" : "יצירת אזכור"}
+                className={`btn-send py-2.5 m-1.5 text-primary-foreground flex-shrink-0 disabled:text-muted-foreground ${messages.length === 0 ? "px-2 text-sm" : "px-4 text-base"}`}
               >
                 {loading ? (
                   <div className="w-4 h-4 border-2 border-muted-foreground/30 border-t-foreground rounded-full animate-spin" />
-                ) : (
-                  "⇧"
-                )}
+                ) : messages.length === 0 ? "יצירת אזכור" : "⇧"}
               </button>
             </div>
           </div>
-          {!paidPass && !paidPassPending && sourceQuota?.remaining === 1 && !sourceQuota.loading && (
-            <p role="status" className="mt-2 rounded-md border border-primary/15 bg-primary/5 px-2.5 py-1.5 text-xs text-foreground" dir="rtl">
-              נותר אזכור אחד בחינם
-            </p>
-          )}
           <div className="text-center mt-1.5 sm:mt-2 text-[10px] sm:text-[11px] text-muted-foreground">
             ReLex הוא AI ויכול לעשות טעויות. יש לבדוק שנית את הפלט לפני השימוש בו.
           </div>

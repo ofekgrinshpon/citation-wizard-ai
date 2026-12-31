@@ -79,6 +79,18 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("MessageBubble — chat copy uses safe shared formatting", () => {
+  it.each([false, true])("keeps an accessible copy action without hover (Office %s)", async office => {
+    b.office.isOfficeAddin = office;
+    render(<MessageBubble msg={{ role: "assistant", content: BOOK }} />);
+    const button = screen.getByRole("button", { name: "העתק" });
+    expect(button).toBeVisible();
+    expect(button.closest(".opacity-0")).toBeNull();
+    if (!office) expect(button).toHaveTextContent("העתק");
+    await act(async () => { fireEvent.click(button); });
+    expect(b.copyRichText).toHaveBeenCalledTimes(1);
+    expect(lastRich().plain).toContain("The Concept of Law");
+  });
+
   const content = "##<img src=x onerror=alert(1)>## v. Roe, 1 ^^U.S.^^ 1 (2000) https://example.org/a?q=1&x=2\n⚠️ " + WARNING;
 
   it("escapes HTML-looking source text, converts small caps, keeps link and warning", async () => {
