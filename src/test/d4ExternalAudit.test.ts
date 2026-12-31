@@ -3,7 +3,7 @@ import { assertD4Scope, finishD4Chat, finishD4Evaluation } from "../../supabase/
 import { auditFinalAnswer } from "../../supabase/functions/legal-research-v2/beta/finalAnswerAudit.ts";
 import { verifyMemo } from "../../supabase/functions/legal-research-v2/verification/verify.ts";
 import { EvidenceStore } from "../../supabase/functions/legal-research-v2/evidence/evidenceStore.ts";
-import { newUsageLedger } from "../../supabase/functions/legal-research-v2/shared/model.ts";
+import { chat, newUsageLedger } from "../../supabase/functions/legal-research-v2/shared/model.ts";
 import { ORDINARY_RESEARCH_SETTINGS } from "../../supabase/functions/legal-research-v2/shared/ordinaryResearchPolicy.ts";
 import { newAgentStats, type AgentRunResult } from "../../supabase/functions/legal-research-v2/agent/researchAgent.ts";
 import { StopPolicy } from "../../supabase/functions/legal-research-v2/agent/stopPolicy.ts";
@@ -86,7 +86,7 @@ describe("D4 external validation", () => {
     expect(result.telemetry.research_experiment.author_ms).toBe(2000);
   });
 
-  it.each(["d4", "d4_fast", "d5"] as const)("only overlaps independent checks on efficient arms (%s)", async variant => {
+  it.each(["d4", "d4_fast", "d5", "d6"] as const)("only overlaps independent checks on efficient arms (%s)", async variant => {
     const f = fixture();
     f.intake.research_variant = variant;
     let rejectEvidence!: (reason: Error) => void;
@@ -100,8 +100,41 @@ describe("D4 external validation", () => {
     expect(result.external_audit.coverage?.status).toBe("ok");
     expect(result.answer_markdown).toBe(text);
     expect(result.telemetry.research_experiment.parallel_audit).toBe(variant !== "d4");
-    expect(vi.mocked(verifyMemo).mock.calls[0][0].d5Question).toBe(variant === "d5" ? f.intake.question : undefined);
-    expect("overlapping_search_pairs" in result.telemetry.research_experiment).toBe(variant === "d5");
+    expect(vi.mocked(verifyMemo).mock.calls[0][0].d5Question).toBe((variant === "d5" || variant === "d6") ? f.intake.question : undefined);
+    expect("overlapping_search_pairs" in result.telemetry.research_experiment).toBe(variant === "d5" || variant === "d6");
+    expect("d6" in result.telemetry.research_experiment).toBe(variant === "d6");
+  });
+
+  it("observes failed D6 coverage on the frozen copy, with aggregate choices only", async () => {
+    const f = fixture();
+    f.intake.research_variant = "d6";
+    f.agent.policy.steps = f.agent.policy.researchStepLimit;
+    f.agent.trace = ["pin_quotes", "pin_quotes", "fetch", "fetch"].map((tool, i) => ({
+      tool, step: i === 0 ? 1 : 2, summary: "private", input: { query: "private" },
+    }));
+    f.agent.stats.d6_local_reads = 1;
+    vi.mocked(verifyMemo).mockResolvedValueOnce({
+      pack: { claims: [{ claim_id: "c", proposition: "Test", importance: "core", support_status: "supported",
+        sources: [{ source_id: "S1", display_title: "fixture", support: "supports", verified_span: "Test" }] }],
+        unsupported_claims: [] },
+      counters: { total_evidence_pairs: 1, identity_verified_pairs: 1, span_verified_pairs: 1,
+        support_verdicts: { supports: 1, supports_partially: 0, does_not_support: 0 } },
+      rejected: [],
+    });
+    vi.mocked(chat).mockResolvedValueOnce({ ok: true, http_status: 200, terminal: false, content: "",
+      finish_reason: "tool_calls", prompt_tokens: 0, completion_tokens: 0, tool_calls: [{
+        id: "one", name: "report_block_coverage",
+        arguments: JSON.stringify({ results: [{ block_index: 0, coverage: "covered" }] }),
+      }] });
+    const out = await finishD4Evaluation(f);
+    expect(out.answer_markdown).toBe(text);
+    expect(out.external_audit.status).toBe("incomplete");
+    expect(out.telemetry.research_experiment.d6).toMatchObject({
+      submission_at_limit: true, pin_only_turns: 1, pin_with_other_turns: 1, multi_read_turns: 1,
+      evidence_check: "partial", request_check: "ok", same_turn_reads: 1, coverage_passes: [{ pass: "initial", rejected: 1, reasons: { missing_finding: 1 } }],
+    });
+    expect(JSON.stringify(out.telemetry.research_experiment.d6)).not.toContain("private");
+    expect(out.telemetry.repair_cycles).toBe(0);
   });
 
   it("distinguishes an unavailable provider from a negative finding", async () => {

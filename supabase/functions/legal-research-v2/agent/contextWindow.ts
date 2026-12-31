@@ -18,7 +18,7 @@ import type { AcquisitionLedger } from "../tools/acquisitionLedger.ts";
 import type { Intake } from "../types.ts";
 import { documentProgress } from "../evidence/documentTools.ts";
 import { QUOTE_LIMITS } from "../evidence/quotable.ts";
-import { autonomousResearch, efficientD4 } from "./autonomy.ts";
+import { autonomousResearch, compactPilot, efficientD4 } from "./autonomy.ts";
 import type { StopPolicy } from "./stopPolicy.ts";
 
 export const CONTEXT = {
@@ -110,7 +110,7 @@ export function compactAgentMessages(messages: ChatMessage[], keepLatestTurn = f
     .filter((i) => i >= 0);
   const keep = new Set(toolPositions.slice(-CONTEXT.KEEP_RECENT_TOOL_MESSAGES));
   if (keepLatestTurn) {
-    // A mixed D5 batch may be longer than the usual four responses. Every
+    // A mixed pilot batch may be longer than the usual four responses. Every
     // result must be shown once before a digest can replace it.
     for (let i = messages.length - 1; i >= 0 && messages[i].role !== "assistant"; i--) {
       if (messages[i].role === "tool") keep.add(i);
@@ -239,7 +239,7 @@ export function buildResearchStateMessage(input: {
   const pins = new Set(autonomous ? store.pinnedQuoteIds() : []);
   if (pins.size) parts.push("קטעים שבחרת לשמור בהקשר — " + [...pins].join(", "));
   const active = intake.agent_direct_provider?.provider === "anthropic" ? undefined : input.visibleMessages;
-  const d5 = lean && intake.research_variant === "d5" ? input.d5Catalog : undefined;
+  const d5 = lean && compactPilot(intake) ? input.d5Catalog : undefined;
   const visible = active ? visibleQuotes(active, store, !!d5) : new Set<string>();
   if (d5) {
     const catalog = d5(store, visible);

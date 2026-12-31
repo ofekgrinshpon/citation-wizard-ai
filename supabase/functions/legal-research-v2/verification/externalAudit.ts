@@ -8,7 +8,8 @@ import type { EvidenceStore } from "../evidence/evidenceStore.ts";
 import type { AgentRunResult } from "../agent/researchAgent.ts";
 import type { UsageLedger } from "../shared/model.ts";
 import { ORDINARY_RESEARCH_SETTINGS } from "../shared/ordinaryResearchPolicy.ts";
-import { autonomousResearch, efficientD4 } from "../agent/autonomy.ts";
+import type { D6CoveragePass } from "./d6Coverage.ts";
+import { autonomousResearch, compactPilot, efficientD4 } from "../agent/autonomy.ts";
 import { auditFinalAnswer } from "../beta/finalAnswerAudit.ts";
 import { gateAnswerBlocks, checkAnswerBlockCoverage, reviewVerifiedBlocks, wordCount } from "../drafting/draft.ts";
 import { verifyMemo, type ExpectedIdentity } from "./verify.ts";
@@ -16,7 +17,7 @@ import { assessTemporalValidity, applyTemporalGate } from "./temporalValidity.ts
 import { annotateProvenance, assessPrimaryGap } from "./primaryProvenance.ts";
 
 export function assertD4Scope(intake: Intake, chunked: boolean | undefined, hasJob: boolean, hasUploads: boolean) {
-  if ((intake.research_variant !== "d4" && intake.research_variant !== "d4_fast" && intake.research_variant !== "d5") ||
+  if ((intake.research_variant !== "d4" && intake.research_variant !== "d4_fast" && !compactPilot(intake)) ||
       intake.d4_chat !== undefined || !chunked || hasJob || hasUploads ||
       !autonomousResearch(intake) || intake.output_mode !== "answer" ||
       intake.agent_model !== ORDINARY_RESEARCH_SETTINGS.agent_model ||
@@ -41,9 +42,9 @@ interface Input {
 
 // The shadow gate can narrow or reject its private copy only. Keep paragraph
 // indices so a reviewer can check each decision against the actual answer.
-async function checkEvidence(input: Input, copy: ResearchMemo) {
+async function checkEvidence(input: Input, copy: ResearchMemo, passes?: D6CoveragePass[]) {
   const { store, expected, model, usage } = input;
-  const application = input.intake.research_variant === "d5" ? { d5Question: input.intake.question } : {};
+  const application = compactPilot(input.intake) ? { d5Question: input.intake.question } : {};
   const check = await verifyMemo({ memo: copy, allowJoint: true, store, expected, model, usage, ...application });
   const validity = await assessTemporalValidity({ pack: check.pack, store, model, usage });
   const gated = applyTemporalGate(check.pack, validity.assessments);
@@ -52,7 +53,10 @@ async function checkEvidence(input: Input, copy: ResearchMemo) {
   const review = await reviewVerifiedBlocks({
     original: gateAnswerBlocks(blocks, pack, copy.claims.map(c => c.claim_id)),
     pack, reviewBases: check.review_bases,
-    check: gate => checkAnswerBlockCoverage({ gate, pack, model, usage, ...application }),
+    check: gate => checkAnswerBlockCoverage({
+      gate, pack, model, usage, ...application,
+      ...(passes ? { d6Coverage: (event: D6CoveragePass) => passes.push(event) } : {}),
+    }),
   });
   const report = {
     status: review.error || check.rejected.some(r => r.reason === "verifier_unavailable") ||
@@ -82,6 +86,29 @@ function counts(usage: UsageLedger) {
   return { model_calls, prompt_tokens, completion_tokens };
 }
 
+// Count requested tools, including failures. Only the author's own trace
+// determines whether a pin took up an entire turn. No text or tool names leave here.
+function authorChoices(agent: AgentRunResult) {
+  const turns = new Map<number, { pins: number; reads: number; total: number }>();
+  for (const t of agent.trace ?? []) {
+    const n = turns.get(t.step) ?? { pins: 0, reads: 0, total: 0 };
+    n.total++;
+    if (t.tool === "pin_quotes") n.pins++;
+    if (t.tool === "fetch") n.reads++;
+    turns.set(t.step, n);
+  }
+  const all = [...turns.values()];
+  return {
+    submission_at_limit: agent.policy.researchExhausted(),
+    pin_only_turns: all.filter(t => t.pins === t.total).length,
+    pin_with_other_turns: all.filter(t => t.pins && t.total > t.pins).length,
+    multi_read_turns: all.filter(t => t.reads > 1).length,
+    same_turn_reads: agent.stats.d6_local_reads ?? 0,
+    same_turn_reads_with_new_quote: agent.stats.d6_local_reads_new_quote ?? 0,
+    unresolved_turn_reads: agent.stats.d6_unresolved_reads ?? 0,
+  };
+}
+
 async function observe(input: Input) {
   const { agent, intake, store, model, usage, started, submittedAt } = input;
   const memo = agent.memo;
@@ -96,7 +123,8 @@ async function observe(input: Input) {
   const auditStart = Date.now();
   // Evidence checks are ordered internally. Request coverage only needs
   // frozen text and the question. Settle both even on a partial failure.
-  const evidenceTask = () => checkEvidence(input, structuredClone(memo)).catch(() => null);
+  const passes: D6CoveragePass[] | undefined = intake.research_variant === "d6" ? [] : undefined;
+  const evidenceTask = () => checkEvidence(input, structuredClone(memo), passes).catch(() => null);
   const coverageTask = () => auditFinalAnswer({
     question: intake.question,
     requirements: [...(intake.task_plan?.requirements ?? []), ...(intake.audit_clarifications ?? []),
@@ -115,7 +143,13 @@ async function observe(input: Input) {
   // Aggregate numeric counters only, no raw traces or model-supplied names.
   const diagnostics = {
     parallel_audit: parallel,
-    ...(intake.research_variant === "d5" ? {
+    ...(passes ? { d6: {
+      ...authorChoices(agent),
+      evidence_check: evidence?.status ?? "unavailable",
+      request_check: coverage?.status ?? "unavailable",
+      coverage_passes: passes,
+    } } : {}),
+    ...(compactPilot(intake) ? {
       overlapping_search_pairs: agent.stats.overlapping_search_pairs,
       merged_search_pairs: agent.stats.merged_search_pairs,
       interrupted_search_pairs: agent.stats.interrupted_search_pairs,
@@ -169,7 +203,7 @@ async function observe(input: Input) {
 export async function finishD4Evaluation(input: Input) {
   if (input.intake.d4_chat !== undefined ||
       (input.intake.research_variant !== "d4" && input.intake.research_variant !== "d4_fast" &&
-        input.intake.research_variant !== "d5")) {
+        !compactPilot(input.intake))) {
     throw new Error("invalid_d4_scope");
   }
   return (await observe(input)).result;
