@@ -1,0 +1,223 @@
+.rl-signup {
+  padding-block: 20px;
+  color: #162e42;
+}
+
+.rl-signup>.max-w-md>.mb-6 {
+  margin-bottom: 18px;
+}
+
+.rl-signup .mb-3.flex {
+  margin-bottom: 6px;
+}
+
+.rl-signup h1 {
+  font-family: Heebo,Arial,sans-serif;
+  font-weight: 700;
+  font-size: 26px;
+  line-height: 34px;
+  letter-spacing: -.45px;
+}
+
+.rl-signup .rl-benefit {
+  font-size: 16px;
+  line-height: 24px;
+  color: #006d65;
+  font-weight: 600;
+  margin-top: 3px;
+}
+
+.rl-signup .bg-card {
+  padding: 20px;
+  border: 1px solid #d2e0e8;
+  border-radius: 18px;
+  box-shadow: 0 8px 32px rgba(26,68,103,.07);
+}
+
+.rl-notice {
+  font-size: 13px;
+  line-height: 19px;
+  color: #3f5367;
+}
+
+.rl-notice p+p {
+  margin-top: 5px;
+}
+
+.rl-signup a {
+  color: #075e91;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.rl-consent {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  margin-top: 15px;
+  margin-bottom: 16px;
+  font-size: 14px;
+  line-height: 21px;
+  font-weight: 500;
+  color: #112e45;
+  padding: 10px 12px;
+  border: 1px solid #c9dbe8;
+  border-radius: 10px;
+  background: #f0f7fb;
+  cursor: pointer;
+}
+
+.rl-consent input[type=checkbox] {
+  height: 20px;
+  width: 20px;
+  flex-shrink: 0;
+  accent-color: #02685f;
+  cursor: pointer;
+  background: white;
+}
+
+.rl-consent.rl-invalid {
+  background: #fff6f5;
+  border-color: #b02b25;
+  margin-bottom: 6px;
+}
+
+.rl-consent:focus-within {
+  outline: 2px solid #156e9f;
+  outline-offset: 2px;
+}
+
+.rl-signup [role=alert] {
+  font-weight: 500;
+  font-size: 13px;
+  line-height: 18px;
+  color: #a11f1b;
+  margin: 6px 0 12px;
+}
+
+.rl-signup .rl-google,
+.rl-signup .rl-email {
+  width: 100%;
+  min-height: 48px;
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  line-height: 20px;
+  font-weight: 500;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.rl-signup .rl-google {
+  color: #1f1f1f;
+  background: #fff;
+  border: 1px solid #747775;
+  font-family: "Google Sans",Heebo,sans-serif;
+}
+
+.rl-google svg {
+  width: 20px;
+  height: 20px;
+}
+
+.rl-signup .rl-email {
+  background: #075e78;
+  color: #fff;
+  margin-top: 10px;
+  font-family: Heebo,Arial,sans-serif;
+  font-size: 15px;
+  position: relative;
+}
+
+.rl-email svg:last-child {
+  position: absolute;
+  left: 14px;
+  top: 16px;
+}
+
+.rl-email[aria-expanded=true] svg:last-child {
+  transform: rotate(180deg);
+}
+
+.rl-signup .rl-google:hover {
+  background: #f5f8fb;
+}
+
+.rl-signup .rl-email:hover {
+  background: #064b62;
+}
+
+.rl-signup .rl-email:disabled,
+.rl-signup .rl-google:disabled {
+  cursor: wait;
+  opacity: .64;
+}
+
+.rl-signup button:focus-visible,
+.rl-signup a:focus-visible {
+  outline: 3px solid #2185bb;
+  outline-offset: 3px;
+}
+
+.rl-signup .mt-3.text-center button {
+  color: #405c6e;
+  font-size: 14px;
+  line-height: 22px;
+  min-height: 36px;
+}
+
+.rl-signup .mt-3.text-center button strong {
+  color: #075e91;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-weight: 600;
+}
+
+.rl-signup .bg-card {
+  padding-bottom: 13px;
+}
+
+.rl-signup [id=signup-email-panel] form {
+  margin-top: 16px;
+}
+
+.rl-signup form input {
+  font-size: 16px;
+}
+
+.rl-signup form label {
+  font-size: 13px;
+}
+
+.rl-signup button[type=submit] {
+  min-height: 46px;
+  background: #00695f !important;
+}
+
+.rl-signup button[type=submit]:disabled {
+  opacity: 1;
+  color: #4a5864;
+  background: #e0e8ee !important;
+}
+
+@media (max-width:420px) {
+  .rl-signup .bg-card {
+    padding: 16px 16px 10px;
+  }
+
+  .rl-consent {
+    font-size: 13px;
+    line-height: 20px;
+    gap: 7px;
+    padding: 10px 8px;
+  }
+}
+
+.rl-email svg {
+  color: white;
+  stroke: #fff;
+}

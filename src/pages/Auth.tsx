@@ -9,6 +9,8 @@ import { signInWithOfficeDialog } from "@/lib/officeAuth";
 import { isCanonicalHost, PUBLIC_SITE_URL, shouldRedirectOAuthToCanonicalHost } from "@/lib/publicUrl";
 import { lovable } from "@/integrations/lovable/index";
 import { toast } from "sonner";
+import { Mail, ChevronDown } from "lucide-react";
+import "./SignupNotice.css";
 import { LEGAL_VERSION } from "@/content/legal/version";
 
 const Auth = () => {
@@ -20,6 +22,13 @@ const Auth = () => {
   const [fullName, setFullName] = useState("");
   const [rememberMe, setRememberMe] = useState(false);
   const [acceptedLegal, setAcceptedLegal] = useState(false);
+  const [emailOpen, setEmailOpen] = useState(false);
+  const [noticeError, setNoticeError] = useState(false);
+  const consent = useRef<HTMLInputElement>(null);
+  const explainConsent = () => {
+    setNoticeError(true);
+    consent.current?.focus();
+  };
   const [loading, setLoading] = useState(false);
   const { signIn, signUp, user, loading: authLoading } = useAuth();
   const { isOfficeAddin } = useOffice();
@@ -80,6 +89,8 @@ const Auth = () => {
     setPassword("");
     setAcceptedLegal(false);
     setVerificationEmail(null);
+    setEmailOpen(!login && !!verificationEmail);
+    setNoticeError(false);
     const next = new URLSearchParams(searchParams);
     next.set("mode", login ? "login" : "signup");
     next.delete("oauth");
@@ -164,7 +175,7 @@ const Auth = () => {
         navigate(target, { replace: true });
       } else {
         if (!acceptedLegal) {
-          toast.error("יש לאשר את תנאי השימוש ומדיניות הפרטיות");
+          explainConsent();
           return;
         }
         const { error } = await signUp(email, password, fullName, visibleReferralCode || undefined, true);
@@ -271,13 +282,18 @@ const Auth = () => {
           </button>
         </div>
       )}
+      {!isLogin && !acceptedLegal && (
+        <button type="button" onClick={explainConsent} className="block w-full text-center text-sm text-primary underline">
+          כדי להירשם, יש לאשר את התנאים למעלה
+        </button>
+      )}
       <button
         type="submit"
         disabled={loading || oauthStarting || (!isLogin && !acceptedLegal)}
         className="w-full py-3 rounded-xl font-semibold text-sm text-primary-foreground transition-all disabled:opacity-50"
         style={{ background: "var(--gradient-primary)" }}
       >
-        {loading ? "מעבד..." : isLogin ? "התחבר/י" : "הירשמ/י"}
+        {loading ? "מעבד..." : isLogin ? "התחבר/י" : "יצירת חשבון בחינם"}
       </button>
     </form>
   );
@@ -289,21 +305,15 @@ const Auth = () => {
   );
 
   return (
-    <div className="min-h-screen bg-background flex flex-col items-center justify-center px-4 relative" style={{ direction: "rtl" }}>
+    <div className={`min-h-screen bg-background flex flex-col items-center justify-center px-4 relative ${isLogin ? "" : "rl-signup"}`} style={{ direction: "rtl" }}>
       <GeometricBackground />
       <div className="w-full max-w-md space-y-4 relative z-10">
         <div className="text-center mb-6">
-          <div className="mb-3 flex justify-center">
-            <ReLexLogo size={48} />
-          </div>
-          <p className="text-muted-foreground text-sm">
-            {isLogin ? "התחברות" : "הרשמה"}
-          </p>
-          {!isLogin && (
-            <p className="mt-2 text-sm font-medium">
-              אפשר להירשם עם Google או באימייל וסיסמה.
-            </p>
-          )}
+          <div className="mb-3 flex justify-center"><ReLexLogo size={isLogin ? 48 : 52} /></div>
+          {isLogin ? <p className="text-muted-foreground text-sm">התחברות</p> : <>
+            <h1>הרשמה ל־ReLex</h1>
+            <p className="rl-benefit">5 אזכורים ראשונים בחינם, ללא מנוי</p>
+          </>}
         </div>
 
         {visibleReferralCode && !isLogin && (
@@ -316,49 +326,39 @@ const Auth = () => {
 
         <div className="bg-card border border-border rounded-xl p-6 shadow-sm">
           {!isLogin && (
-            <p className="mb-4 text-xs leading-5 text-muted-foreground">
-              הפרטים משמשים לפתיחת החשבון ולאימות ההתחברות ועשויים לעבור לספק האימות והאירוח לצורך זה.
-              אין חובה לפי חוק למסור אותם, אבל בלי פרטי האימות לא ניתן לפתוח חשבון. שם מלא בטופס אינו חובה.
-              אם בוחרים ב־Google, נקבל את פרטי הפרופיל ש־Google תשתף לזיהוי החשבון.
-              אפשר לפנות ל־<a href="mailto:privacy@relexlm.com" className="text-primary underline" dir="ltr">privacy@relexlm.com</a>{" "}
-              לעיון או תיקון. לפרטים על מפעיל השירות ופרטיות:{" "}
-              <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-primary underline">מדיניות הפרטיות</a>.
-            </p>
-          )}
-          {!isLogin && (
-            <label className="flex items-start gap-2 cursor-pointer mb-3">
-              <input
-                form="auth-email-form"
-                type="checkbox"
-                checked={acceptedLegal}
-                onChange={(e) => setAcceptedLegal(e.target.checked)}
-                required
-                className="mt-0.5 w-3.5 h-3.5 rounded border-border text-primary focus:ring-primary/20"
-              />
-              <span className="text-xs text-muted-foreground leading-5">
-                קראתי ואני מסכים/ה ל
-                <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">תנאי השימוש</a>
-                {" "}ול
-                <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">מדיניות הפרטיות</a>
-              </span>
-            </label>
-          )}
-          {!isLogin && !acceptedLegal && (
-            <p id="auth-consent-hint" className="my-2 text-xs text-muted-foreground">
-              סמנו את התיבה כדי להירשם. בהרשמה עם Google אין צורך למלא את השדות למטה.
-            </p>
+            <>
+              <div id="signup-notice" className="rl-notice">
+                <p>כדי לפתוח חשבון ולאמת כניסה, ייתכן שנשתף פרטים עם ספקי האימות והאירוח. בהרשמה עם Google נקבל פרטי פרופיל לזיהוי.</p>
+                <p>אין חובה חוקית למסור פרטים. בלי פרטי האימות לא ניתן לפתוח חשבון.</p>
+                <p>זכותכם לעיין במידע ולבקש תיקון. פנו לבעל השליטה במאגר בכתובת{" "}
+                  <a href="mailto:privacy@relexlm.com" dir="ltr">privacy@relexlm.com</a>.
+                </p>
+              </div>
+              <label className={`rl-consent${noticeError ? " rl-invalid" : ""}`}>
+                <input type="checkbox" required ref={consent} form="auth-email-form" checked={acceptedLegal}
+                  aria-invalid={noticeError || undefined}
+                  aria-describedby={noticeError ? "signup-notice auth-consent-hint" : "signup-notice"}
+                  onInvalid={() => setNoticeError(true)}
+                  onChange={e => {
+                    setAcceptedLegal(e.target.checked);
+                    setNoticeError(false);
+                  }} />
+                <span>קראתי והסכמתי ל<a href="/terms" target="_blank" rel="noopener noreferrer">תנאי השימוש</a>{" "}
+                  ול<a href="/privacy" target="_blank" rel="noopener noreferrer">מדיניות הפרטיות</a></span>
+              </label>
+              {noticeError && <p id="auth-consent-hint" role="alert">כדי להירשם יש לאשר את התנאים ואת מדיניות הפרטיות.</p>}
+            </>
           )}
           {isLogin && emailForm}
           {isLogin && divider}
           <button
             type="button"
             disabled={oauthStarting || loading}
-            aria-disabled={(!isLogin && !acceptedLegal) || undefined}
-            aria-describedby={!isLogin && !acceptedLegal ? "auth-consent-hint" : undefined}
+            aria-describedby={!isLogin && noticeError ? "auth-consent-hint" : undefined}
             onClick={async () => {
               if (oauthInFlight.current) return;
               if (!isLogin && !acceptedLegal) {
-                toast.error("יש לאשר את תנאי השימוש ומדיניות הפרטיות");
+                explainConsent();
                 return;
               }
               if (!isLogin) {
@@ -408,24 +408,27 @@ const Auth = () => {
                 }
               }
             }}
-            className="w-full py-2.5 rounded-xl font-semibold text-sm border border-border hover:bg-muted transition-all flex items-center justify-center gap-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            className={isLogin ? "w-full py-2.5 rounded-xl font-semibold text-sm border border-border hover:bg-muted transition-all flex items-center justify-center gap-2" : "rl-google"}
           >
             <svg className="w-4 h-4" viewBox="0 0 24 24"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 01-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z" fill="#4285F4"/><path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/><path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/><path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/></svg>
-            התחברו עם Google
+            <span>{isLogin ? "התחברו עם Google" : "הרשמה עם Google"}</span>
           </button>
-          {!isLogin && divider}
-          {!isLogin && emailForm}
+          {!isLogin && <>
+            <button type="button" aria-expanded={emailOpen} aria-controls="signup-email-panel"
+              className="rl-email" disabled={oauthStarting || loading}
+              onClick={() => setEmailOpen(open => !open)}>
+              <Mail size={18} aria-hidden="true" />
+              <span>הרשמה באימייל</span>
+              <ChevronDown size={16} aria-hidden="true" />
+            </button>
+            <div hidden={!emailOpen} id="signup-email-panel">{emailOpen && emailForm}</div>
+          </>}
 
           <div className="mt-3 text-center">
             <button type="button" disabled={loading || oauthStarting} onClick={() => changeMode(!isLogin)} className="text-xs text-primary hover:underline">
-              {isLogin ? "אין לך חשבון? הירשמ/י" : "יש לך חשבון? התחבר/י"}
+              {isLogin ? "אין לך חשבון? הירשמ/י" : <>יש לך חשבון? <strong>להתחברות</strong></>}
             </button>
           </div>
-          {!isLogin && (
-            <p className="text-xs text-muted-foreground text-center mt-2">
-              התנסות בחינם לפי המכסה בחשבון. חבילות ההמשך בתשלום חד־פעמי, ללא מנוי.
-            </p>
-          )}
         </div>
 
         <div className="text-center">

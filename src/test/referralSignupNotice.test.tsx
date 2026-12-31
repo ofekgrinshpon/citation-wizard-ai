@@ -51,25 +51,31 @@ it("starts at the top after a scrolled landing page and preserves the mode on re
 it("shows both signup methods without storage and keeps the consent requirement", () => {
   vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw Error("storage unavailable"); });
   open("/auth?mode=signup");
-  const google = screen.getByRole("button", {name: /התחברו עם Google/});
+  const google = screen.getByRole("button", {name: /הרשמה עם Google/});
+  expect(screen.queryByLabelText("אימייל")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "הרשמה באימייל" }));
   const email = screen.getByLabelText("אימייל");
   expect(google.compareDocumentPosition(email) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(google).toHaveAttribute("aria-disabled", "true");
-  expect(screen.getByRole("button", { name: "הירשמ/י" })).toBeDisabled();
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
+  expect(screen.getByRole("checkbox")).toBeRequired();
+  expect(screen.getByRole("button", { name: "יצירת חשבון בחינם" })).toBeDisabled();
   expect(screen.getByLabelText(/שם מלא/)).not.toBeRequired();
   expect(screen.getByLabelText(/לפחות 6 תווים/)).toHaveAttribute("minlength", "6");
   expect(screen.queryByText(/מותנית במנוי/)).toBeNull();
   fireEvent.click(google);
+  expect(screen.getByRole("alert")).toBeVisible();
+  expect(screen.getByRole("checkbox")).toHaveFocus();
   expect(oauth).not.toHaveBeenCalled();
   fireEvent.submit(email.closest("form")!);
   expect(signUp).not.toHaveBeenCalled();
 });
 
 function submitSignup() {
+  fireEvent.click(screen.getByRole("button", { name: "הרשמה באימייל" }));
   fireEvent.change(screen.getByLabelText("אימייל"), {target:{value:"test@example.invalid"}});
   fireEvent.change(screen.getByLabelText(/לפחות 6 תווים/), {target:{value:"sample"}});
   fireEvent.click(screen.getByRole("checkbox"));
-  fireEvent.click(screen.getByRole("button", {name:"הירשמ/י"}));
+  fireEvent.click(screen.getByRole("button", {name:"יצירת חשבון בחינם"}));
 }
 
 it("shows an email verification screen and clears password and consent before a new signup", async () => {
@@ -97,7 +103,7 @@ it("keeps the form available after an unsuccessful signup", async () => {
   signUp.mockResolvedValueOnce({error:new Error("rejected")});
   open("/auth?mode=signup");
   submitSignup();
-  await waitFor(() => expect(screen.getByRole("button", {name:"הירשמ/י"})).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", {name:"יצירת חשבון בחינם"})).toBeEnabled());
   expect(signUp).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("status")).toBeNull();
 });
@@ -106,13 +112,13 @@ it("explains the email-only invitation bonus before activation without disabling
   open("/auth?mode=signup&ref=abcd2345");
   expect(screen.getByText(/כדי לקבל את בונוס ההזמנה, יש להירשם עם אימייל וסיסמה, לא דרך Google/)).toBeTruthy();
   expect(screen.getByText("ABCD2345")).toBeTruthy();
-  expect((screen.getByRole("button", { name: /התחברו עם Google/ }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole("button", { name: /הרשמה עם Google/ }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 it.each(["/auth?mode=signup", "/auth?mode=login&ref=ABCD2345"])("does not show or prepare the signup bonus for %s", url => {
   open(url);
   expect(screen.queryByText(/כדי לקבל את בונוס ההזמנה/)).toBeNull();
-  expect(screen.getByRole("button", { name: /התחברו עם Google/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: url.includes("login") ? /התחברו עם Google/ : /הרשמה עם Google/ })).toBeTruthy();
   expect(rpc).not.toHaveBeenCalled();
 });
 
@@ -122,7 +128,7 @@ it("prepares the opaque intent before invited Google signup with the existing le
   });
   open("/auth?mode=signup&ref=abcd2345");
   expect(await screen.findByText(/אפשר להירשם עם אימייל וסיסמה או עם Google/)).toBeTruthy();
-  const button = screen.getByRole("button", { name: /התחברו עם Google/ });
+  const button = screen.getByRole("button", { name: /הרשמה עם Google/ });
   fireEvent.click(button);
   expect(oauth).not.toHaveBeenCalled();
   expect(rpc.mock.calls).toEqual([["get_google_referral_enabled", undefined]]);
@@ -146,7 +152,7 @@ it("carries the explicit signup code when arriving from the canonical preview ha
 it("silently keeps OAuth working when invitation minting is disabled during rollout", async () => {
   open("/auth?mode=signup&ref=abcd2345");
   fireEvent.click(screen.getByRole("checkbox"));
-  fireEvent.click(screen.getByRole("button", { name: /התחברו עם Google/ }));
+  fireEvent.click(screen.getByRole("button", { name: /הרשמה עם Google/ }));
   await waitFor(() => expect(oauth).toHaveBeenCalledTimes(1));
   expect(rpc).toHaveBeenCalledWith("begin_google_referral_intent", { _referral_code: "ABCD2345" });
   expect(info).not.toHaveBeenCalled();
@@ -156,4 +162,60 @@ it("starts ordinary Google sign-in without a feature or mint request", async () 
   fireEvent.click(screen.getByRole("button", { name: /התחברו עם Google/ }));
   await waitFor(() => expect(oauth).toHaveBeenCalledTimes(1));
   expect(rpc).not.toHaveBeenCalled();
+});
+
+it("keeps the privacy notice and consent visible before both signup routes", () => {
+  open("/auth?mode=signup");
+  const notice = document.getElementById("signup-notice")!;
+  expect(notice).toBeVisible();
+  expect(notice).toHaveTextContent("פנו לבעל השליטה במאגר בכתובת privacy@relexlm.com.");
+  for (const phrase of ["אין חובה חוקית", "בלי פרטי האימות לא ניתן לפתוח חשבון", "האימות והאירוח", "Google", "לעיין", "תיקון"]) {
+    expect(notice).toHaveTextContent(phrase);
+  }
+  expect(screen.getByRole("link", { name: "privacy@relexlm.com" })).toHaveAttribute("href", "mailto:privacy@relexlm.com");
+  expect(screen.getByRole("link", { name: "תנאי השימוש" })).toHaveAttribute("href", "/terms");
+  expect(screen.getByRole("link", { name: "מדיניות הפרטיות" })).toHaveAttribute("href", "/privacy");
+  const check = screen.getByRole("checkbox");
+  expect(notice.compareDocumentPosition(check) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  for (const name of ["הרשמה באימייל", "הרשמה עם Google"]) {
+    const button = screen.getByRole("button", { name });
+    expect(check.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+});
+
+it("retains the typed address when toggling the form and helps find missing consent", () => {
+  open("/auth?mode=signup");
+  const mail = screen.getByRole("button", { name: "הרשמה באימייל" });
+  expect(mail).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(mail);
+  expect(mail).toHaveAttribute("aria-expanded", "true");
+  const checkbox = screen.getByRole("checkbox");
+  expect(checkbox).not.toBeChecked();
+  fireEvent.change(screen.getByLabelText("אימייל"), { target: { value: "draft@example.invalid" } });
+  fireEvent.click(mail);
+  fireEvent.click(mail);
+  expect(screen.getByLabelText("אימייל")).toHaveValue("draft@example.invalid");
+  fireEvent.click(screen.getByRole("button", { name: /יש לאשר את התנאים למעלה/ }));
+  expect(checkbox).toHaveFocus();
+  expect(checkbox).not.toBeChecked();
+  fireEvent.click(checkbox);
+  expect(screen.queryByRole("button", { name: /יש לאשר את התנאים למעלה/ })).toBeNull();
+  expect(signUp).not.toHaveBeenCalled();
+  expect(oauth).not.toHaveBeenCalled();
+});
+
+it("consent can be revoked after revealing email", () => {
+  open("/auth?mode=signup");
+  const checkbox = screen.getByRole("checkbox");
+  fireEvent.click(checkbox);
+  fireEvent.click(screen.getByRole("button", { name: "הרשמה באימייל" }));
+  fireEvent.click(checkbox);
+  expect(screen.getByRole("button", { name: "יצירת חשבון בחינם" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "הרשמה עם Google" }));
+  expect(oauth).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toBeVisible();
+  fireEvent.click(checkbox);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(oauth).not.toHaveBeenCalled();
+  expect(signUp).not.toHaveBeenCalled();
 });
