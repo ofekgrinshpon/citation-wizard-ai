@@ -86,7 +86,7 @@ describe("D4 external validation", () => {
     expect(result.telemetry.research_experiment.author_ms).toBe(2000);
   });
 
-  it.each(["d4", "d4_fast", "d5", "d6"] as const)("only overlaps independent checks on efficient arms (%s)", async variant => {
+  it.each(["d4", "d4_fast", "d5", "d6", "d7"] as const)("only overlaps independent checks on efficient arms (%s)", async variant => {
     const f = fixture();
     f.intake.research_variant = variant;
     let rejectEvidence!: (reason: Error) => void;
@@ -100,14 +100,18 @@ describe("D4 external validation", () => {
     expect(result.external_audit.coverage?.status).toBe("ok");
     expect(result.answer_markdown).toBe(text);
     expect(result.telemetry.research_experiment.parallel_audit).toBe(variant !== "d4");
-    expect(vi.mocked(verifyMemo).mock.calls[0][0].d5Question).toBe((variant === "d5" || variant === "d6") ? f.intake.question : undefined);
-    expect("overlapping_search_pairs" in result.telemetry.research_experiment).toBe(variant === "d5" || variant === "d6");
-    expect("d6" in result.telemetry.research_experiment).toBe(variant === "d6");
+    expect(vi.mocked(verifyMemo).mock.calls[0][0].d5Question).toBe((variant === "d5" || variant === "d6" || variant === "d7") ? f.intake.question : undefined);
+    expect("overlapping_search_pairs" in result.telemetry.research_experiment).toBe(variant === "d5" || variant === "d6" || variant === "d7");
+    expect("d6" in result.telemetry.research_experiment).toBe(variant === "d6" || variant === "d7");
+    expect("d7" in result.telemetry.research_experiment).toBe(variant === "d7");
   });
 
-  it("observes failed D6 coverage on the frozen copy, with aggregate choices only", async () => {
+  it.each(["d6", "d7"] as const)("observes failed %s coverage on the frozen copy, with aggregate choices only", async variant => {
     const f = fixture();
-    f.intake.research_variant = "d6";
+    f.intake.research_variant = variant;
+    f.agent.stats.d7_bundled_pins = 3;
+    f.agent.stats.d7_repeat_quotes = 8;
+    f.agent.stats.d7_section_misses = 2;
     f.agent.policy.steps = f.agent.policy.researchStepLimit;
     f.agent.trace = ["pin_quotes", "pin_quotes", "fetch", "fetch"].map((tool, i) => ({
       tool, step: i === 0 ? 1 : 2, summary: "private", input: { query: "private" },
@@ -133,7 +137,11 @@ describe("D4 external validation", () => {
       submission_at_limit: true, pin_only_turns: 1, pin_with_other_turns: 1, multi_read_turns: 1,
       evidence_check: "partial", request_check: "ok", same_turn_reads: 1, coverage_passes: [{ pass: "initial", rejected: 1, reasons: { missing_finding: 1 } }],
     });
-    expect(JSON.stringify(out.telemetry.research_experiment.d6)).not.toContain("private");
+    expect(JSON.stringify(out.telemetry.research_experiment)).not.toContain("private");
+    if (variant === "d7") expect(out.telemetry.research_experiment.d7).toMatchObject({
+      bundled_pin_updates: 3, rejected_pin_updates: 0, reads_only_known_quotes: 8, section_misses: 2,
+    });
+    else expect(out.telemetry.research_experiment.d7).toBeUndefined();
     expect(out.telemetry.repair_cycles).toBe(0);
   });
 

@@ -25,7 +25,7 @@ const call = (id: string, name: string, args: object): ChatToolCall => ({ id, na
 
 // Only the model and database are simulated. The agent, lookup, section reader,
 // quote store, compaction, budget ledger and checkpoint path are real.
-async function replay(mode: "single" | "wait" | "linked", restart = false, variant: "d5" | "d6" = "d6") {
+async function replay(mode: "single" | "wait" | "linked", restart = false, variant: "d5" | "d6" | "d7" = "d6") {
   resetResultIds();
   const net = vi.fn(() => { throw new Error("unexpected network"); });
   vi.stubGlobal("fetch", net);
@@ -60,8 +60,8 @@ async function replay(mode: "single" | "wait" | "linked", restart = false, varia
   let steps = 0, bytes = 0;
   vi.mocked(chat).mockImplementation(async ({ messages, toolChoice, tools, replayReasoning }) => {
     const fields = tools!.find(t => t.name === "fetch")!.parameters.properties!;
-    expect(Object.keys(fields).includes("same_turn_result")).toBe(variant === "d6");
-    expect(messages[0].content.includes("same_turn_result")).toBe(variant === "d6");
+    expect(Object.keys(fields).includes("same_turn_result")).toBe(variant !== "d5");
+    expect(messages[0].content.includes("same_turn_result")).toBe(variant !== "d5");
     const input = toResponsesInput(messages, replayReasoning);
     const specs = tools!.map(({ name, description, parameters }) => ({ type: "function", name, description, parameters, strict: false }));
     bytes += new TextEncoder().encode(JSON.stringify({ input, tools: specs })).length;
@@ -125,6 +125,7 @@ async function replay(mode: "single" | "wait" | "linked", restart = false, varia
   expect(load.mock.calls).toEqual(docs.map(d => [d.id]));
   expect(find).toHaveBeenCalledTimes(1);
   expect(net).not.toHaveBeenCalled();
+  if (variant === "d7") expect(result.stats.d7_section_misses).toBe(1);
   return { steps, bytes, memo: result.memo, quotes: store.servedQuotes() };
 }
 
@@ -142,4 +143,16 @@ it("allows single, grouped and same-turn reads with identical evidence, includin
     expect(alternative.quotes).toEqual(linked.quotes);
   }
   expect(await replay("linked", true)).toEqual(linked);
+});
+
+// A short run may give its new tools little opportunity to repay their schema
+// overhead. Keep that case in the measurements even if D7 is larger.
+it("keeps full passages, the missing section and linked reads in short D7 runs after a restart", async () => {
+  const control = await replay("linked");
+  const d7 = await replay("linked", false, "d7");
+  expect(d7.memo).toEqual(control.memo);
+  expect(d7.quotes).toEqual(control.quotes);
+  expect(d7.steps).toBe(control.steps);
+  expect(await replay("linked", true, "d7")).toEqual(d7);
+  console.info("D7 short fixture bytes", { d6: control.bytes, d7: d7.bytes });
 });
