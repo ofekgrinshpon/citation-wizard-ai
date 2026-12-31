@@ -63,8 +63,9 @@ import {
   serializeAgentState,
 } from "./agent/researchAgent.ts";
 import { auditFinalAnswer, improvesFinalAnswer, type FinalAnswerAudit } from "./beta/finalAnswerAudit.ts";
-import { assertD4Scope, finishD4Evaluation } from "./verification/externalAudit.ts";
-import { autonomousResearch } from "./agent/autonomy.ts";
+import { assertD4Scope, finishD4Chat, finishD4Evaluation } from "./verification/externalAudit.ts";
+import { independentAuthor, autonomousResearch } from "./agent/autonomy.ts";
+import { assertD4ChatScope, enrollD4Chat } from "./beta/d4Pilot.ts";
 import { buildCorrectionMessage, correctionBlocker, correctionWindow, usesAnswerReview, type BlockFeedback, type DeliveryChecks } from "./agent/answerCorrection.ts";
 import { buildCoverageRepairMessage, buildRepairMessage } from "./agent/prompt.ts";
 import { verifyMemo, type ExpectedIdentity } from "./verification/verify.ts";
@@ -329,7 +330,11 @@ async function runPipeline(
   | { ok: true; paused: true; run_id: string; resume: ResumeState; awaiting_user?: AskUserRequest }
 > {
   const resume = opts.resume ?? null;
-  if (intake.research_variant === "d4") {
+  const auditOnly = intake.d4_chat !== undefined ||
+    (intake.research_variant !== undefined && independentAuthor(intake));
+  if (intake.d4_chat !== undefined) {
+    assertD4ChatScope(intake, opts.chunked, opts.job, !!resume?.pending_attachments?.length);
+  } else if (auditOnly) {
     assertD4Scope(intake, opts.chunked, !!opts.job, !!resume?.pending_attachments?.length);
   }
   const invocationStart = Date.now();
@@ -553,7 +558,7 @@ async function runPipeline(
       usage: freezeForCheckpoint(usage),
       started_at: started,
       timing: timer.toJSON(),
-      paused_at: intake.research_variant === "d4" ? submittedAt : Date.now(),
+      paused_at: auditOnly ? submittedAt : Date.now(),
       pause_kind: "checkpoint",
       pipeline_phase: "memo_ready",
       pipeline_phase_version: MEMO_READY_VERSION,
@@ -567,13 +572,17 @@ async function runPipeline(
     statutes: intake.statute_obligations.map((s) => ({ statute: s.statute, section: s.section })),
   };
 
-  if (intake.research_variant === "d4") {
-    // No feedback, revision, citation rewriting or public delivery in this arm.
-    assertD4Scope(intake, opts.chunked, !!opts.job, !!resume?.pending_attachments?.length);
-    return finishD4Evaluation({
+  if (auditOnly) {
+    const submission = {
       intake, agent, store, expected, started, submittedAt, chunkIndex: chunk_index,
-      model: models.verifier, usage, recovered: memoReady,
-    });
+      model: models.verifier, usage, recovered: memoReady, turns: timer.turns,
+    };
+    if (intake.d4_chat) {
+      assertD4ChatScope(intake, opts.chunked, opts.job, !!resume?.pending_attachments?.length);
+      return finishD4Chat(submission);
+    }
+    assertD4Scope(intake, opts.chunked, !!opts.job, !!resume?.pending_attachments?.length);
+    return finishD4Evaluation(submission);
   }
 
   // Same policy for interactive answers and internal evaluations. Source packs,
@@ -1778,13 +1787,15 @@ async function driveRunInner(
             run_id: intake.run_id,
             output_mode: "answer",
             clarification: out.awaiting_user,
+            ...(intake.d4_chat ? { text_only_research: true } : {}),
             clarification_id: clarificationId,
           },
         }).eq("id", job.id).in("status", ["running", "queued"]);
         await postAssistantMessage(admin, job.id, {
           kind: "clarification",
           content: clarificationMessageText(out.awaiting_user),
-          metadata: { run_id: intake.run_id, clarification_id: clarificationId, options: out.awaiting_user.options ?? [], ask_user: true },
+          metadata: { run_id: intake.run_id, clarification_id: clarificationId, options: out.awaiting_user.options ?? [], ask_user: true,
+            ...(intake.d4_chat ? { text_only_research: true } : {}) },
         });
       }
       return;
@@ -2098,10 +2109,11 @@ async function handleRequest(req: Request): Promise<Response> {
   // All comparison arms share a single fixed gateway configuration.
   // Reject overrides, attachments, public requests and attempts to switch a
   // saved run. Normal launches and all resumes omit research_variant.
+  if (body.d4_chat !== undefined) return json({ error: "server_policy_only" }, 403);
   const variant = body.research_variant;
   if (variant !== undefined) {
     if (!isSmoke) return json({ error: "internal_evaluation_required" }, 403);
-    if ((variant !== "d3" && variant !== "d4" && variant !== "control") || body.background !== true ||
+    if ((variant !== "d3" && variant !== "d4" && variant !== "d4_fast" && variant !== "control") || body.background !== true ||
       typeof body.question !== "string" || localCorpusOnly(question) || restrictsExternalSearch(question) ||
       Object.keys(body).some(k => !["question", "background", "research_variant", "label"].includes(k))) {
       return json({ error: "invalid_research_experiment" }, 400);
@@ -2241,6 +2253,17 @@ async function handleRequest(req: Request): Promise<Response> {
       now: Date.now(),
     });
     if (!decision.ok) return json({ error: decision.error }, decision.status);
+    if (decision.agent_state.intake?.d4_chat !== undefined) {
+      // Check the normalized reply, including persisted uploads and narrowed search
+      // permissions, BEFORE claiming a pause. Never resume privileged research on these.
+      try {
+        assertD4ChatScope(decision.agent_state.intake, true, decision.agent_state.job,
+          !!decision.agent_state.resume?.pending_attachments?.length);
+      } catch {
+        return json({ error: "d4_chat_reply_outside_scope",
+          message: "בפיילוט אפשר להשיב להבהרה בטקסט בלבד. לבדיקת קבצים או לשינוי הרשאות החיפוש יש לפתוח שיחה חדשה." }, 409);
+      }
+    }
     if (directReply && directProviderConfigError(decision.agent_state.intake.agent_direct_provider!,
       decision.agent_state.intake.agent_model ?? "", decision.agent_state.intake.agent_reasoning_effort)) {
       return json({ error: "invalid_direct_provider" }, 409);
@@ -2580,6 +2603,11 @@ async function handleRequest(req: Request): Promise<Response> {
       credit_request_id: creditRequestId,
       operation_id: lockOperationId,
     };
+    // Never opt a customer, a legacy request or a conversation with files into this preview.
+    if (cr.admin === true && pilot && triggerMessageId && conv.turnIndex === 1 &&
+        !conv.previousAttachments.length && !current.length && !submitted.length) {
+      betaIntake = enrollD4Chat(betaIntake, job, Deno.env.get("V2_D4_CHAT_ADMINS"));
+    }
     const { error: initError } = await admin.from("v2_eval_runs").insert({
       run_id: betaIntake.run_id,
       label: academicContext
@@ -2724,7 +2752,7 @@ async function handleRequest(req: Request): Promise<Response> {
       : "answer",
   });
 
-  if (variant === "control" || variant === "d3" || variant === "d4") {
+  if (variant === "control" || variant === "d3" || variant === "d4" || variant === "d4_fast") {
     if (!intake.agent_authored_answer) return json({ error: "agent_answer_required" }, 409);
     Object.assign(intake, ORDINARY_RESEARCH_SETTINGS, { research_variant: variant });
   }

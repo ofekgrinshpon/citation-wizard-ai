@@ -1,4 +1,5 @@
-import { autonomousResearch, autonomySpec, PIN_QUOTES } from "./autonomy.ts";
+import { compactD4Readings, d4SubmissionSpec } from "./d4Context.ts";
+import { autonomousResearch, autonomySpec, efficientD4, independentAuthor, PIN_QUOTES } from "./autonomy.ts";
 import { EVIDENCE_GUIDANCE, usesAnswerReview } from "./answerCorrection.ts";
 import { ordinaryFailureIsDefinitive } from "../shared/ordinaryDirect.ts";
 import { runtimeDiagnostic, setRuntimeDiagnosticStep } from "../shared/runtimeDiagnostics.ts";
@@ -299,6 +300,7 @@ export interface AgentContextStats
   repeated_tool_calls_prevented: number;
   commit_directives: string[];
   pin_updates?: number;
+  d4_read_chars_saved?: number;
   /** ask_user clarification pauses (answer mode). */
   ask_user_calls: number;
   user_clarification_turns: number;
@@ -663,8 +665,12 @@ export async function runResearchAgent(opts: {
     return true;
   };
   const reserveHttpRetry = () => externalAllowed && Date.now() < deadlineAt && policy.reserveFetchRetry();
-  // Evaluation only: the experiment swaps in the memo tool with answer_blocks.
-  const memoTool = opts.intake.agent_authored_answer ? AGENT_ANSWER_MEMO_TOOL : MEMO_TOOL;
+  // Independent submissions never need a second writer. Keep the selected schema stable.
+  const autonomous = autonomousResearch(opts.intake);
+  const independent = autonomous && independentAuthor(opts.intake);
+  const efficient = independent && efficientD4(opts.intake);
+  const memoTool = efficient ? d4SubmissionSpec(AGENT_ANSWER_MEMO_TOOL)
+    : opts.intake.agent_authored_answer ? AGENT_ANSWER_MEMO_TOOL : MEMO_TOOL;
   const askUserAllowed = !!opts.intake.ask_user_enabled && opts.allowAskUser !== false;
   const baseSpecs: ToolSpec[] = opts.intake.agent_authored_answer
     ? [...TOOL_SPECS.map((t) => (t === MEMO_TOOL ? memoTool : t)), CONFIRM_MEMO_TOOL] as ToolSpec[]
@@ -674,8 +680,6 @@ export async function runResearchAgent(opts: {
   const keepAskDeclaration = opts.intake.agent_direct_provider?.provider === "anthropic" && !!opts.intake.ask_user_enabled;
   const privateInputs = hasPrivateInputs(opts.intake);
   const canDiscover = permittedTool(opts.intake, "search");
-  const autonomous = autonomousResearch(opts.intake);
-  const independent = autonomous && opts.intake.research_variant === "d4";
   // Keep the agent's scope, ranking and limit even on the first web search.
   const caseLawRequested = !autonomous && wantsCaseLaw(opts.intake);
   const rankCandidates = (results: SearchResult[], query: string) => {
@@ -865,7 +869,12 @@ export async function runResearchAgent(opts: {
           ? `Research is closed. Call ${memoTool.name}, or confirm_existing_memo alone if the existing reflection permits it. Do not call research tools.`
           : `Research is closed. Call ${memoTool.name} now with the complete structured memo. Do not call another tool.` });
       }
-      contextChars = messages.reduce((n, m) => n + (m.content?.length ?? 0), 0);
+      const projection = efficient ? compactD4Readings(messages, opts.store) : null;
+      if (projection?.saved) {
+        stats.d4_read_chars_saved = (stats.d4_read_chars_saved ?? 0) + projection.saved;
+      }
+      const requestMessages = projection?.wire ?? messages;
+      contextChars = requestMessages.reduce((n, m) => n + (m.content?.length ?? 0), 0);
       const modelStarted = Date.now();
       res = await chat({
         model: opts.model,
@@ -882,7 +891,7 @@ export async function runResearchAgent(opts: {
             : toolSpecs.filter(t => askUserAllowed || t.name !== ASK_USER_TOOL.name).map(t => t.name),
           beforeDirectDispatch: opts.checkpoint ? checkpointToolTurn : undefined,
         } : {}),
-        messages,
+        messages: requestMessages,
         // Same tools array every turn (stable cache prefix); forcing is by toolChoice.
         tools: toolSpecs,
         // A pending confirmable reflection widens the forced choice to memo OR

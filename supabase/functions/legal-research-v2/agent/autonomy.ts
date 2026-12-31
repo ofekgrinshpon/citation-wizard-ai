@@ -1,12 +1,18 @@
 import type { ToolSpec } from "../shared/model.ts";
 import type { Intake } from "../types.ts";
 import { MAX_PINNED_QUOTES } from "../evidence/quotable.ts";
+import { eligibleD4Chat } from "../beta/d4Pilot.ts";
 import { hasPrivateInputs } from "./planTools.ts";
 
-// Opt in only at an authenticated internal launch. Nothing in a user question,
+export const efficientD4 = (i: Intake) => i.research_variant === "d4_fast" || i.d4_chat === "v1";
+export const independentAuthor = (i: Intake) => i.research_variant === "d4" || efficientD4(i);
+
+// The handler validates enrolled chat separately before research and on resume.
+// Only internal launches may choose an experiment. Nothing in a user question,
 // model tool call, document, or resume request can select an experiment arm.
 export function autonomousResearch(intake: Intake): boolean {
-  return (intake.research_variant === "d3" || intake.research_variant === "d4") &&
+  if (intake.d4_chat !== undefined) return intake.d4_chat === "v1" && eligibleD4Chat(intake);
+  return (intake.research_variant === "d3" || independentAuthor(intake)) &&
     !!intake.agent_authored_answer &&
     !intake.task_plan && !intake.agent_direct_provider && !intake.agent_transport &&
     !intake.academic_context && !intake.paper && !hasPrivateInputs(intake) &&

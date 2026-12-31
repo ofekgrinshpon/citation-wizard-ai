@@ -286,7 +286,8 @@ describe("temporal evidence — claim isolation patch (no cross-claim fallback)"
     });
     expect(assessments).toHaveLength(1);
     expect(assessments[0].temporal_status).toBe("unresolved");
-    expect(assessments[0].detail).toContain("לא נמצאה ראיה ממקור רשמי עדכני");
+    // The same no-call path handles current and as-of claims. Match the date-aware reason.
+    expect(assessments[0].detail).toBe("לא נמצאה ראיה ממקור רשמי התומכת בטענה זו במועד הנבחן");
     expect(assessments[0].checked_source_ids).toEqual([]);
     expect(usage.model_calls).toBe(0);
     expect(counters.temporal_checks_attempted).toBe(0);

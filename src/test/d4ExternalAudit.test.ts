@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { assertD4Scope, finishD4Evaluation } from "../../supabase/functions/legal-research-v2/verification/externalAudit.ts";
+import { assertD4Scope, finishD4Chat, finishD4Evaluation } from "../../supabase/functions/legal-research-v2/verification/externalAudit.ts";
 import { auditFinalAnswer } from "../../supabase/functions/legal-research-v2/beta/finalAnswerAudit.ts";
 import { verifyMemo } from "../../supabase/functions/legal-research-v2/verification/verify.ts";
 import { EvidenceStore } from "../../supabase/functions/legal-research-v2/evidence/evidenceStore.ts";
@@ -9,7 +9,9 @@ import { newAgentStats, type AgentRunResult } from "../../supabase/functions/leg
 import { StopPolicy } from "../../supabase/functions/legal-research-v2/agent/stopPolicy.ts";
 import { DEFAULT_BUDGETS, type Intake } from "../../supabase/functions/legal-research-v2/types.ts";
 
-vi.mock("../../supabase/functions/legal-research-v2/verification/verify.ts", () => ({ verifyMemo: vi.fn() }));
+vi.mock("../../supabase/functions/legal-research-v2/verification/verify.ts", async original => ({
+  ...await original<typeof import("../../supabase/functions/legal-research-v2/verification/verify.ts")>(), verifyMemo: vi.fn(),
+}));
 vi.mock("../../supabase/functions/legal-research-v2/beta/finalAnswerAudit.ts", () => ({ auditFinalAnswer: vi.fn() }));
 vi.mock("../../supabase/functions/legal-research-v2/shared/model.ts", async original => ({
   ...await original<typeof import("../../supabase/functions/legal-research-v2/shared/model.ts")>(),
@@ -82,6 +84,67 @@ describe("D4 external validation", () => {
     expect(result.external_audit).toMatchObject({ status: "incomplete", coverage: null, evidence: null });
     expect(result.telemetry.research_experiment.recovered).toBe(true);
     expect(result.telemetry.research_experiment.author_ms).toBe(2000);
+  });
+
+  it.each(["d4", "d4_fast"] as const)("only overlaps independent checks on the fast arm (%s)", async variant => {
+    const f = fixture();
+    f.intake.research_variant = variant;
+    let rejectEvidence!: (reason: Error) => void;
+    vi.mocked(verifyMemo).mockImplementationOnce(() => new Promise((_, reject) => { rejectEvidence = reject; }));
+    const pending = finishD4Evaluation(f);
+    expect(auditFinalAnswer).toHaveBeenCalledTimes(variant === "d4_fast" ? 1 : 0);
+    rejectEvidence(new Error("unavailable"));
+    const result = await pending;
+    expect(auditFinalAnswer).toHaveBeenCalledTimes(1);
+    expect(result.external_audit.status).toBe("incomplete");
+    expect(result.external_audit.coverage?.status).toBe("ok");
+    expect(result.answer_markdown).toBe(text);
+    expect(result.telemetry.research_experiment.parallel_audit).toBe(variant === "d4_fast");
+  });
+
+  it("distinguishes an unavailable provider from a negative finding", async () => {
+    const f = fixture();
+    f.intake.research_variant = "d4_fast";
+    const verify = vi.mocked(verifyMemo).getMockImplementation()!;
+    vi.mocked(verifyMemo).mockImplementationOnce(async input => {
+      const out = await verify(input);
+      out.rejected.push({ claim_id: "c", source_id: "S1", reason: "verifier_unavailable", detail: "private" });
+      return out;
+    });
+    const result = await finishD4Evaluation(f);
+    expect(result.external_audit.evidence?.status).toBe("partial");
+    expect(result.external_audit.status).toBe("incomplete");
+    expect(result.answer_markdown).toBe(text);
+  });
+
+  it("renders an enrolled chat without private review data or an edited paragraph", async () => {
+    const f = fixture();
+    const quote = "נמצא שהבקשה הוגשה לאחר פרסום ההודעה ובסמוך למסירת המכתב.";
+    const source = await f.store.append({
+      url: "https://example.org/fixture", title: "פסק דין לדוגמה", fetch_status: "ok", origin: "web",
+      extracted_text: quote.repeat(20), is_actual_document: true,
+    });
+    const prose = "הנסיבות אינן ברורות לחלוטין. יש לבדוק את המועד.";
+    const memo = f.agent.memo!;
+    memo.answer_blocks![0].text = prose;
+    memo.claims[0].evidence = [{ source_id: source.source_id, quoted_span: quote, reason: "private_only" }];
+    delete f.intake.research_variant;
+    f.intake.d4_chat = "v1";
+    f.intake.attachment_owner_id = "admin";
+    f.intake.model_route = { action: "research", model: "sol", model_id: "fixture", reason: "",
+      source: "router", router_model: "test", router_ms: 22, router_prompt_tokens: 2, router_completion_tokens: 1, router_error: null };
+    f.intake.task_plan = { version: 1, kind: "answer", as_of: null, document_scope: "none", external_search: true,
+      requirements: ["required part"], jurisdictions: [], public_terms: [], chapters: [], target_words: 3, word_limit: "max" };
+    await expect(finishD4Evaluation(f)).rejects.toThrow("invalid_d4_scope");
+    const result = await finishD4Chat(f);
+    expect(result.answer_markdown.startsWith(prose)).toBe(true);
+    expect(result.footnotes).toHaveLength(1);
+    expect(result.completeness_status).toBe("partial");
+    expect(result.gaps.join(" ")).toContain("מילים");
+    expect(result.telemetry.d4_chat).toMatchObject({ parallel_audit: true, audit_only: true, planner_ms: 22 });
+    expect(JSON.stringify(result)).not.toMatch(/private_only|changed by validator|external_audit|unverified_experiment|unsupported/);
+    expect(verifyMemo).toHaveBeenCalledTimes(1);
+    expect(auditFinalAnswer).toHaveBeenCalledWith(expect.objectContaining({ text: prose, requirements: ["required part"] }));
   });
 
   it("does not manufacture a result when the author did not submit", async () => {

@@ -1,3 +1,4 @@
+import { localCorpusOnly, restrictsExternalSearch } from "../../../supabase/functions/legal-research-v2/beta/taskPlan";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { ReLexLogo } from "@/components/ReLexLogo";
@@ -62,6 +63,11 @@ export function replyLanded(messages: MessageRow[], job: JobState): boolean {
   return job.status === AWAITING_USER ? last.kind === "clarification" : last.kind !== "clarification";
 }
 
+export function outOfScopeReply(pause: MessageRow | null | undefined, text: string, fileCount: number) {
+  return pause?.metadata?.text_only_research === true &&
+    (fileCount > 0 || localCorpusOnly(text) || restrictsExternalSearch(text));
+}
+
 /** A transport failure may happen after the server accepted the turn.
  * Retry that immutable row instead of storing a second message or re-uploading. */
 export function retryableTurn(messages: MessageRow[], job: JobState | null) {
@@ -69,6 +75,8 @@ export function retryableTurn(messages: MessageRow[], job: JobState | null) {
   if (last?.role !== "user" || last.metadata?.request_version !== 1) return null;
   if (job && ACTIVE_JOB_STATUSES.includes(job.status)) return null;
   if (last.metadata.clarification_message_id) {
+    const pause = [...messages].reverse().find(m => m.kind === "clarification" && m.job_id === job?.id && m.role === "assistant");
+    if (outOfScopeReply(pause, last.content, last.attachments?.length ?? 0)) return null;
     return job?.status === AWAITING_USER && last.metadata.job_id === job.id ? last : null;
   }
   return job?.trigger_message_id === last.id || job?.status === AWAITING_USER ? null : last;
@@ -269,6 +277,12 @@ export function ResearchConversationPanel() {
       ? [...messages].reverse().find((m) => m.role === "assistant" && m.kind === "clarification" && m.job_id === job.id)
       : null;
     if (replying && !clarification) return false;
+    // Reject an unsupported change before uploading or saving a reply.
+    if (outOfScopeReply(clarification, replay?.content ?? text, replay?.attachments?.length ?? files.length)) {
+      setRetry(null);
+      setNotice("בפיילוט אפשר להשיב להבהרה בטקסט בלבד. לבדיקת קבצים או לשינוי הרשאות החיפוש יש לפתוח שיחה חדשה.");
+      return false;
+    }
     const serverPauseId = typeof clarification?.metadata?.clarification_id === "string"
       ? clarification.metadata.clarification_id : null;
     const pauseId = serverPauseId ?? clarification?.id ?? "";
@@ -321,7 +335,7 @@ export function ResearchConversationPanel() {
               return true;
             }
             setNotice(errorInfo.message || "שליחת ההבהרה נכשלה.");
-            setRetry(msg);
+            setRetry(errorInfo.code === "d4_chat_reply_outside_scope" ? null : msg);
             return true;
           }
         }

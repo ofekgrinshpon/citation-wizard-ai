@@ -18,7 +18,7 @@ import type { AcquisitionLedger } from "../tools/acquisitionLedger.ts";
 import type { Intake } from "../types.ts";
 import { documentProgress } from "../evidence/documentTools.ts";
 import { QUOTE_LIMITS } from "../evidence/quotable.ts";
-import { autonomousResearch } from "./autonomy.ts";
+import { autonomousResearch, efficientD4 } from "./autonomy.ts";
 import type { StopPolicy } from "./stopPolicy.ts";
 
 export const CONTEXT = {
@@ -210,11 +210,15 @@ export function buildResearchStateMessage(input: {
     Math.max(0, intake.budgets.max_lookup_calls - policy.lookup_calls)
   }.`;
 
+  const lean = autonomous && efficientD4(intake);
+  // Only elide the reminder when the entire original question is already visible.
+  const hasQuestion = lean && input.visibleMessages?.some(m =>
+    m.role === "user" && m.content.startsWith(`שאלת המשתמש:\n${intake.question}`));
   const progress = documentProgress(intake);
   const parts = [
     CONTEXT.STATE_MARKER,
     ...(progress ? ["התקדמות הקריאה במסמכים באמצעות read_range", progress] : []),
-    `שאלה: ${intake.normalized_question.slice(0, 400)}`,
+    ...(hasQuestion ? [] : [`שאלה: ${intake.normalized_question.slice(0, 400)}`]),
     `מקורות בריצה זו (הטקסט הזמין שמור בצד השרת, ייתכן חילוץ חלקי):\n${
       sources.join("\n") || "(טרם נקראו מסמכים)"
     }`,
@@ -256,7 +260,9 @@ export function buildResearchStateMessage(input: {
   // Durable quote catalog (durable_quote_references_v1): every id, with a
   // preview unless the literal is already in this request. Any of them can be
   // cited in the memo as {source_id, quote_id} — no verbatim text needed.
-  const catalog = allQuotes.slice(-QUOTE_LIMITS.CATALOG_MAX);
+  // Keep old previews and the full pin set. The newest literal rows above
+  // already carry id + source + issue, so no second index entry is necessary.
+  const catalog = allQuotes.slice(-QUOTE_LIMITS.CATALOG_MAX).filter(q => !lean || !literals.has(q.quote_id));
   if (catalog.length) {
     const bySource = new Map<string, string[]>();
     for (const q of catalog) {
