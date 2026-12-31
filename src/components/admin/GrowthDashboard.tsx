@@ -58,7 +58,7 @@ function Funnel({ funnel }: Pick<GrowthReport, "funnel">) {
   const maxGap = Math.max(...gaps);
   return (
     <Panel title="מהרשמה להעתקת אזכור" icon={Filter}>
-      <p>חשבונות חדשים לפי סדר השלבים. דוגמאות מובנות אינן נכללות באזכורים.</p>
+      <p>הרשמה ואימות נספרים בשרת. יתר השלבים נמדדים רק בהסכמה, ללא דוגמאות מובנות. פער עשוי לנבוע גם מחסימת המדידה או מאי־הסכמה.</p>
       <table className="gr-funnel" aria-label="התקדמות חשבונות חדשים">
         <thead><tr><th>שלב</th><th>הגיעו</th><th>מהנרשמים</th><th>פער מהשלב הקודם</th></tr></thead>
         <tbody>{steps.map(([label, count], i) => (
@@ -132,7 +132,7 @@ function Counts({ items }: { items: [string, number][] }) {
 function Results({ report, days }: { report: GrowthReport; days: GrowthFilters["days"] }) {
   const { activation, funnel, reach, signals, commerce } = report;
   const hasVisits = Object.values(reach).some(count => count > 0);
-  if (!funnel.accounts && !hasVisits) return <p role="status" className="gr-card gr-state">אין נתונים להצגה. אפשר להרחיב את טווח הזמן או לשנות את הסינון.</p>;
+  if (!funnel.accounts && !hasVisits) return <p role="status" className="gr-card gr-state">אין נתונים להצגה בטווח ובסינון שנבחרו.</p>;
 
   return (
     <>
@@ -164,7 +164,7 @@ function Results({ report, days }: { report: GrowthReport; days: GrowthFilters["
       ) : <p className="gr-card gr-state" role="status">נמדדו ביקורים, אך אין חשבונות חדשים בסינון הזה.</p>}
       <div className="gr-detail">
         <Panel title="ביקורים והרשמה" icon={LogIn}>
-          <p>ביקורים נפרדים לכל אירוע, ללא תלות בסדר הפעולות. הביקורים אינם חשבונות.</p>
+          <p>רק ביקורים שבהם אושרה מדידה. כל פעולה נספרת פעם אחת לביקור, ללא תלות בסדר הפעולות.</p>
           <Counts items={[
             ["כניסה לעמוד הנחיתה", reach.landing], ["הפעלת הדגמה", reach.demo], ["צפייה בהרשמה", reach.signupView],
             ["התחלת הרשמה", reach.signupStart], ["שליחת הרשמה", reach.signupSent], ["שגיאת הרשמה", reach.signupError],
@@ -217,7 +217,7 @@ export function GrowthReportView({ report, filters = defaults, onChange }: ViewP
       <div className="gr-header">
         <div>
           <h2>שיווק וצמיחה</h2>
-          {report && report !== "disabled" && <p>מ־{date.format(new Date(report.since))} עד {date.format(new Date(report.asOf))} · שעון ישראל</p>}
+          {report && report !== "disabled" && <p>המדידה פעילה · מ־{date.format(new Date(report.since))} עד {date.format(new Date(report.asOf))} · שעון ישראל</p>}
         </div>
         <div className="gr-controls">
           <label>תקופה

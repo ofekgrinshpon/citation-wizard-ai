@@ -1,3 +1,4 @@
+import { useGrowthPreference } from "@/lib/growthPreference";
 import { useLayoutEffect } from "react";
 import { useLocation } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
@@ -16,10 +17,12 @@ export function GrowthObserver() {
   const { user, loading, isAdmin, isAdminResolved } = useAuth();
   const { isOfficeAddin } = useOffice();
   const { pathname, search } = useLocation();
+  const choice = useGrowthPreference();
   const provider = user?.app_metadata?.provider;
   const name = user?.user_metadata?.full_name;
   const test = /\+relex-test@/i.test(user?.email ?? "") || (typeof name === "string" && name.trim().toLowerCase() === "relex test");
   useLayoutEffect(() => {
+    if (pathname === "/privacy" && choice === "allow") return;
     const status = isOfficeAddin || test || isAdmin || pathname === "/auth-dialog" || pathname === "/admin"
       ? "excluded" : loading || (user && !isAdminResolved) ? "loading" : user ? "member" : "guest";
     setGrowthContext({
@@ -29,6 +32,6 @@ export function GrowthObserver() {
     if (status !== "guest") return;
     if (pathname === "/") trackGrowth("landing_view");
     if (pathname === "/auth" && new URLSearchParams(search).get("mode") === "signup") trackGrowth("signup_view");
-  }, [user, loading, isAdmin, isAdminResolved, isOfficeAddin, test, provider, pathname, search]);
+  }, [user, loading, isAdmin, isAdminResolved, isOfficeAddin, test, provider, pathname, search, choice]);
   return null;
 }

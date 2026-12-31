@@ -47,7 +47,16 @@ describe('legal terms and billing disclosure',()=>{
   expect(terms).toContain('אם השירות שנרכש לא סופק, הלקוח יהיה זכאי להשבת הסכום ששולם בעדו. החזר בשל אי־אספקה אינו מותנה בשיקול דעת המפעיל או בבקשה בתוך שבעה ימים. אין באמור כדי לגרוע מכל זכות ביטול או החזר המוקנית לפי דין.');
   expect(terms).toContain('ובמקרים שאינם מקנים זכות להחזר לפי דין או לפי תנאים אלה');
   expect(terms).not.toContain('לאחר מכן, החזרים יינתנו לפי שיקול דעת');
-  expect(readFileSync('src/content/legal/version.ts','utf8')).toContain('LEGAL_VERSION = "2026-11-26"');
+ });
+ it('dates the revised policy and discloses optional, account-linked browser measurement separately from service records',()=>{
+  const version=readFileSync('src/content/legal/version.ts','utf8');
+  const privacy=readFileSync('src/content/legal/privacy.ts','utf8');
+  expect(version).toContain('LEGAL_VERSION = "2026-12-31"');
+  expect(version).toContain('LEGAL_LAST_UPDATED = "31 בדצמבר 2026"');
+  expect(privacy).toContain('עודכן לאחרונה: 31 בדצמבר 2026');
+  expect(privacy).not.toContain('ReLex אינה מפעילה');
+  for(const phrase of ['לאפשר מדידה','ללא מדידה','להיקשר למזהה החשבון','גם ללא מדידת דפדפן',
+    'Global Privacy Control','Do Not Track','64 ימים','65 ימים']) expect(privacy).toContain(phrase);
  });
 });
 

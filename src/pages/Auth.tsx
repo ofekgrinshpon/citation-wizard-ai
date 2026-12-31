@@ -1,3 +1,4 @@
+import { GrowthChoice } from "@/components/GrowthChoice";
 import { trackGrowth } from "@/lib/growth";
 import { useState, useEffect, useRef } from "react";
 import { clearGoogleReferralIntent, clearStoredReferralCode, isGoogleReferralEnabled, normalizeGoogleReferralCode, prepareGoogleReferralIntent, readGoogleReferralIntent } from "@/lib/googleReferralIntent";
@@ -452,6 +453,7 @@ const Auth = () => {
             ← חזרה לעמוד הראשי
           </button>
         </div>
+        {!isOfficeAddin && <GrowthChoice />}
       </div>
     </div>
   );

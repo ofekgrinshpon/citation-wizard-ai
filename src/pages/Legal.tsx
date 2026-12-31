@@ -1,3 +1,4 @@
+import { GrowthChoice } from "@/components/GrowthChoice";
 import { useEffect, useMemo, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { ReLexLogo } from "@/components/ReLexLogo";
@@ -172,6 +173,7 @@ const Legal = ({ doc }: { doc: LegalDoc }) => {
       </header>
 
       <main className="mx-auto max-w-3xl px-4 py-8">
+        {doc === "privacy" && <GrowthChoice settings />}
         <article className="space-y-3">{content}</article>
 
         <nav className="mt-12 flex flex-wrap items-center justify-center gap-4 border-t border-border pt-6 text-xs text-muted-foreground">
