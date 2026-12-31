@@ -151,6 +151,20 @@ export function mergeTypedPadiEvidence(a: TypedPadiEvidence, b: TypedPadiEvidenc
   return { ...a, date: a.date ?? b.date };
 }
 
+// Keep the same attached-date boundary for exact-caption proof and for
+// the competing-page check. A contradictory date cannot prove a distinction.
+function typedReporterDate(unit: TypedReporterUnit): string | null | false {
+  const { year, reportedDate, following } = unit;
+  // Permit an immediately attached, explicitly labelled decision date,
+  // never dates separated by prose, another docket, or result metadata.
+  const labelled = /^\s*,?\s*(?:ניתן|ניתנה) ביום\s+(\d{1,2}\.\d{1,2}\.(?:19|20)\d{2})(?!\d)/.exec(following);
+  const attachedDate = readTypedDecisionDate(labelled?.[1]);
+  if (attachedDate && (attachedDate.year !== year || reportedDate && reportedDate.date !== attachedDate.date)) {
+    return false;
+  }
+  return (reportedDate ?? attachedDate)?.date ?? null;
+}
+
 /** The decision year/full date is part of the same source citation, not a
  * separate same-docket search-result date or a model's suggested value. */
 function scanTypedPadiEvidence(
@@ -180,19 +194,13 @@ function scanTypedPadiEvidence(
       const block = source.slice(start, Math.min(start + 700, matches[i + 1]?.index ?? source.length));
       const unit = readTypedReporter(block, allowDetachedDate);
       if (!unit || !exactCaptions.includes(typedCaption(block.slice(0, unit.reporter.index)))) continue;
-      const { reporter, year, reportedDate, following } = unit;
-      // Permit an immediately attached, explicitly labelled decision date,
-      // never dates separated by prose, another docket, or result metadata.
-      const labelled = /^\s*,?\s*(?:ניתן|ניתנה) ביום\s+(\d{1,2}\.\d{1,2}\.(?:19|20)\d{2})(?!\d)/.exec(following);
-      const attachedDate = readTypedDecisionDate(labelled?.[1]);
-      if (attachedDate && (attachedDate.year !== year || reportedDate && reportedDate.date !== attachedDate.date)) {
-        return { kind: "conflict" };
-      }
-      const date = reportedDate ?? attachedDate;
+      const { reporter, year } = unit;
+      const date = typedReporterDate(unit);
+      if (date === false) return { kind: "conflict" };
       evidence = mergeTypedPadiEvidence(evidence, {
         kind: "verified",
         publication: { padi_volume: typedCaption(reporter[1]), padi_part: reporter[2] ?? "", padi_page: reporter[3], year },
-        date: date?.date ?? null,
+        date,
       });
       if (evidence.kind === "conflict") return evidence;
     }
@@ -213,23 +221,28 @@ export function findTypedPadiEvidence(target: TypedPadiTarget, payload: unknown)
 }
 
 export type TypedPadiCitation =
-  | { kind: "none" | "conflict" }
+  | { kind: "none" }
+  | { kind: "conflict"; competingPages?: true }
   | { kind: "verified"; party1: string; party2: string; publication: PadiPublication; date: string | null };
 
 /** Reads one complete citation unit — exact proceeding type + docket, both
  * party names, and its פ"ד — from trusted snippets only. The caption is
  * taken verbatim from that unit (no spelling variants or fuzzy matching) and
  * then re-proved by the exact scanner above across every trusted snippet.
- * Two different captions or reporters for this docket is a conflict; callers
- * then keep their existing route unchanged. */
+ * When the host supplies its publication gate, retain conflicts between
+ * opening pages even if a later exact-caption filter could hide one. */
 export function findTypedPadiCitation(
   target: Omit<TypedPadiTarget, "party1" | "party2">, payloads: readonly unknown[],
+  compatible?: (publication: PadiPublication) => boolean,
 ): TypedPadiCitation {
   const docket = /^(\d{1,6})\/(\d{2}|\d{4})$/.exec(target.caseNumber);
   const type = typedCaseType(target.caseType);
   if (!docket || !typedProcPrefixes.has(type) || target.filingYear === null) return { kind: "none" };
   const snippets = payloads.flatMap(trustedTypedSnippets);
   const captions = new Map<string, { party1: string; party2: string }>();
+  // A year-only citation cannot disambiguate two decisions in one issue.
+  // Keep one opening page for each explicit date and track undated citations.
+  const issues = new Map<string, { byDate: Map<string, string>; pages: Set<string> }>();
   for (const snippet of snippets) {
     // Same-length cleanup only, so the caption keeps its original spelling/dashes.
     const source = snippet.normalize("NFKC")
@@ -256,6 +269,22 @@ export function findTypedPadiCitation(
       if (![party1, party2].every((p) => p.length >= 2 && p.length <= 150 && /[א-ת]/.test(p))) continue;
       const key = `${typedCaption(party1)}\u0000${typedCaption(party2)}`;
       if (!captions.has(key)) captions.set(key, { party1, party2 });
+      if (compatible) {
+        const { reporter, year } = unit;
+        const volume = typedCaption(reporter[1]), part = reporter[2] ?? "", page = reporter[3];
+        if (!compatible({ padi_volume: volume, padi_part: part, padi_page: page, year })) continue;
+        const issue = [volume, part, year].join("/");
+        const seen = issues.get(issue) ?? { byDate: new Map<string, string>(), pages: new Set<string>() };
+        const date = typedReporterDate(unit) || "";
+        const sameDecision = seen.byDate.get(date);
+        seen.pages.add(page);
+        if ((sameDecision && sameDecision !== page) ||
+            (seen.pages.size > 1 && (!date || seen.byDate.has("")))) {
+          return { kind: "conflict", competingPages: true };
+        }
+        seen.byDate.set(date, page);
+        issues.set(issue, seen);
+      }
     }
   }
   if (captions.size === 0) return { kind: "none" };
