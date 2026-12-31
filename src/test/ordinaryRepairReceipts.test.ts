@@ -68,8 +68,10 @@ describe("ordinary repair checkpointing", () => {
     assert.match(SRC, /const repairResumeError = ordinaryRepairResumeError\(intake, resume\);\n\s+if \(repairResumeError\) throw new Error\(repairResumeError\);/);
     assert.ok(!"ordinary_repair_resume_requires_review".startsWith("ordinary_direct_failed:definitive:"));
   });
-  it("ordinary checkpoint writes are verified (missing row = failed checkpoint)", () => {
-    assert.match(SRC, /const strictCheckpoint = !!intake\.agent_direct_provider \|\| intake\.agent_transport === "openai_direct";/);
+  it("ordinary, pilot and D5 writes are verified (missing row = failed checkpoint)", () => {
+    assert.match(SRC, /strictCheckpoint \? await query\.select\("run_id"\)\.maybeSingle\(\)/);
+    assert.match(SRC, /saved\.error \|\| \(strictCheckpoint && !saved\.data\)/);
+    assert.match(SRC, /const strictCheckpoint = !!intake\.agent_direct_provider \|\| intake\.agent_transport === "openai_direct" \|\|\s+intake\.research_variant === "d5";/);
   });
   it("failed checkpoint prevents dispatch on a repair-stage call", async () => {
     script("gpt-6.1-sol"); const usage = m.newUsageLedger();

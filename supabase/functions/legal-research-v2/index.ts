@@ -471,7 +471,8 @@ async function runPipeline(
       chunk_index,
       last_beat_at: new Date().toISOString(),
     }).eq(intake.agent_direct_provider ? "id" : "run_id", intake.run_id);
-    const strictCheckpoint = !!intake.agent_direct_provider || intake.agent_transport === "openai_direct";
+    const strictCheckpoint = !!intake.agent_direct_provider || intake.agent_transport === "openai_direct" ||
+      intake.research_variant === "d5";
     const saved = strictCheckpoint ? await query.select("run_id").maybeSingle() : await query;
     const error = saved.error || (strictCheckpoint && !saved.data);
     if (error) console.warn(JSON.stringify({ event: "v2_agent_checkpoint_save_failed", run_id: intake.run_id }));
@@ -2113,7 +2114,7 @@ async function handleRequest(req: Request): Promise<Response> {
   const variant = body.research_variant;
   if (variant !== undefined) {
     if (!isSmoke) return json({ error: "internal_evaluation_required" }, 403);
-    if ((variant !== "d3" && variant !== "d4" && variant !== "d4_fast" && variant !== "control") || body.background !== true ||
+    if ((variant !== "d3" && variant !== "d4" && variant !== "d4_fast" && variant !== "d5" && variant !== "control") || body.background !== true ||
       typeof body.question !== "string" || localCorpusOnly(question) || restrictsExternalSearch(question) ||
       Object.keys(body).some(k => !["question", "background", "research_variant", "label"].includes(k))) {
       return json({ error: "invalid_research_experiment" }, 400);
@@ -2752,7 +2753,7 @@ async function handleRequest(req: Request): Promise<Response> {
       : "answer",
   });
 
-  if (variant === "control" || variant === "d3" || variant === "d4" || variant === "d4_fast") {
+  if (variant === "control" || variant === "d3" || variant === "d4" || variant === "d4_fast" || variant === "d5") {
     if (!intake.agent_authored_answer) return json({ error: "agent_answer_required" }, 409);
     Object.assign(intake, ORDINARY_RESEARCH_SETTINGS, { research_variant: variant });
   }

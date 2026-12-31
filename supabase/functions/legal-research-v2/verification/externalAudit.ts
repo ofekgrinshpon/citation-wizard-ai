@@ -16,7 +16,7 @@ import { assessTemporalValidity, applyTemporalGate } from "./temporalValidity.ts
 import { annotateProvenance, assessPrimaryGap } from "./primaryProvenance.ts";
 
 export function assertD4Scope(intake: Intake, chunked: boolean | undefined, hasJob: boolean, hasUploads: boolean) {
-  if ((intake.research_variant !== "d4" && intake.research_variant !== "d4_fast") ||
+  if ((intake.research_variant !== "d4" && intake.research_variant !== "d4_fast" && intake.research_variant !== "d5") ||
       intake.d4_chat !== undefined || !chunked || hasJob || hasUploads ||
       !autonomousResearch(intake) || intake.output_mode !== "answer" ||
       intake.agent_model !== ORDINARY_RESEARCH_SETTINGS.agent_model ||
@@ -43,7 +43,8 @@ interface Input {
 // indices so a reviewer can check each decision against the actual answer.
 async function checkEvidence(input: Input, copy: ResearchMemo) {
   const { store, expected, model, usage } = input;
-  const check = await verifyMemo({ memo: copy, allowJoint: true, store, expected, model, usage });
+  const application = input.intake.research_variant === "d5" ? { d5Question: input.intake.question } : {};
+  const check = await verifyMemo({ memo: copy, allowJoint: true, store, expected, model, usage, ...application });
   const validity = await assessTemporalValidity({ pack: check.pack, store, model, usage });
   const gated = applyTemporalGate(check.pack, validity.assessments);
   const pack = annotateProvenance(gated.pack, store, expected.dockets);
@@ -51,7 +52,7 @@ async function checkEvidence(input: Input, copy: ResearchMemo) {
   const review = await reviewVerifiedBlocks({
     original: gateAnswerBlocks(blocks, pack, copy.claims.map(c => c.claim_id)),
     pack, reviewBases: check.review_bases,
-    check: gate => checkAnswerBlockCoverage({ gate, pack, model, usage }),
+    check: gate => checkAnswerBlockCoverage({ gate, pack, model, usage, ...application }),
   });
   const report = {
     status: review.error || check.rejected.some(r => r.reason === "verifier_unavailable") ||
@@ -62,6 +63,7 @@ async function checkEvidence(input: Input, copy: ResearchMemo) {
     temporal: validity.assessments,
     primary_gaps: assessPrimaryGap(pack, store, expected.dockets),
     support: check.counters,
+    ...(check.d5_review ? { d5_review: check.d5_review } : {}),
     blocks: review.gate.blocks.map(g => ({
       index: g.index,
       decision: g.status === "requires_repair" ? "flagged"
@@ -113,6 +115,13 @@ async function observe(input: Input) {
   // Aggregate numeric counters only, no raw traces or model-supplied names.
   const diagnostics = {
     parallel_audit: parallel,
+    ...(intake.research_variant === "d5" ? {
+      overlapping_search_pairs: agent.stats.overlapping_search_pairs,
+      merged_search_pairs: agent.stats.merged_search_pairs,
+      interrupted_search_pairs: agent.stats.interrupted_search_pairs,
+      archived_tool_chars_saved: agent.stats.d5_archived_chars ?? 0,
+      compact_catalog_turns: agent.stats.d5_catalog_turns ?? 0,
+    } : {}),
     grouped_turns: [...countsByTurn.values()].filter(n => n > 1).length,
     rereads: agent.stats.targeted_rereads, rereads_no_new_quote: agent.stats.targeted_rereads_no_new_quote,
     read_chars_elided: agent.stats.d4_read_chars_saved ?? 0,
@@ -159,7 +168,8 @@ async function observe(input: Input) {
 
 export async function finishD4Evaluation(input: Input) {
   if (input.intake.d4_chat !== undefined ||
-      (input.intake.research_variant !== "d4" && input.intake.research_variant !== "d4_fast")) {
+      (input.intake.research_variant !== "d4" && input.intake.research_variant !== "d4_fast" &&
+        input.intake.research_variant !== "d5")) {
     throw new Error("invalid_d4_scope");
   }
   return (await observe(input)).result;

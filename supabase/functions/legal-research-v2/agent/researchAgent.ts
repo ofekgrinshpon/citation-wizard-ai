@@ -1,3 +1,4 @@
+import { createD5Catalog, d5ToolSpec, projectD5History } from "./d5Context.ts";
 import { compactD4Readings, d4SubmissionSpec } from "./d4Context.ts";
 import { autonomousResearch, autonomySpec, efficientD4, independentAuthor, PIN_QUOTES } from "./autonomy.ts";
 import { EVIDENCE_GUIDANCE, usesAnswerReview } from "./answerCorrection.ts";
@@ -30,7 +31,7 @@ import type {
 import { EvidenceStore, type EvidenceStoreJson } from "../evidence/evidenceStore.ts";
 import type { SupabaseClient } from "../shared/primitives.ts";
 import { chat, type ChatMessage, enforceReplayBudget, parseJsonLoose, reasoningReplayEnabled, type ToolSpec, type UsageLedger } from "../shared/model.ts";
-import { runSearch } from "../tools/search.ts";
+import { runSearch, type SearchToolOutput } from "../tools/search.ts";
 import { agentSearchRequest, parallelSearchPair } from "./parallelSearch.ts";
 import { DOCUMENT_TOOL_SPECS, runDocumentTool } from "../evidence/documentTools.ts";
 import { primaryCaseScore, rankByCaseRelevance, selectReadAlternative, wantsCaseLaw } from "../tools/failedReadRecovery.ts";
@@ -301,6 +302,8 @@ export interface AgentContextStats
   commit_directives: string[];
   pin_updates?: number;
   d4_read_chars_saved?: number;
+  d5_archived_chars?: number;
+  d5_catalog_turns?: number;
   /** ask_user clarification pauses (answer mode). */
   ask_user_calls: number;
   user_clarification_turns: number;
@@ -669,6 +672,8 @@ export async function runResearchAgent(opts: {
   const autonomous = autonomousResearch(opts.intake);
   const independent = autonomous && independentAuthor(opts.intake);
   const efficient = independent && efficientD4(opts.intake);
+  const d5 = efficient && opts.intake.research_variant === "d5";
+  const d5Catalog = d5 ? createD5Catalog() : undefined;
   const memoTool = efficient ? d4SubmissionSpec(AGENT_ANSWER_MEMO_TOOL)
     : opts.intake.agent_authored_answer ? AGENT_ANSWER_MEMO_TOOL : MEMO_TOOL;
   const askUserAllowed = !!opts.intake.ask_user_enabled && opts.allowAskUser !== false;
@@ -692,7 +697,7 @@ export async function runResearchAgent(opts: {
     ...(privateInputs ? DOCUMENT_TOOL_SPECS : []),
     ...(askUserAllowed || keepAskDeclaration ? [ASK_USER_TOOL as ToolSpec] : []),
   ].filter(t => (!independent || t.name !== CONFIRM_MEMO_TOOL_NAME) && permittedTool(opts.intake, t.name))
-    .map(t => corpusOnly ? localToolSpec(t) : t);
+    .map(t => corpusOnly ? localToolSpec(t) : d5 ? d5ToolSpec(t) : t);
   const declared = new Set(toolSpecs.map(t => t.name));
   const canAcquire = () => externalAllowed && Date.now() < deadlineAt && policy.checkTool("fetch") === null;
   const boundedFetch: typeof runFetch = (store, results, input, history, options) =>
@@ -809,7 +814,7 @@ export async function runResearchAgent(opts: {
       try {
         res = {
           ok: true, http_status: 200, terminal: false, content: "", finish_reason: "tool_calls",
-          tool_calls: pendingToolCalls(messages, toolTurn, opts.intake.run_id, policy.steps),
+          tool_calls: pendingToolCalls(messages, toolTurn, opts.intake.run_id, policy.steps, d5),
           prompt_tokens: toolTurn.prompt_tokens, completion_tokens: toolTurn.completion_tokens,
         };
       } catch {
@@ -831,12 +836,18 @@ export async function runResearchAgent(opts: {
       // request-size overflow fails closed in the native adapter, never truncates.
       const compaction = opts.intake.agent_direct_provider?.provider === "anthropic"
         ? { messages: [...messages], compacted: 0, chars_saved: 0 }
-        : compactAgentMessages(dropPriorStateMessages(messages));
+        : compactAgentMessages(dropPriorStateMessages(messages), d5);
       if (compaction.compacted) {
         stats.context_compactions += compaction.compacted;
         stats.context_chars_saved += compaction.chars_saved;
       }
+      const history = d5 ? projectD5History(compaction.messages, opts.store) : null;
+      if (history) {
+        stats.d5_archived_chars = (stats.d5_archived_chars ?? 0) + history.saved;
+        stats.d5_catalog_turns = (stats.d5_catalog_turns ?? 0) + 1;
+      }
       const stateMessage = buildResearchStateMessage({
+        d5Catalog,
         intake: opts.intake,
         store: opts.store,
         ledger,
@@ -844,7 +855,7 @@ export async function runResearchAgent(opts: {
         directive: commit.nextDirective,
         correctionResearchTurns: opts.answerCorrection ? chunkCap - stepsThisChunk : undefined,
         ...(opts.intake.agent_direct_provider?.provider !== "anthropic" ? {
-          visibleMessages: compaction.messages,
+          visibleMessages: history?.wire ?? compaction.messages,
           onSavings: (chars: number) => {
             stats.context_chars_saved += chars;
             stats.duplicate_context_chars_saved += chars;
@@ -869,7 +880,10 @@ export async function runResearchAgent(opts: {
           ? `Research is closed. Call ${memoTool.name}, or confirm_existing_memo alone if the existing reflection permits it. Do not call research tools.`
           : `Research is closed. Call ${memoTool.name} now with the complete structured memo. Do not call another tool.` });
       }
-      const projection = efficient ? compactD4Readings(messages, opts.store) : null;
+      // Replay-budget enforcement can replace assistant messages. Project only
+      // tool results onto that final sequence, without mutating the checkpoint.
+      const context = history ? messages.map((m, i) => m.role === "tool" ? history.wire[i] : m) : messages;
+      const projection = efficient ? compactD4Readings(context, opts.store) : null;
       if (projection?.saved) {
         stats.d4_read_chars_saved = (stats.d4_read_chars_saved ?? 0) + projection.saved;
       }
@@ -1038,32 +1052,42 @@ export async function runResearchAgent(opts: {
     // the next model turn. No memo may depend on a sibling's unread output.
     const invalidDocumentBatch = hasDocReads && (batch.length > CONTEXT.KEEP_RECENT_TOOL_MESSAGES ||
       batch.some(c => c.function.name === memoTool.name || c.function.name === ASK_USER_TOOL.name));
+    if (toolTurn.parallel_search && invalidDocumentBatch) { error = "invalid_pending_tool_turn"; break; }
     const readableBefore = toolTurn.readable_before;
     let toolMs = toolTurn.tool_ms;
     let turnAction = toolTurn.turn_action;
     let turnNoOp = toolTurn.turn_no_op;
 
-    // Only an independently validated search pair can take this path.
-    // Both results are applied in request order and saved atomically.
-    const interrupted = !!toolTurn.parallel_search;
-    const pair = await parallelSearchPair({
-      calls: batch.length === 2 && !invalidDocumentBatch && !awaitingUser ? res.tool_calls : [],
-      turn: toolTurn, intake: opts.intake, admin: opts.admin,
-      policy, discovered, declared, caseLawRequested, deadlineAt, save: checkpointToolTurn,
-      onStart: () => opts.onActivity?.("searching"),
-    });
-    if (pair.pause) { paused = true; break; }
-    if (pair.outputs) {
-      toolMs += pair.ms;
-      timer.add("search", pair.ms);
-      if (interrupted) stats.interrupted_search_pairs++;
-      else if ([...pair.outputs.values()].some(o => o.reused)) stats.merged_search_pairs++;
-      else stats.overlapping_search_pairs++;
-    }
-    for (const call of res.tool_calls) {
+    // D5 may overlap adjacent searches within a larger turn. Never skip
+    // across another tool. Settle and save both results in request order
+    // before considering the next pair against the updated budget/cache.
+    let nextSearch: SearchToolOutput | undefined;
+    for (const [index, call] of res.tool_calls.entries()) {
       if (paused) break;
-      const paired = pair.outputs?.get(call.id);
-      const pairFirst = paired && call === res.tool_calls[0];
+      let paired = nextSearch;
+      nextSearch = undefined;
+      const next = res.tool_calls[index + 1];
+      if (!paired && (batch.length === 2 || d5) && !invalidDocumentBatch && !awaitingUser &&
+          call.name === "search" && next?.name === "search") {
+        const interrupted = !!toolTurn.parallel_search;
+        const pair = await parallelSearchPair({
+          calls: [call, next], turn: toolTurn, intake: opts.intake, admin: opts.admin,
+          policy, discovered, declared, caseLawRequested, deadlineAt, save: checkpointToolTurn,
+          onStart: () => opts.onActivity?.("searching"),
+        });
+        if (pair.pause) { paused = true; break; }
+        if (pair.outputs) {
+          paired = pair.outputs.get(call.id);
+          nextSearch = pair.outputs.get(next.id);
+          if (!paired || !nextSearch) throw new Error("invalid_pending_tool_turn");
+          toolMs += pair.ms;
+          timer.add("search", pair.ms);
+          if (interrupted) stats.interrupted_search_pairs++;
+          else if (paired.reused || nextSearch.reused) stats.merged_search_pairs++;
+          else stats.overlapping_search_pairs++;
+        }
+      }
+      const pairFirst = !!nextSearch;
       // A model call (or preceding sibling) can consume the remaining chunk.
       // Keep the original call unanswered in the checkpoint, not a fake source
       // failure. The next chunk executes it before asking the model anything.

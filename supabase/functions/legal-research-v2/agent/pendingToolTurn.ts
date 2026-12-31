@@ -16,7 +16,7 @@ export interface PendingToolTurn {
   tool_ms: number;
   turn_action: string;
   turn_no_op: boolean;
-  /** The search-only turn was debited together. Never resend it after a crash. */
+  /** The next two unanswered searches were debited together. Never resend either after a crash. */
   parallel_search?: [string, string];
   /** Crash recovery for the first unanswered public fetch only, scoped to this turn. */
   public_fetch?: { call_id: string; attempts: 1 | 2 };
@@ -47,6 +47,7 @@ export function pendingToolCalls(
   pending: PendingToolTurn,
   runId: string,
   step: number,
+  allowSearchWindow = false,
 ): ChatToolCall[] {
   const invalid = () => { throw new Error("invalid_pending_tool_turn"); };
   if (!pending || pending.run_id !== runId || pending.step !== step ||
@@ -69,7 +70,10 @@ export function pendingToolCalls(
     calls[results.length]?.name !== "fetch" || (marker.attempts !== 1 && marker.attempts !== 2))) return invalid();
   const pendingCalls = calls.slice(results.length);
   const pair = pending.parallel_search;
-  if (pair !== undefined && (marker || !Array.isArray(pair) || pair.length !== 2 || calls.length !== 2 || pendingCalls.length !== 2 ||
-    pendingCalls.some((c, i) => c.name !== "search" || c.id !== pair[i]))) return invalid();
+  // Only the server-selected D5 arm can journal a pair inside a larger
+  // turn. It must start at the cursor, even when earlier tools succeeded.
+  if (pair !== undefined && (marker || !Array.isArray(pair) || pair.length !== 2 ||
+    (!allowSearchWindow && calls.length !== 2) || pendingCalls.length < 2 ||
+    pendingCalls.slice(0, 2).some((c, i) => c.name !== "search" || c.id !== pair[i]))) return invalid();
   return pendingCalls;
 }
