@@ -1,3 +1,4 @@
+import { trackGrowth } from "@/lib/growth";
 import { useState, useEffect, useRef } from "react";
 import { clearGoogleReferralIntent, clearStoredReferralCode, isGoogleReferralEnabled, normalizeGoogleReferralCode, prepareGoogleReferralIntent, readGoogleReferralIntent } from "@/lib/googleReferralIntent";
 import { useAuth } from "@/hooks/useAuth";
@@ -118,10 +119,12 @@ const Auth = () => {
         if (code) await prepareReferralForOAuth(code);
         else clearGoogleReferralIntent();
         if (!oauthPageActive.current) { clearGoogleReferralIntent(); return; }
+        if (!isLogin) trackGrowth("signup_start", { method: "google" });
         const result = await lovable.auth.signInWithOAuth("google", {
           redirect_uri: `${window.location.origin}/auth-redirect`,
           extraParams: { prompt: "select_account" },
         });
+        if (!isLogin) trackGrowth(result.error ? "signup_error" : "signup_sent", { method: "google" });
         if (result.error) {
           clearGoogleReferralIntent();
           console.error("[ReLex] Google OAuth error:", result.error);
@@ -129,6 +132,7 @@ const Auth = () => {
         }
       } catch (err: any) {
         clearGoogleReferralIntent();
+        if (!isLogin) trackGrowth("signup_error", { method: "google" });
         console.error("[ReLex] Google OAuth exception:", err);
         toast.error("שגיאה בהתחברות עם Google");
       } finally {
@@ -136,7 +140,7 @@ const Auth = () => {
         setOAuthStarting(false);
       }
     })();
-  }, [searchParams, user]);
+  }, [searchParams, user, isLogin, explicitGoogleReferral]);
 
   useEffect(() => {
     if (user && !readGoogleReferralIntent()) clearStoredReferralCode();
@@ -178,14 +182,17 @@ const Auth = () => {
           explainConsent();
           return;
         }
+        trackGrowth("signup_start", { method: "email" });
         const { error } = await signUp(email, password, fullName, visibleReferralCode || undefined, true);
         if (error) throw error;
         setPassword("");
+        trackGrowth("signup_sent", { method: "email" });
         setVerificationEmail(email);
         clearGoogleReferralIntent();
         clearStoredReferralCode();
       }
     } catch (err: any) {
+      if (!isLogin) trackGrowth("signup_error", { method: "email" });
       toast.error(err.message || "שגיאה בהתחברות");
     } finally {
       setLoading(false);
@@ -389,10 +396,12 @@ const Auth = () => {
                   if (!isLogin && explicitGoogleReferral) await prepareReferralForOAuth(explicitGoogleReferral);
                   else clearGoogleReferralIntent();
                   if (!oauthPageActive.current) { clearGoogleReferralIntent(); return; }
+                  if (!isLogin) trackGrowth("signup_start", { method: "google" });
                   const result = await lovable.auth.signInWithOAuth("google", {
                     redirect_uri: `${window.location.origin}/auth-redirect`,
                     extraParams: { prompt: "select_account" },
                   });
+                  if (!isLogin) trackGrowth(result.error ? "signup_error" : "signup_sent", { method: "google" });
                   if (result.error) {
                     clearGoogleReferralIntent();
                     console.error("[ReLex] Google OAuth error:", result.error);
@@ -400,6 +409,7 @@ const Auth = () => {
                   }
                 } catch (err: any) {
                   clearGoogleReferralIntent();
+                  if (!isLogin) trackGrowth("signup_error", { method: "google" });
                   console.error("[ReLex] Google OAuth exception:", err);
                   toast.error("שגיאה בהתחברות עם Google");
                 } finally {
@@ -416,7 +426,10 @@ const Auth = () => {
           {!isLogin && <>
             <button type="button" aria-expanded={emailOpen} aria-controls="signup-email-panel"
               className="rl-email" disabled={oauthStarting || loading}
-              onClick={() => setEmailOpen(open => !open)}>
+              onClick={() => {
+                if (!emailOpen) trackGrowth("signup_start", { method: "email" });
+                setEmailOpen(open => !open);
+              }}>
               <Mail size={18} aria-hidden="true" />
               <span>הרשמה באימייל</span>
               <ChevronDown size={16} aria-hidden="true" />

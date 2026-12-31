@@ -1,5 +1,6 @@
 import { parseUkSupremeLocator } from "../../supabase/functions/_shared/citationPure/ukSupremeLocator.ts";
 import { CITATION_EXAMPLES } from "@/data/citationExamples";
+import { useCitationGrowth, type CitationSubmission } from "@/lib/growthCitation";
 import { needsNeutralDocketLookup } from "../../supabase/functions/_shared/pastedCitation";
 import { useState, useRef, useEffect } from "react";
 import { applyOverride, chatClassificationKey, planGeneration, reconcileRecord, type GenerationPlan } from "@/lib/foreignClassification";
@@ -168,6 +169,7 @@ const Index = () => {
     sourceType: SourceType;
     sourceLabel: string;
     telemetry?: CostTelemetry;
+    submission?: CitationSubmission;
   } | null>(null);
   // Pending bill type selection — when a bill is detected but user didn't specify הכנסת/הממשלה
   const [pendingBillType, setPendingBillType] = useState<{
@@ -177,6 +179,7 @@ const Index = () => {
     sourceLabel: string;
     newMessages: Message[];
     telemetry?: CostTelemetry;
+    submission?: CitationSubmission;
   } | null>(null);
   // Pending treaty type selection — multilateral or bilateral
   const [pendingTreatyType, setPendingTreatyType] = useState<{
@@ -186,6 +189,7 @@ const Index = () => {
     sourceLabel: string;
     newMessages: Message[];
     telemetry?: CostTelemetry;
+    submission?: CitationSubmission;
   } | null>(null);
   const [citationRefreshKey, setCitationRefreshKey] = useState(0);
   const [qaRefreshKey, setQaRefreshKey] = useState(0);
@@ -273,6 +277,12 @@ const Index = () => {
   const { sourceQuota: meteredSourceQuota, quotaError: meteredQuotaError, referralPending, refreshQuota, freeRemaining } = useCitationSourceQuota(user?.id);
   const sourceQuota = isAdmin ? undefined : meteredSourceQuota;
   const quotaError = !isAdmin && meteredQuotaError;
+  const growth = useCitationGrowth(
+    !authLoading && !isAdmin && !isOfficeAddin && mode === "freetext" ? user?.id : undefined,
+    projectId,
+    !quotaError && (sourceQuota ? !sourceQuota.loading : !subscription.loading),
+    messages[messages.length - 1],
+  );
   const paidPass = paidPasses.resolved && !paidPasses.error ? activePassSummary(paidPasses.passes, Date.now(), freeRemaining) : null;
   const paidPassPending = !!user && !paidPasses.resolved;
   // Only a settled, unexpired pass replaces this label. A pending checkout
@@ -391,7 +401,7 @@ const Index = () => {
     }
   };
 
-  const callAPI = async (userMessage: string, history: Message[], telemetry?: CostTelemetry, article?: { sourceType: SourceType; rawInput: string; manual?: boolean; manualChoice?: CitationManualChoice | null }, onSuccess?: (reply: string, isCurrent: () => boolean, historyRequestId?: string, typed?: boolean, resolution?: import("@/lib/citationPlanner").CitationResolution, groundedSourceType?: "article") => Promise<void> | void) => {
+  const callAPI = async (userMessage: string, history: Message[], telemetry?: CostTelemetry, article?: { sourceType: SourceType; rawInput: string; manual?: boolean; manualChoice?: CitationManualChoice | null }, onSuccess?: (reply: string, isCurrent: () => boolean, historyRequestId?: string, typed?: boolean, resolution?: import("@/lib/citationPlanner").CitationResolution, groundedSourceType?: "article") => Promise<void> | void, submission?: CitationSubmission) => {
     if (quotaBlocksNew) {
       const message = sourceQuota?.loading ? trialQuotaUnavailableMessage : trialQuotaReachedMessage;
       if (!revealTrialPackPrompt()) toast.error(message);
@@ -475,7 +485,7 @@ const Index = () => {
       }
 
       // Server signaled it auto-refunded the credit (e.g. AI returned a refusal).
-      handleRefundResponse(data);
+      if (handleRefundResponse(data)) submission?.refunded();
 
       const resolved = resolveCitationResponse(plan, data ?? null, CHAT_HOST);
       // Terminal typed outcomes never fall through; legacy handoff keeps generic content.
@@ -593,7 +603,7 @@ const Index = () => {
 
   const handleBillTypeSelect = async (billType: BillPublicationType) => {
     if (!pendingBillType) return;
-    const { rawText, normalized, sourceType, sourceLabel, newMessages, telemetry } = pendingBillType;
+    const { rawText, normalized, sourceType, sourceLabel, newMessages, telemetry, submission } = pendingBillType;
     setPendingBillType(null);
     setLoading(true);
 
@@ -628,10 +638,9 @@ const Index = () => {
             })
           );
           const verifiedReply = (await accountLocal(rawText, undefined, undefined, verifiedMatch.id)) ?? verifiedMatch.full_citation;
-          setMessages([
-            ...newMessages,
-            { role: "assistant", content: `✓ מקור מאומת\n🏷️ ${verifiedCategory}\n${verifiedReply}` },
-          ]);
+          const assistant: Message = { role: "assistant", content: `✓ מקור מאומת\n🏷️ ${verifiedCategory}\n${verifiedReply}` };
+          submission?.result(assistant);
+          setMessages([...newMessages, assistant]);
           if (!isAdmin && !sourceQuota) await subscription.incrementCount();
           setLoading(false);
           return;
@@ -650,7 +659,9 @@ const Index = () => {
           }
         }
 
-        setMessages([...newMessages, { role: "assistant", content: finalReply, completion: resolution?.completion, pastedCitation: resolution?.pastedCitation, foreignChoice: resolution?.foreignChoice, bookEditionChoice: resolution?.bookEditionChoice, bookEditionChoiceAccountId: user?.id, hebrewBookChoice: resolution?.hebrewBookChoice, hebrewBookChoiceAccountId: user?.id, countryQuestion: resolution?.countryQuestion }]);
+        const assistant: Message = { role: "assistant", content: finalReply, completion: resolution?.completion, pastedCitation: resolution?.pastedCitation, foreignChoice: resolution?.foreignChoice, bookEditionChoice: resolution?.bookEditionChoice, bookEditionChoiceAccountId: user?.id, hebrewBookChoice: resolution?.hebrewBookChoice, hebrewBookChoiceAccountId: user?.id, countryQuestion: resolution?.countryQuestion };
+        submission?.result(assistant, resolution?.status);
+        setMessages([...newMessages, assistant]);
         setMessageSourceTypes((prev) => ({ ...prev, [assistantIndex]: sourceType as SourceType }));
         setMessageRawInputs((prev) => ({ ...prev, [assistantIndex]: rawText }));
         // Credit already charged server-side by citation-chat (no frontend double-charge).
@@ -671,13 +682,14 @@ const Index = () => {
           await saveVerifiedSource(fullRawInput, extractedCitation, sourceType !== "unknown" ? sourceLabel : null, undefined, telemetry, isCurrent);
         }
       };
-      await callAPI(prompt, messages, telemetry, { sourceType, rawInput: normalized }, onCitationSuccess);
+      await callAPI(prompt, messages, telemetry, { sourceType, rawInput: normalized }, onCitationSuccess, submission);
     } catch (err) {
       if ((err as { message?: string })?.message === "CITATION_RETRY_STALE") { citationStale = true; return; }
+      submission?.error();
 
       // Keep the same pending choice/history for a manual retry. An error
       // bubble in model history would silently create a different request.
-      setPendingBillType({ rawText, normalized, sourceType, sourceLabel, newMessages, telemetry });
+      setPendingBillType({ rawText, normalized, sourceType, sourceLabel, newMessages, telemetry, submission });
     } finally {
       if (!citationStale) {
         setLoading(false);
@@ -687,7 +699,7 @@ const Index = () => {
 
   const handleTreatyTypeSelect = async (treatyType: TreatySigningType) => {
     if (!pendingTreatyType) return;
-    const { rawText, normalized, sourceType, sourceLabel, newMessages, telemetry } = pendingTreatyType;
+    const { rawText, normalized, sourceType, sourceLabel, newMessages, telemetry, submission } = pendingTreatyType;
     setPendingTreatyType(null);
     setLoading(true);
 
@@ -716,7 +728,9 @@ const Index = () => {
           }
         }
 
-        setMessages([...newMessages, { role: "assistant", content: finalReply, completion: resolution?.completion, pastedCitation: resolution?.pastedCitation, foreignChoice: resolution?.foreignChoice, bookEditionChoice: resolution?.bookEditionChoice, bookEditionChoiceAccountId: user?.id, hebrewBookChoice: resolution?.hebrewBookChoice, hebrewBookChoiceAccountId: user?.id, countryQuestion: resolution?.countryQuestion }]);
+        const assistant: Message = { role: "assistant", content: finalReply, completion: resolution?.completion, pastedCitation: resolution?.pastedCitation, foreignChoice: resolution?.foreignChoice, bookEditionChoice: resolution?.bookEditionChoice, bookEditionChoiceAccountId: user?.id, hebrewBookChoice: resolution?.hebrewBookChoice, hebrewBookChoiceAccountId: user?.id, countryQuestion: resolution?.countryQuestion };
+        submission?.result(assistant, resolution?.status);
+        setMessages([...newMessages, assistant]);
         setMessageSourceTypes((prev) => ({ ...prev, [assistantIndex]: sourceType as SourceType }));
         setMessageRawInputs((prev) => ({ ...prev, [assistantIndex]: rawText }));
         // Credit already charged server-side by citation-chat (no frontend double-charge).
@@ -737,11 +751,12 @@ const Index = () => {
           await saveVerifiedSource(fullRawInput, extractedCitation, sourceType !== "unknown" ? sourceLabel : null, undefined, telemetry, isCurrent);
         }
       };
-      await callAPI(prompt, messages, telemetry, { sourceType, rawInput: normalized }, onCitationSuccess);
+      await callAPI(prompt, messages, telemetry, { sourceType, rawInput: normalized }, onCitationSuccess, submission);
     } catch (err) {
       if ((err as { message?: string })?.message === "CITATION_RETRY_STALE") { citationStale = true; return; }
+      submission?.error();
 
-      setPendingTreatyType({ rawText, normalized, sourceType, sourceLabel, newMessages, telemetry });
+      setPendingTreatyType({ rawText, normalized, sourceType, sourceLabel, newMessages, telemetry, submission });
     } finally {
       if (!citationStale) {
         setLoading(false);
@@ -751,11 +766,11 @@ const Index = () => {
 
   const handleSuggestionAccept = async () => {
     if (!pendingSuggestion || loading || quotaBlocksNew) return;
-    const { suggestion, rawInput, telemetry } = pendingSuggestion;
+    const { suggestion, rawInput, telemetry, submission } = pendingSuggestion;
     setLoading(true);
     let serverCitation: string | null;
     try { serverCitation = await accountLocal(rawInput, undefined, undefined, suggestion.id); }
-    catch { return; }
+    catch { submission?.error(); return; }
     finally { setLoading(false); }
     reportZeroWork(telemetry, "client_verified_store");
     const verifiedReply = serverCitation ?? suggestion.full_citation;
@@ -767,10 +782,9 @@ const Index = () => {
       })
     );
 
-    setMessages((prev) => [
-      ...prev,
-      { role: "assistant", content: `✓ מקור מאומת\n🏷️ ${verifiedCategory}\n${verifiedReply}` },
-    ]);
+    const assistant: Message = { role: "assistant", content: `✓ מקור מאומת\n🏷️ ${verifiedCategory}\n${verifiedReply}` };
+    submission?.result(assistant);
+    setMessages((prev) => [...prev, assistant]);
     if (!isAdmin && !sourceQuota) void subscription.incrementCount();
     supabase.from("citation_history").insert([{
       raw_input: rawInput,
@@ -785,7 +799,7 @@ const Index = () => {
 
   const handleSuggestionReject = async () => {
     if (!pendingSuggestion) return;
-    const { rawInput, normalized, sourceType, sourceLabel, telemetry } = pendingSuggestion;
+    const { rawInput, normalized, sourceType, sourceLabel, telemetry, submission } = pendingSuggestion;
     setPendingSuggestion(null);
     setLoading(true);
     let citationStale = false;
@@ -800,7 +814,9 @@ const Index = () => {
         const extractedCitation = extractCitationFromResponse(reply);
         const bylineOnly = isJournalCoverBylineStub(rawInput, extractedCitation);
         const { type: effectiveSourceType, label: effectiveSourceLabel } = getCitationResultType(groundedSourceType ?? (resolution?.sourceType === "book" ? "book" : sourceType), extractedCitation);
-        setMessages((prev) => [...prev, { role: "assistant", content: bylineOnly ? "⚠️ לא נוצר אזכור מלא למאמר. נסו שוב עם שם המחבר וכותרת המאמר." : reply, completion: resolution?.completion, pastedCitation: resolution?.pastedCitation, foreignChoice: resolution?.foreignChoice, bookEditionChoice: resolution?.bookEditionChoice, bookEditionChoiceAccountId: user?.id, hebrewBookChoice: resolution?.hebrewBookChoice, hebrewBookChoiceAccountId: user?.id, countryQuestion: resolution?.countryQuestion }]);
+        const assistant: Message = { role: "assistant", content: bylineOnly ? "⚠️ לא נוצר אזכור מלא למאמר. נסו שוב עם שם המחבר וכותרת המאמר." : reply, completion: resolution?.completion, pastedCitation: resolution?.pastedCitation, foreignChoice: resolution?.foreignChoice, bookEditionChoice: resolution?.bookEditionChoice, bookEditionChoiceAccountId: user?.id, hebrewBookChoice: resolution?.hebrewBookChoice, hebrewBookChoiceAccountId: user?.id, countryQuestion: resolution?.countryQuestion };
+        submission?.result(assistant, resolution?.status);
+        setMessages((prev) => [...prev, assistant]);
         setMessageSourceTypes((prev) => ({ ...prev, [assistantIndex]: effectiveSourceType }));
         setMessageRawInputs((prev) => ({ ...prev, [assistantIndex]: rawInput }));
         // Credit already charged server-side by citation-chat (no frontend double-charge).
@@ -820,9 +836,10 @@ const Index = () => {
           await saveVerifiedSource(rawInput, extractedCitation, effectiveSourceLabel, undefined, telemetry, isCurrent);
         }
       };
-      await callAPI(prompt, messages, telemetry, { sourceType, rawInput: normalized }, onCitationSuccess);
+      await callAPI(prompt, messages, telemetry, { sourceType, rawInput: normalized }, onCitationSuccess, submission);
     } catch (err) {
       if ((err as { message?: string })?.message === "CITATION_RETRY_STALE") { citationStale = true; return; }
+      submission?.error();
 
       setPendingSuggestion(pendingSuggestion);
     } finally {
@@ -832,7 +849,7 @@ const Index = () => {
     }
   };
 
-  const handleSend = async () => {
+  const handleSend = async (submission?: CitationSubmission) => {
     const rawText = input.trim();
     if (!rawText || loading) return;
     if (quotaBlocksNew) {
@@ -843,6 +860,7 @@ const Index = () => {
     // Pre-validate: prevent charging credits for gibberish / empty / non-legal input.
     const validation = validateCitationInput(rawText);
     if (!validation.valid) {
+      submission?.error();
       toast.error(validation.messageHe || "לא ניתן לעבד את הבקשה כי לא זוהה טקסט משפטי ברור לאזכור.", {
         description: "לא נוצל שימוש מהמכסה.",
       });
@@ -850,7 +868,10 @@ const Index = () => {
     }
 
     const PINPOINT_RE = /(?:סעיף|ס['׳']|פסקה|פס['׳']|עמ['׳']|לפסק\s+דינ[וה]\s+של|בעמ['׳']|שם,|פיסקה|השופט[ת]?\s|הנשיא[ה]?\s)/;
-    if (!isAdmin && !sourceQuota && !subscription.loading && subscription.isLimitReached) return;
+    if (!isAdmin && !sourceQuota && !subscription.loading && subscription.isLimitReached) {
+      submission?.error();
+      return;
+    }
 
     // Step 1: Normalize abbreviations (sync)
     const normalized = normalizeAbbreviations(rawText);
@@ -902,7 +923,8 @@ const Index = () => {
     if (isBillSource && !hasExplicitBillType) {
       setLoading(false);
       setLoadingMessage(null);
-      setPendingBillType({ rawText, normalized, sourceType: sourceType as SourceType, sourceLabel, newMessages, telemetry: tel });
+      submission?.partial();
+      setPendingBillType({ rawText, normalized, sourceType: sourceType as SourceType, sourceLabel, newMessages, telemetry: tel, submission });
       return;
     }
 
@@ -912,7 +934,8 @@ const Index = () => {
     if (isTreatySource && !hasExplicitTreatyType) {
       setLoading(false);
       setLoadingMessage(null);
-      setPendingTreatyType({ rawText, normalized, sourceType: sourceType as SourceType, sourceLabel, newMessages, telemetry: tel });
+      submission?.partial();
+      setPendingTreatyType({ rawText, normalized, sourceType: sourceType as SourceType, sourceLabel, newMessages, telemetry: tel, submission });
       return;
     }
 
@@ -947,10 +970,9 @@ const Index = () => {
             })
           );
           const verifiedReply = (await accountLocal(rawText, undefined, undefined, verifiedMatch.id)) ?? verifiedMatch.full_citation;
-          setMessages([
-            ...newMessages,
-            { role: "assistant", content: `✓ מקור מאומת\n🏷️ ${verifiedCategory}\n${verifiedReply}` },
-          ]);
+          const assistant: Message = { role: "assistant", content: `✓ מקור מאומת\n🏷️ ${verifiedCategory}\n${verifiedReply}` };
+          submission?.result(assistant);
+          setMessages([...newMessages, assistant]);
           reportZeroWork(tel, "client_verified_store");
           if (!isAdmin && !sourceQuota) await subscription.incrementCount();
 
@@ -970,7 +992,9 @@ const Index = () => {
       if (!isPinpoint && !pasted.local) {
         const similarMatch = needsNeutralDocketLookup(pasted.contract) || needsBoundBookLookup(sourceType, normalized) || sourceType === "primary_legislation" ? null : compatibleArticleCache(sourceType, normalized, verifiedMatch ?? await findSimilarVerifiedSource(normalized));
         if (similarMatch) {
+          submission?.partial();
           setPendingSuggestion({
+            submission,
             suggestion: similarMatch,
             rawInput: rawText,
             normalized,
@@ -1017,7 +1041,9 @@ const Index = () => {
           }
         }
 
-        setMessages([...newMessages, { role: "assistant", content: bylineOnly ? "⚠️ לא נוצר אזכור מלא למאמר. נסו שוב עם שם המחבר וכותרת המאמר." : finalReply, completion: resolution?.completion, pastedCitation: resolution?.pastedCitation, foreignChoice: resolution?.foreignChoice, bookEditionChoice: resolution?.bookEditionChoice, bookEditionChoiceAccountId: user?.id, hebrewBookChoice: resolution?.hebrewBookChoice, hebrewBookChoiceAccountId: user?.id, countryQuestion: resolution?.countryQuestion }]);
+        const assistant: Message = { role: "assistant", content: bylineOnly ? "⚠️ לא נוצר אזכור מלא למאמר. נסו שוב עם שם המחבר וכותרת המאמר." : finalReply, completion: resolution?.completion, pastedCitation: resolution?.pastedCitation, foreignChoice: resolution?.foreignChoice, bookEditionChoice: resolution?.bookEditionChoice, bookEditionChoiceAccountId: user?.id, hebrewBookChoice: resolution?.hebrewBookChoice, hebrewBookChoiceAccountId: user?.id, countryQuestion: resolution?.countryQuestion };
+        submission?.result(assistant, resolution?.status);
+        setMessages([...newMessages, assistant]);
         setMessageSourceTypes((prev) => ({ ...prev, [assistantIndex]: effectiveSourceType }));
         setMessageRawInputs((prev) => ({ ...prev, [assistantIndex]: rawText }));
         // Credit already charged server-side by citation-chat (no frontend double-charge).
@@ -1092,9 +1118,10 @@ const Index = () => {
           }
         }
       };
-      await callAPI(prompt, messages, tel, { sourceType, rawInput: rawText }, onCitationSuccess);
+      await callAPI(prompt, messages, tel, { sourceType, rawInput: rawText }, onCitationSuccess, submission);
     } catch (err) {
       if ((err as { message?: string })?.message === "CITATION_RETRY_STALE") { citationStale = true; return; }
+      submission?.error();
 
       const e = err as Error & { isInvalidInput?: boolean; handled?: boolean; userMessage?: string; message?: string };
       // Restore the submitted input and exact pre-request history. The shared
@@ -1119,7 +1146,7 @@ const Index = () => {
       clearCitationRetry();
       return;
     }
-    void handleSend();
+    void handleSend(!loading && !quotaBlocksSend && input.trim() ? growth?.start(input.trim()) : undefined);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -1363,7 +1390,7 @@ const Index = () => {
                     {CITATION_EXAMPLES.map(({ label, input: exampleInput }) => (
                       <button
                         key={exampleInput}
-                        onClick={() => setInput(exampleInput)}
+                        onClick={() => { growth?.example(); setInput(exampleInput); }}
                         className="example-chip"
                         style={{ direction: "rtl" }}
                       >
@@ -1409,6 +1436,7 @@ const Index = () => {
                 <MessageBubble
                   key={i}
                   msg={msg}
+                  onCopyResult={growth && (ok => growth.copy(msg, ok))}
                   detectedType={msg.role === "assistant" ? (messageSourceTypes[i] ?? restoredSourceType(i)) : undefined}
                   foreignScope={msg.role === "assistant" && rawInputFor(i)
                     ? { accountId: user?.id, itemKey: chatClassificationKey(projectId, i), input: rawInputFor(i) }
@@ -1661,6 +1689,7 @@ const Index = () => {
                   } : undefined}
                   onSelectOption={(optionText: string) => {
                     setCitationStatus(null);
+                    growth?.select(msg);
                     // Prepend selection tag so edge function skips Perplexity search
                     const tagged = `[בחירת תוצאה] ${optionText.replace(/^\d+\.\s*/, '')}`;
                     setInput(tagged);
@@ -1772,7 +1801,7 @@ const Index = () => {
             <div className="input-field flex flex-1 min-w-0">
               <VerifiedAutocomplete
                 value={input}
-                onChange={(value) => { clearCitationRetry(); setInput(value); }}
+                onChange={(value) => { clearCitationRetry(); growth?.input(input, value); setInput(value); }}
                 onKeyDown={handleKeyDown}
                 onSelectCitation={async (citation, source) => {
                   if (loading) return;
@@ -1786,14 +1815,17 @@ const Index = () => {
                   clearCitationRetry();
                   setLoading(true);
                   let serverCitation: string | null;
+                  const submission = growth?.start(input.trim() || citation);
                   try { serverCitation = await accountLocal(citation, undefined, undefined, source?.id); }
-                  catch { return; }
+                  catch { submission?.error(); return; }
                   finally { setLoading(false); }
                   setInput("");
+                  const assistant: Message = { role: "assistant", content: `✓ מאומת\n${serverCitation ?? citation}` };
+                  submission?.result(assistant);
                   const newMessages: Message[] = [
                     ...messages,
                     { role: "user", content: citation },
-                    { role: "assistant", content: `✓ מאומת\n${serverCitation ?? citation}` },
+                    assistant,
                   ];
                   setMessages(newMessages);
                 }}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, useCallback } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
@@ -52,7 +52,9 @@ export interface UserUsage {
   lastActivityAt: string | null;
 }
 
-type MainTab = "analytics" | "sources" | "users" | "knowledge" | "contact";
+const GrowthDashboard = lazy(() => import("@/components/admin/GrowthDashboard"));
+
+type MainTab = "analytics" | "growth" | "sources" | "users" | "knowledge" | "contact";
 type SourceSubTab = "caselaw" | "legislation" | "literature" | "other" | "verified";
 
 const Admin = () => {
@@ -491,6 +493,7 @@ const Admin = () => {
   const isTabLoading = (tab: MainTab) => {
     switch (tab) {
       case "analytics": return !analyticsLoaded;
+      case "growth": return false;
       case "sources": return !sourcesLoaded;
       case "users": return !usersLoaded;
       case "knowledge": return !knowledgeLoaded;
@@ -506,6 +509,7 @@ const Admin = () => {
 
   const mainTabs = [
     { id: "analytics" as const, label: "📊 סטטיסטיקות" },
+    { id: "growth" as const, label: "📈 שיווק וצמיחה" },
     { id: "sources" as const, label: "📚 ניהול מקורות" },
     { id: "knowledge" as const, label: "🧠 מאגר ידע" },
     { id: "users" as const, label: "👥 משתמשים" },
@@ -521,21 +525,28 @@ const Admin = () => {
   ];
 
   return (
-    <div className="min-h-screen bg-background" style={{ direction: "rtl" }}>
+    <div className="min-h-screen bg-background [&>header]:flex-wrap [&>header]:gap-y-2 [&>header_p]:break-all" style={{ direction: "rtl" }}>
       <AdminHeader email={user?.email} onSignOut={async () => { await signOut(); window.location.href = "/"; }} />
 
-      <div className="max-w-6xl mx-auto px-6 py-6">
-        <div className="flex gap-1 bg-muted rounded-lg p-1 mb-6 w-fit">
+      <div className="max-w-6xl mx-auto px-3 sm:px-6 py-6">
+        <div className="flex flex-wrap gap-1 bg-muted rounded-lg p-1 mb-6 w-fit max-w-full">
           {mainTabs.map((tab) => (
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
+              aria-pressed={activeTab === tab.id}
               className={`mode-tab ${activeTab === tab.id ? "mode-tab-active" : "mode-tab-inactive"}`}
             >
               {tab.label}
             </button>
           ))}
         </div>
+
+        {activeTab === "growth" && user && isAdminResolved && isAdmin && (
+          <Suspense fallback={<TabSpinner />}>
+            <GrowthDashboard key={user.id} />
+          </Suspense>
+        )}
 
         {activeTab === "analytics" && (
           isTabLoading("analytics") ? <TabSpinner /> : (

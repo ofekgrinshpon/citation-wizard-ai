@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { splitQuickInput } from "../../supabase/functions/_shared/quickSplit";
@@ -7,11 +8,13 @@ import { quickRecord } from "../../supabase/functions/citation-chat/quickRecords
 import { bindQuickRequest, decodeQuickReceipt, quickHint } from "@/lib/quickCitationApi";
 import type { CitationPassStatus } from "@/lib/citationPassClient";
 const mock = vi.hoisted(()=>({
+  growth:vi.fn(),action:vi.fn(),debit:vi.fn(),
   office:false,remaining:3,
   passes:[] as CitationPassStatus[], passLoading:false, passResolved:true, passError:false,
   isAdmin:false, quotaLoading:false, quotaError:false,
   account:"offline-test",invoke:vi.fn(),single:vi.fn(),classify:vi.fn(),increment:vi.fn(),copy:vi.fn(),refresh:vi.fn(),
 }));
+vi.mock("@/lib/growth",()=>({trackGrowth:mock.growth,newGrowthAction:mock.action,growthEnabled:()=>true}));
 vi.mock("@/hooks/useAuth",()=>({useAuth:()=>({user:{id:mock.account},loading:false,isAdmin:mock.isAdmin,isAdminResolved:true})}));
 vi.mock("@/hooks/useProjects",()=>({useProjects:()=>({currentProject:null})}));
 vi.mock("@/hooks/useActivityLog",()=>({useActivityLog:()=>({log:vi.fn()})}));
@@ -26,7 +29,7 @@ vi.mock("@/hooks/useCitationSourceQuota",()=>({useCitationSourceQuota:()=>({
 })}));
 vi.mock("@/integrations/supabase/client",()=>({supabase:{
   auth:{getSession:async()=>({data:{session:{user:{id:mock.account},access_token:"fake"}}})},
-  functions:{invoke:mock.invoke},
+  functions:{invoke:mock.invoke},rpc:mock.debit,
 }}));
 vi.mock("@/lib/sourceTypeClassifier",()=>({resolveSourceType:mock.classify}));
 vi.mock("@/lib/functionError",()=>({invokeFunction:mock.single,retryCitationFunction:vi.fn(),citationRetryDisclosure:vi.fn()}));
@@ -60,7 +63,7 @@ function receipt(groupId:string,fail=false) {
 }
 async function mount() {
   const {default:Index} = await import("@/pages/Index");
-  render(<MemoryRouter><Index /></MemoryRouter>);
+  render(<MemoryRouter><TooltipProvider><Index /></TooltipProvider></MemoryRouter>);
 }
 function submit(text:string) {
   fireEvent.change(screen.getByLabelText("entry"),{target:{value:text}});
@@ -80,7 +83,8 @@ beforeEach(()=>{
   localStorage.clear();sessionStorage.clear();vi.resetAllMocks();
   mock.invoke.mockImplementation(async (_name,{body})=>({data:receipt(body.quickGroup.groupId)}));
   mock.classify.mockResolvedValue({sourceType:"primary_legislation",source:"regex"});
-  mock.copy.mockResolvedValue(undefined);
+  mock.copy.mockResolvedValue(true);
+  mock.action.mockImplementation(()=>webcrypto.randomUUID());
 });
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.unstubAllEnvs();});
 describe("first citation screen",()=>{
@@ -268,5 +272,123 @@ describe("real Quick Cite page with offline transport",()=>{
   it("routes each source independently and sends no classification for repeats",()=>{
     expect(parts.map(p=>quickHint(p)?.type)).toEqual(["basic_law","primary_legislation"]);
     expect(quickHint({text:"שם",kind:"ibid"})).toBeNull();
+  });
+});
+
+describe("single citation measurement in the web app", () => {
+  beforeEach(() => {
+    mock.debit.mockResolvedValue({ data: { ok: true, limited: true, remaining: 2 }, error: null });
+  });
+  const events = () => mock.growth.mock.calls.map(([name]) => name);
+  const copy = async () => fireEvent.click(await screen.findByRole("button", { name: "העתק" }));
+  const own = "נחמני נ׳ נחמני";
+
+  it("links autocomplete, result and successful copy, without linking content or the debit ID", async () => {
+    await mount();
+    fireEvent.change(screen.getByLabelText("entry"), { target: { value: own } });
+    fireEvent.click(screen.getByText("autocomplete"));
+    await copy();
+    await waitFor(() => expect(events()).toContain("copy_ok"));
+    const fields = { origin: "own", action: mock.action.mock.results[0].value };
+    expect(mock.growth.mock.calls).toEqual([
+      ["app_ready"], ["quota_ready"], ["input_started", { origin: "own" }],
+      ["submit", fields], ["result_ready", fields], ["copy_ok", fields],
+    ]);
+    expect(mock.debit).toHaveBeenCalledOnce();
+    expect(JSON.stringify(mock.debit.mock.calls)).not.toContain(fields.action);
+    expect(JSON.stringify(localStorage)).not.toContain(fields.action);
+
+    cleanup();
+    await mount();
+    await copy();
+    await waitFor(() => expect(mock.growth).toHaveBeenLastCalledWith("copy_ok", { origin: "unknown" }));
+    expect(mock.action).toHaveBeenCalledOnce();
+    expect(mock.debit).toHaveBeenCalledOnce();
+  });
+
+  it.each(["click", "paste"])("keeps examples separate after a %s and on a failed clipboard write", async route => {
+    await mount();
+    if (route === "click") fireEvent.click(screen.getByRole("button", { name: /חוק העונשין/ }));
+    else fireEvent.change(screen.getByLabelText("entry"), { target: { value: "  חוק העונשין  " } });
+    if (route === "click") expect(events()).toContain("example_selected");
+    mock.copy.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByText("autocomplete"));
+    await copy();
+    await waitFor(() => expect(events()).toContain("copy_failed"));
+    const fields = { origin: "example", action: mock.action.mock.results[0].value };
+    expect(mock.growth.mock.calls.slice(-3)).toEqual([
+      ["submit", fields], ["result_ready", fields], ["copy_failed", fields],
+    ]);
+    expect(events()).not.toContain("copy_ok");
+  });
+
+  it("keeps a failed request out of results and avoids transmitting input or error text", async () => {
+    mock.classify.mockResolvedValueOnce({sourceType:"unknown",source:"regex"});
+    mock.single.mockResolvedValueOnce({ errorInfo: { message: "sensitive test error", isInvalidInput: true } });
+    await mount();
+    submit(own);
+    await waitFor(() => expect(events()).toContain("citation_error"));
+    const fields = { origin: "own", action: mock.action.mock.results[0].value };
+    expect(mock.growth.mock.calls.slice(-2)).toEqual([["submit", fields], ["citation_error", fields]]);
+    expect(JSON.stringify(mock.growth.mock.calls)).not.toContain(own);
+    expect(JSON.stringify(mock.growth.mock.calls)).not.toContain("sensitive test error");
+    expect(JSON.stringify(mock.single.mock.calls)).not.toContain(fields.action);
+    expect(screen.getByLabelText("entry")).toHaveValue(own);
+  });
+
+  it("matches a typed submission to a displayed citation and copy without including the text", async () => {
+    mock.classify.mockResolvedValueOnce({sourceType:"unknown",source:"regex"});
+    mock.single.mockResolvedValueOnce({ data: { content: 'ע"א 5587/93 נחמני נ׳ נחמני, פ"ד מט(1) 485 (1995).' } });
+    await mount();
+    const input = screen.getByLabelText("entry");
+    fireEvent.change(input, {target: {value: own}});
+    fireEvent.keyDown(input, {key: "Enter"});
+    await copy();
+    await waitFor(() => expect(events()).toContain("copy_ok"));
+    const fields = { origin: "own", action: mock.action.mock.results[0].value };
+    expect(mock.growth.mock.calls.slice(-3)).toEqual([
+      ["submit", fields], ["result_ready", fields], ["copy_ok", fields],
+    ]);
+    expect(mock.single).toHaveBeenCalledOnce();
+    expect(mock.debit).not.toHaveBeenCalled();
+    expect(JSON.stringify(mock.single.mock.calls)).not.toContain(fields.action);
+    expect(JSON.stringify(mock.growth.mock.calls)).not.toContain(own);
+  });
+
+  it("allows copying a partial reply without counting it as activation", async () => {
+    mock.classify.mockResolvedValueOnce({sourceType:"unknown",source:"regex"});
+    mock.single.mockResolvedValueOnce({ data: { content: "נחמני נ׳ נחמני [חסר: שנה]" } });
+    await mount();
+    submit(own);
+    await copy();
+    await waitFor(() => expect(mock.copy).toHaveBeenCalledOnce());
+    expect(events()).toContain("result_partial");
+    expect(events()).not.toContain("result_ready");
+    expect(events()).not.toContain("copy_ok");
+  });
+
+  it("does not emit events in Office or for an administrator", async () => {
+    mock.office = true;
+    await mount();
+    fireEvent.change(screen.getByLabelText("entry"), { target: { value: own } });
+    cleanup();
+    mock.office = false;
+    mock.isAdmin = true;
+    await mount();
+    fireEvent.change(screen.getByLabelText("entry"), { target: { value: own } });
+    expect(mock.growth).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes a settled zero balance from a failed quota request", async () => {
+    mock.remaining = 0;
+    mock.quotaError = true;
+    await mount();
+    submit(own);
+    expect(events()).not.toContain("quota_ready");
+    expect(events()).not.toContain("submit");
+    cleanup();
+    mock.quotaError = false;
+    await mount();
+    expect(events()).toContain("quota_ready");
   });
 });

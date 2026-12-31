@@ -1,3 +1,4 @@
+import { GrowthObserver } from "@/components/GrowthObserver";
 import { claimGoogleReferralIntent, clearGoogleReferralIntent, clearStoredReferralCode, readGoogleReferralIntent } from "@/lib/googleReferralIntent";
 import { toast } from "sonner";
 import { useEffect, useState } from "react";
@@ -139,6 +140,7 @@ const App = () => (
               <Toaster />
               <Sonner />
               <Router>
+                {import.meta.env.VITE_GROWTH_ENABLED === "true" && <GrowthObserver />}
                 <Routes>
                   <Route path="/" element={<Landing />} />
                   <Route path="/auth" element={<Auth />} />

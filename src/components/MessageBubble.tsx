@@ -43,6 +43,7 @@ function extractRuleNumber(line: string): string | null {
 
 interface MessageBubbleProps {
   msg: Message;
+  onCopyResult?: (ok: boolean) => void;
   detectedType?: SourceType;
   onChangeSourceType?: (newType: SourceType, plan?: GenerationPlan) => void;
   onEdit?: (newContent: string) => void;
@@ -59,7 +60,7 @@ interface MessageBubbleProps {
   foreignScope?: { accountId: string | null | undefined; itemKey: string; input: string };
 }
 
-export function MessageBubble({ msg: rawMsg, detectedType, onChangeSourceType, onEdit, onUpdateAssistantContent, onSelectOption, onSelectBookEditionChoice, onSelectHebrewBookChoice, onSelectForeignChoice, onAnswerCountry, foreignScope }: MessageBubbleProps) {
+export function MessageBubble({ msg: rawMsg, onCopyResult, detectedType, onChangeSourceType, onEdit, onUpdateAssistantContent, onSelectOption, onSelectBookEditionChoice, onSelectHebrewBookChoice, onSelectForeignChoice, onAnswerCountry, foreignScope }: MessageBubbleProps) {
   // Rule 1.10 safety net: enforce Hebrew number-range order on display/copy,
   // including cached messages produced before the server-side fix.
   const msg: Message = rawMsg.role === "assistant"
@@ -138,8 +139,15 @@ export function MessageBubble({ msg: rawMsg, detectedType, onChangeSourceType, o
     const plainContent = citationToPlain(citationOnly);
 
     const richHtml = `<div dir="rtl" style="font-family: 'David', 'Times New Roman', serif;">${htmlContent}</div>`;
-    await copyRichText(richHtml, plainContent);
-    toast.success("הועתק ללוח!");
+    let ok = false;
+    try {
+      ok = !!plainContent.trim() && await copyRichText(richHtml, plainContent) === true;
+    } catch {
+      // Embedded browsers can reject clipboard access even on a user gesture.
+    }
+    if (ok) toast.success("הועתק ללוח!");
+    else toast.error("ההעתקה לא הצליחה. אפשר לסמן את האזכור ולהעתיק ידנית.");
+    if (!isOfficeAddin) onCopyResult?.(ok);
   };
 
   const isRuleLine = (line: string) =>
