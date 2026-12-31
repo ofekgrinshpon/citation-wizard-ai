@@ -65,9 +65,9 @@ function withoutDuplicateWindows(message: ChatMessage): string | undefined {
 
 // Recompute after each compaction/resume. A tool digest cannot substitute
 // for a literal. Require the same source, quote ID and entire stored text.
-function visibleQuotes(messages: readonly ChatMessage[], store: EvidenceStore): Set<string> {
+function visibleQuotes(messages: readonly ChatMessage[], store: EvidenceStore, keepLatestTurn: boolean): Set<string> {
   const visible = new Set<string>();
-  let remaining = CONTEXT.KEEP_RECENT_TOOL_MESSAGES;
+  let remaining = keepLatestTurn ? messages.length : CONTEXT.KEEP_RECENT_TOOL_MESSAGES;
   for (let i = messages.length - 1; i >= 0 && remaining; i--) {
     if (messages[i].role !== "tool") continue;
     remaining--;
@@ -104,11 +104,18 @@ function visibleQuotes(messages: readonly ChatMessage[], store: EvidenceStore): 
  * assistant monologues. Message structure (assistant tool_calls ↔ tool
  * results) is preserved so the transport stays valid.
  */
-export function compactAgentMessages(messages: ChatMessage[]): CompactionResult {
+export function compactAgentMessages(messages: ChatMessage[], keepLatestTurn = false): CompactionResult {
   const toolPositions = messages
     .map((m, i) => (m.role === "tool" ? i : -1))
     .filter((i) => i >= 0);
   const keep = new Set(toolPositions.slice(-CONTEXT.KEEP_RECENT_TOOL_MESSAGES));
+  if (keepLatestTurn) {
+    // A mixed D5 batch may be longer than the usual four responses. Every
+    // result must be shown once before a digest can replace it.
+    for (let i = messages.length - 1; i >= 0 && messages[i].role !== "assistant"; i--) {
+      if (messages[i].role === "tool") keep.add(i);
+    }
+  }
 
   let compacted = 0;
   let chars_saved = 0;
@@ -160,6 +167,8 @@ export function buildResearchStateMessage(input: {
   /** Post-compaction messages that will actually accompany this state. */
   visibleMessages?: readonly ChatMessage[];
   onSavings?: (chars: number) => void;
+  /** Private D5 only. The catalog sees exactly the messages sent with this state. */
+  d5Catalog?: (store: EvidenceStore, visible: ReadonlySet<string>) => string;
 }): string {
   const { intake, store, ledger, policy } = input;
   const sources = store.all().map((s) => {
@@ -227,63 +236,69 @@ export function buildResearchStateMessage(input: {
   // away, so without this block the agent would have no verbatim text left to
   // quote from and would reconstruct spans from memory — which the verifier
   // rejects. Full bodies still never enter the conversation.
-  const allQuotes = store.servedQuotes();
   const pins = new Set(autonomous ? store.pinnedQuoteIds() : []);
-  // Use the same number of slots. The agent may replace the oldest slots
-  // with selected excerpts without duplicating them in the fresh tail.
-  const quotes = pins.size ? [
-    ...allQuotes.filter(q => pins.has(q.quote_id)),
-    ...allQuotes.filter(q => !pins.has(q.quote_id)).slice(pins.size - QUOTE_LIMITS.STATE_QUOTES),
-  ] : allQuotes.slice(-QUOTE_LIMITS.STATE_QUOTES);
   if (pins.size) parts.push("קטעים שבחרת לשמור בהקשר — " + [...pins].join(", "));
   const active = intake.agent_direct_provider?.provider === "anthropic" ? undefined : input.visibleMessages;
-  const visible = active ? visibleQuotes(active, store) : new Set<string>();
-  const literals = new Set(quotes.map(q => q.quote_id));
-  let saved = 0;
-  if (quotes.length) {
-    parts.push(
-      `קטעים מילוליים שכבר הוגשו לך (העתק מהם מילה במילה ב-quoted_span; אין לנסח מחדש):\n${
-        quotes
-          .map((q) => {
-            const text = q.text.slice(0, QUOTE_LIMITS.STATE_CHARS);
-            const key = `[${q.quote_id}] ${q.source_id}${q.issue ? ` — ${q.issue}` : ""}`;
-            const original = `${key}:\n${text}`;
-            if (!visible.has(q.quote_id)) return original;
-            const pointer = `${key} (הטקסט בתוצאת הכלי)`;
-            saved += original.length - pointer.length;
-            return pointer;
-          })
-          .join("\n\n")
-      }`,
-    );
-  }
-  // Durable quote catalog (durable_quote_references_v1): every id, with a
-  // preview unless the literal is already in this request. Any of them can be
-  // cited in the memo as {source_id, quote_id} — no verbatim text needed.
-  // Keep old previews and the full pin set. The newest literal rows above
-  // already carry id + source + issue, so no second index entry is necessary.
-  const catalog = allQuotes.slice(-QUOTE_LIMITS.CATALOG_MAX).filter(q => !lean || !literals.has(q.quote_id));
-  if (catalog.length) {
-    const bySource = new Map<string, string[]>();
-    for (const q of catalog) {
-      const preview = ` | "${q.text.slice(0, QUOTE_LIMITS.CATALOG_PREVIEW_CHARS)}…"`;
-      const duplicate = active && (literals.has(q.quote_id) || visible.has(q.quote_id));
-      const line = `${q.quote_id}${q.issue ? ` | ${q.issue.slice(0, 60)}` : ""}${duplicate ? "" : preview}`;
-      if (duplicate) saved += preview.length;
-      const list = bySource.get(q.source_id) ?? [];
-      list.push(line);
-      bySource.set(q.source_id, list);
+  const d5 = lean && intake.research_variant === "d5" ? input.d5Catalog : undefined;
+  const visible = active ? visibleQuotes(active, store, !!d5) : new Set<string>();
+  if (d5) {
+    const catalog = d5(store, visible);
+    if (catalog) parts.push(catalog);
+  } else {
+    const allQuotes = store.servedQuotes();
+    // Use the same number of slots. The agent may replace the oldest slots
+    // with selected excerpts without duplicating them in the fresh tail.
+    const quotes = pins.size ? [
+      ...allQuotes.filter(q => pins.has(q.quote_id)),
+      ...allQuotes.filter(q => !pins.has(q.quote_id)).slice(pins.size - QUOTE_LIMITS.STATE_QUOTES),
+    ] : allQuotes.slice(-QUOTE_LIMITS.STATE_QUOTES);
+    const literals = new Set(quotes.map(q => q.quote_id));
+    let saved = 0;
+    if (quotes.length) {
+      parts.push(
+        `קטעים מילוליים שכבר הוגשו לך (העתק מהם מילה במילה ב-quoted_span; אין לנסח מחדש):\n${
+          quotes
+            .map((q) => {
+              const text = q.text.slice(0, QUOTE_LIMITS.STATE_CHARS);
+              const key = `[${q.quote_id}] ${q.source_id}${q.issue ? ` — ${q.issue}` : ""}`;
+              const original = `${key}:\n${text}`;
+              if (!visible.has(q.quote_id)) return original;
+              const pointer = `${key} (הטקסט בתוצאת הכלי)`;
+              saved += original.length - pointer.length;
+              return pointer;
+            })
+            .join("\n\n")
+        }`,
+      );
     }
-    parts.push(
-      `קטעים מילוליים שמורים הזמינים לשימוש בתזכיר (הטקסט המלא שמור בצד השרת). ניתן לבסס טענה עליהם בלי לשלוח טקסט מילולי, באמצעות evidence: {source_id, quote_id, reason}:\n${
-        [...bySource.entries()]
-          .map(([sid, lines]) => `${sid}:\n${lines.map((l) => `  - ${l}`).join("\n")}`)
-          .join("\n")
-      }`,
-    );
-  }
+    // Durable quote catalog (durable_quote_references_v1): every id, with a
+    // preview unless the literal is already in this request. Any of them can be
+    // cited in the memo as {source_id, quote_id} — no verbatim text needed.
+    // Keep old previews and the full pin set. The newest literal rows above
+    // already carry id + source + issue, so no second index entry is necessary.
+    const catalog = allQuotes.slice(-QUOTE_LIMITS.CATALOG_MAX).filter(q => !lean || !literals.has(q.quote_id));
+    if (catalog.length) {
+      const bySource = new Map<string, string[]>();
+      for (const q of catalog) {
+        const preview = ` | "${q.text.slice(0, QUOTE_LIMITS.CATALOG_PREVIEW_CHARS)}…"`;
+        const duplicate = active && (literals.has(q.quote_id) || visible.has(q.quote_id));
+        const line = `${q.quote_id}${q.issue ? ` | ${q.issue.slice(0, 60)}` : ""}${duplicate ? "" : preview}`;
+        if (duplicate) saved += preview.length;
+        const list = bySource.get(q.source_id) ?? [];
+        list.push(line);
+        bySource.set(q.source_id, list);
+      }
+      parts.push(
+        `קטעים מילוליים שמורים הזמינים לשימוש בתזכיר (הטקסט המלא שמור בצד השרת). ניתן לבסס טענה עליהם בלי לשלוח טקסט מילולי, באמצעות evidence: {source_id, quote_id, reason}:\n${
+          [...bySource.entries()]
+            .map(([sid, lines]) => `${sid}:\n${lines.map((l) => `  - ${l}`).join("\n")}`)
+            .join("\n")
+        }`,
+      );
+    }
 
-  if (saved > 0) input.onSavings?.(saved);
+    if (saved > 0) input.onSavings?.(saved);
+  }
   if (authorities.length) parts.push(`מצב הבאת אסמכתאות:\n${authorities.join("\n")}`);
   if (openTargets.length) {
     parts.push(

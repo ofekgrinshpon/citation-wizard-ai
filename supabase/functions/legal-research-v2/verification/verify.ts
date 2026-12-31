@@ -36,6 +36,7 @@ import { verifyJointSupport, type CheckedPair } from "./jointSupport.ts";
 import { isTemporallySensitive } from "./temporalValidity.ts";
 import { createSpanMatcher } from "./spanMatch.ts";
 import { verifySupport, type SupportInput } from "./supportVerifier.ts";
+import type { ApplicationAnchors } from "./d5Applications.ts";
 import { uniqueById } from "./uniqueById.ts";
 import {
   isLegalPropositionClaim,
@@ -168,6 +169,10 @@ function verifiedUploadLocator(
   }
   return locator;
 }
+interface D5Review {
+  application_candidates: Array<ApplicationAnchors & { claim_id: string; source_id: string; reason: string }>;
+}
+
 export async function verifyMemo(opts: {
   memo: ResearchMemo;
   store: EvidenceStore;
@@ -175,7 +180,9 @@ export async function verifyMemo(opts: {
   model: string;
   usage: UsageLedger;
   allowJoint?: boolean;
-}): Promise<VerificationOutcome> {
+  /** Synthetic question in the private D5 observer only. */
+  d5Question?: string;
+}): Promise<VerificationOutcome & { d5_review?: D5Review }> {
   const rejected: RejectedPair[] = [];
   const pair_trace = new Map<string, VerificationPairTrace>();
   const reject = (id: string, rejection: RejectedPair) => {
@@ -345,11 +352,17 @@ export async function verifyMemo(opts: {
     judgment: s.judgment,
     locator: s.source.user_document ? undefined : s.locator,
   }));
-  const { verdicts, error } = await verifySupport(inputs, { model: opts.model, usage: opts.usage });
+  const { verdicts, error } = await verifySupport(inputs, {
+    model: opts.model, usage: opts.usage, d5Question: opts.d5Question,
+  });
   const verdictById = uniqueById(verdicts, (v) => v.pair_id);
+  const d5_review: D5Review | undefined = opts.d5Question !== undefined ? { application_candidates: [] } : undefined;
 
+  // A hypothetical premise can never complete a partial citation, even
+  // indirectly via joint support or the alternative-bases review below.
+  const jointPairs = d5_review ? survivors.filter(s => !verdictById.get(s.pair_id)?.d5_application) : survivors;
   const joint = opts.allowJoint && !error
-    ? await verifyJointSupport(claimsById, survivors, verdictById, opts)
+    ? await verifyJointSupport(claimsById, jointPairs, verdictById, opts)
     : undefined;
   if (joint) {
     counters.joint_groups_checked = joint.checked;
@@ -378,11 +391,15 @@ export async function verifyMemo(opts: {
       fail(s.source.source_id, "support", "verifier_unavailable", detail);
       continue;
     }
-    if (v.support === "supports") {
+    if (v.support === "supports" || v.d5_application) {
       const failure = attributionFailure(s, claimsById.get(s.claim_id)!.proposition, v.judicial_basis);
       if (failure) {
         v = { ...v, support: "does_not_support", reason: failure };
         verdictById.set(s.pair_id, v);
+      } else if (v.d5_application && !isTemporallySensitive(claimsById.get(s.claim_id)!)) {
+        d5_review?.application_candidates.push({
+          claim_id: s.claim_id, source_id: s.source.source_id, reason: v.reason, ...v.d5_application,
+        });
       }
     }
     trace.verdict = v.support;
@@ -469,7 +486,7 @@ export async function verifyMemo(opts: {
   for (const { claim_id } of unsupported) {
     const original = claimsById.get(claim_id);
     if (!original || isTemporallySensitive(original) || !original.evidence.length) continue;
-    const pairs = survivors.filter(s => s.claim_id === claim_id);
+    const pairs = jointPairs.filter(s => s.claim_id === claim_id);
     if (pairs.length !== original.evidence.length || isLegalPropositionClaim(original.proposition)) continue;
     // An edit or a drafting risk is absent by definition from the uploaded
     // document. A negative *individual* verdict can lead to joint review
@@ -492,6 +509,7 @@ export async function verifyMemo(opts: {
     }
   }
   return {
+    ...(d5_review ? { d5_review } : {}),
     pair_trace,
     review_bases,
     pack: { claims, unsupported_claims: unsupported },

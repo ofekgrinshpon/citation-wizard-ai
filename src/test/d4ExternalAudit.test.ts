@@ -86,20 +86,22 @@ describe("D4 external validation", () => {
     expect(result.telemetry.research_experiment.author_ms).toBe(2000);
   });
 
-  it.each(["d4", "d4_fast"] as const)("only overlaps independent checks on the fast arm (%s)", async variant => {
+  it.each(["d4", "d4_fast", "d5"] as const)("only overlaps independent checks on efficient arms (%s)", async variant => {
     const f = fixture();
     f.intake.research_variant = variant;
     let rejectEvidence!: (reason: Error) => void;
     vi.mocked(verifyMemo).mockImplementationOnce(() => new Promise((_, reject) => { rejectEvidence = reject; }));
     const pending = finishD4Evaluation(f);
-    expect(auditFinalAnswer).toHaveBeenCalledTimes(variant === "d4_fast" ? 1 : 0);
+    expect(auditFinalAnswer).toHaveBeenCalledTimes(variant !== "d4" ? 1 : 0);
     rejectEvidence(new Error("unavailable"));
     const result = await pending;
     expect(auditFinalAnswer).toHaveBeenCalledTimes(1);
     expect(result.external_audit.status).toBe("incomplete");
     expect(result.external_audit.coverage?.status).toBe("ok");
     expect(result.answer_markdown).toBe(text);
-    expect(result.telemetry.research_experiment.parallel_audit).toBe(variant === "d4_fast");
+    expect(result.telemetry.research_experiment.parallel_audit).toBe(variant !== "d4");
+    expect(vi.mocked(verifyMemo).mock.calls[0][0].d5Question).toBe(variant === "d5" ? f.intake.question : undefined);
+    expect("overlapping_search_pairs" in result.telemetry.research_experiment).toBe(variant === "d5");
   });
 
   it("distinguishes an unavailable provider from a negative finding", async () => {

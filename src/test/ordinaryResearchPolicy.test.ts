@@ -102,7 +102,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("isolated research comparison through the request handler", () => {
   const experiment = { research_variant: "d3", background: true };
 
-  it.each(["control", "d3", "d4", "d4_fast"] as const)("pins %s with identical settings and a server run id", async variant => {
+  it.each(["control", "d3", "d4", "d4_fast", "d5"] as const)("pins %s with identical settings and a server run id", async variant => {
     const f = fixture();
     const response = await f.invoke({ ...experiment, research_variant: variant }, true);
     expect(response.status).toBe(202);
@@ -133,6 +133,7 @@ describe("isolated research comparison through the request handler", () => {
     const f = fixture();
     expect((await f.invoke(experiment)).status).toBe(403);
     expect((await f.invoke({ d4_chat: "v1" })).status).toBe(403);
+    expect((await f.invoke({ ...experiment, research_variant: "d5" })).status).toBe(403);
     expect((await f.invoke({ ...experiment, research_variant: "d4_fast" })).status).toBe(403);
     expect((await f.invoke({ ...experiment, research_variant: "d4" })).status).toBe(403);
     expect(f.charges).toHaveLength(0);
@@ -149,7 +150,7 @@ describe("isolated research comparison through the request handler", () => {
       { budgets: { max_agent_steps: 1000 } }, { research_contract: "new" }, { run_id: "chosen" },
       { resume_run_id: "saved" }, { action: "answer_clarification" }, { action: "resume_watchdog" },
     ]) {
-      for (const research_variant of ["d3", "d4", "d4_fast"]) {
+      for (const research_variant of ["d3", "d4", "d4_fast", "d5"]) {
         expect((await f.invoke({ ...experiment, research_variant, ...changes }, true)).status).toBe(400);
       }
     }

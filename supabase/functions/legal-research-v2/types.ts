@@ -61,7 +61,7 @@ export interface StatuteObligation {
 
 export interface Intake {
   /** Authenticated text-only experiment, pinned at creation. */
-  research_variant?: "control" | "d3" | "d4" | "d4_fast";
+  research_variant?: "control" | "d3" | "d4" | "d4_fast" | "d5";
   /** Pinned only after authenticated admin, server cohort and zero-delta debit checks. */
   d4_chat?: "v1";
   run_id: string;
@@ -691,7 +691,7 @@ export interface SourceFunnelRow {
 
 export interface V2Telemetry {
   research_experiment?: {
-    variant: "control" | "d3" | "d4" | "d4_fast";
+    variant: "control" | "d3" | "d4" | "d4_fast" | "d5";
     autonomous_at_delivery: boolean;
     pins_retained: number;
     pin_updates: number;
