@@ -57,7 +57,7 @@ const Landing = () => {
   };
 
   return (
-    <div dir="rtl" className="min-h-screen bg-white text-slate-900 [--muted-foreground:215_20%_38%] [--primary:199_88%_32%]">
+    <div dir="rtl" className="min-h-screen bg-white text-slate-900 [--muted-foreground:215_20%_38%]">
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur">
         <nav aria-label="ניווט ראשי" className="mx-auto flex min-h-16 max-w-6xl items-center gap-3 px-4 sm:px-6 md:min-h-[76px] md:gap-5">
           <button
@@ -69,12 +69,12 @@ const Landing = () => {
             <ReLexLogo size={62} className="max-w-none translate-x-[34px] -translate-y-2" />
           </button>
           <div className="hidden items-center gap-6 text-[15px] font-medium text-slate-700 md:flex">
-            <button onClick={scrollToHow} className="py-3 hover:text-primary">איך זה עובד</button>
-            <button onClick={scrollToPricing} className="py-3 hover:text-primary">כמה זה עולה</button>
-            <Link to="/contact" className="py-3 hover:text-primary">יצירת קשר</Link>
-            <Link to="/about" className="py-3 hover:text-primary">אודות</Link>
+            <button onClick={scrollToHow} className="py-3 hover:text-accent-foreground">איך זה עובד</button>
+            <button onClick={scrollToPricing} className="py-3 hover:text-accent-foreground">כמה זה עולה</button>
+            <Link to="/contact" className="py-3 hover:text-accent-foreground">יצירת קשר</Link>
+            <Link to="/about" className="py-3 hover:text-accent-foreground">אודות</Link>
           </div>
-          <Link to="/auth?mode=login" className="ms-auto rounded-xl border border-slate-300 px-5 py-2.5 text-sm font-bold leading-6 text-slate-800 transition-colors hover:border-primary hover:text-primary">
+          <Link to="/auth?mode=login" className="ms-auto rounded-xl border border-slate-300 px-5 py-2.5 text-sm font-bold leading-6 text-slate-800 transition-colors hover:border-primary hover:text-accent-foreground">
             התחברות
           </Link>
 
@@ -107,23 +107,23 @@ const Landing = () => {
       </header>
 
       <main>
-        <section aria-labelledby="landing-heading" className="border-b border-slate-200 bg-[radial-gradient(ellipse_at_18%_40%,#dff4f6,transparent_58%),linear-gradient(118deg,#edf4ff,#fcfefe_74%)] px-4 sm:px-6">
+        <section aria-labelledby="landing-heading" className="border-b border-slate-200 bg-[radial-gradient(ellipse_at_18%_40%,hsl(var(--accent)),transparent_62%),linear-gradient(118deg,hsl(var(--background)),white_74%)] px-4 sm:px-6">
           <div className="mx-auto max-w-[1104px] pb-5 pt-5 sm:pt-12 lg:pb-10 lg:pt-20 xl:pt-24">
             <div className="grid items-center justify-items-center gap-5 sm:gap-8 lg:grid-cols-[1.06fr_1fr] lg:gap-14 xl:gap-20">
               <div className="max-w-xl text-center lg:w-full lg:text-start">
-                <p className="mb-3 flex items-center justify-center gap-2 text-sm font-semibold text-teal-800 lg:mb-5 lg:justify-start lg:text-base">
+                <p className="mb-3 flex items-center justify-center gap-2 text-sm font-semibold text-accent-foreground lg:mb-5 lg:justify-start lg:text-base">
                   <Scale className="size-5" aria-hidden="true" />
                   אזכורים משפטיים
                 </p>
                 <h1 id="landing-heading" className="text-balance font-sans text-[clamp(1.75rem,8.35vw,3.25rem)] font-bold leading-[1.16] tracking-tight lg:text-[clamp(2.7rem,4.25vw,3.15rem)]">
                   יש לכם מספר הליך?{" "}
-                  <span className="block text-teal-700">בואו נהפוך אותו לאזכור.</span>
+                  <span className="block text-primary">בואו נהפוך אותו לאזכור.</span>
                 </h1>
                 <p className="mx-auto mt-3 max-w-md text-pretty text-base leading-relaxed text-slate-700 sm:text-lg lg:mx-0 lg:mt-5 lg:leading-8">
                   ReLex מנסה לזהות את פסק הדין ולהכין אזכור לפי כללי האזכור האחיד. אפשר להתחיל גם בשם של חוק, ספר או מאמר.
                 </p>
                 <div className="mx-auto mt-5 flex max-w-xs flex-col items-center gap-2 lg:mx-0 lg:mt-7 lg:w-fit">
-                  <Link to={signupPath} className="inline-flex min-h-[52px] w-full items-center justify-center gap-4 rounded-xl bg-gradient-to-l from-sky-700 to-teal-700 px-8 py-3 text-lg font-bold text-white shadow-lg shadow-teal-900/15 transition-shadow hover:shadow-xl focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-700">
+                  <Link to={signupPath} className="inline-flex min-h-[52px] w-full items-center justify-center gap-4 rounded-xl bg-[image:var(--gradient-primary)] px-8 py-3 text-[19px] font-bold leading-7 text-primary-foreground shadow-lg shadow-primary/20 transition-shadow hover:shadow-xl focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent-foreground">
                     לנסות עם מקור משלי
                     <ArrowLeft className="size-5" aria-hidden="true" />
                   </Link>
@@ -137,7 +137,7 @@ const Landing = () => {
         </section>
 
         {/* Capabilities Section */}
-        <section id="how-it-works" ref={howRef} className="scroll-mt-20 py-12 sm:py-16 px-4 max-w-6xl mx-auto relative z-10">
+        <section id="how-it-works" ref={howRef} className="[--primary:var(--accent-foreground)] scroll-mt-20 py-12 sm:py-16 px-4 max-w-6xl mx-auto relative z-10">
           <HowItWorksTabs />
 
           <p className="text-center text-sm text-muted-foreground mt-6">התוצאות דורשות בדיקה מול המקורות. אין תמיכה בכל סוג מקור או בכל עיצוב Word.</p>
@@ -153,7 +153,7 @@ const Landing = () => {
         </section>
 
         {/* Pricing Section */}
-        <section id="pricing" ref={pricingRef} className="scroll-mt-20 py-12 sm:py-16 px-4 max-w-6xl mx-auto relative z-10">
+        <section id="pricing" ref={pricingRef} className="[--primary:204_70%_35%] scroll-mt-20 py-12 sm:py-16 px-4 max-w-6xl mx-auto relative z-10">
           <div className="text-center mb-12 space-y-3">
             <h2 className="text-2xl md:text-3xl font-bold text-foreground">
               חבילות אזכורים

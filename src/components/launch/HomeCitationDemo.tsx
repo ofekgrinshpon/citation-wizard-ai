@@ -45,10 +45,10 @@ export function HomeCitationDemo({ signupPath }: { signupPath?: string }) {
   return (
     <section id="citation-demo" aria-labelledby={headingId} dir="rtl"
       className="relative isolate w-full min-w-0 max-w-lg text-start">
-      <div aria-hidden="true" className="absolute inset-1 -z-10 -rotate-3 rounded-2xl border border-teal-200/80 bg-teal-50 shadow-sm sm:-rotate-[4deg]" />
+      <div aria-hidden="true" className="absolute inset-1 -z-10 -rotate-3 rounded-2xl border border-primary/25 bg-accent shadow-sm sm:-rotate-[4deg]" />
       <div className="relative rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_14px_48px_-18px_rgba(20,68,98,0.25)] sm:p-8">
         <div className="flex items-center gap-2.5">
-          <Quote aria-hidden="true" className="size-6 shrink-0 fill-teal-700 text-teal-700" />
+          <Quote aria-hidden="true" className="size-6 shrink-0 fill-primary text-primary" />
           <h2 id={headingId} className="font-sans text-xl font-bold text-slate-900 sm:text-2xl">נסו אזכור מהיר</h2>
         </div>
         <p id={hintId} className="mt-1 text-sm text-slate-600">דוגמה מוכנה, ללא הרשמה</p>
@@ -65,7 +65,7 @@ export function HomeCitationDemo({ signupPath }: { signupPath?: string }) {
               className="mt-1 block w-full resize-none [field-sizing:content] bg-transparent font-sans text-base leading-6 text-slate-900 outline-none sm:text-lg sm:leading-7" />
           </div>
           <button type="submit" aria-controls={statusId} aria-expanded={revealed}
-            className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-teal-700 font-sans font-bold text-teal-800 transition-colors hover:bg-teal-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700">
+            className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-primary font-sans font-bold text-accent-foreground transition-colors hover:bg-primary/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-foreground">
             {revealed ? "הסתרת האזכור לדוגמה" : "הצגת האזכור לדוגמה"}
             <ArrowDown className={revealed ? "size-4 rotate-180" : "size-4"} aria-hidden="true" />
           </button>
@@ -73,21 +73,21 @@ export function HomeCitationDemo({ signupPath }: { signupPath?: string }) {
         <div id={statusId} aria-live="polite">
           {revealed && (
             <div ref={resultRef} className="mt-3 scroll-mb-8 scroll-mt-20">
-              <div className="rounded-xl bg-teal-50 px-4 pb-2 pt-3">
-                <p className="mb-1 text-sm font-semibold text-teal-800">האזכור לדוגמה</p>
+              <div className="rounded-xl bg-primary/[0.07] px-4 pb-2 pt-3">
+                <p className="mb-1 text-sm font-semibold text-accent-foreground">האזכור לדוגמה</p>
                 <p ref={citationRef} tabIndex={-1} className="break-words text-base leading-relaxed text-slate-900">
                   {docket} <strong>{parties}</strong>{locator}
                 </p>
                 <div className="flex flex-wrap items-center gap-x-3">
                   <button type="button" onClick={copyCitation}
-                    className="inline-flex min-h-11 items-center gap-1.5 rounded-md font-sans text-sm font-bold text-teal-800 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700">
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-md font-sans text-sm font-bold text-accent-foreground hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-foreground">
                     <Copy aria-hidden="true" className="size-4" /> העתקת האזכור
                   </button>
                   <p role="status" className="text-sm leading-relaxed text-slate-700">{copyStatus}</p>
                 </div>
               </div>
               {signupPath && (
-                <Link to={signupPath} className="mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-3 py-2 font-bold text-white hover:bg-teal-800">
+                <Link to={signupPath} className="mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-accent-foreground px-3 py-2 font-bold text-primary-foreground hover:brightness-90">
                   להרשמה וניסיון עם מקור משלי
                   <ArrowLeft className="size-4" aria-hidden="true" />
                 </Link>
