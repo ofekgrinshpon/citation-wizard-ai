@@ -4,7 +4,8 @@ import { MAX_PINNED_QUOTES } from "../evidence/quotable.ts";
 import { eligibleD4Chat } from "../beta/d4Pilot.ts";
 import { hasPrivateInputs } from "./planTools.ts";
 
-export const efficientD4 = (i: Intake) => i.research_variant === "d4_fast" || i.research_variant === "d5" || i.d4_chat === "v1";
+export const compactPilot = (i: Intake) => i.research_variant === "d5" || i.research_variant === "d6";
+export const efficientD4 = (i: Intake) => i.research_variant === "d4_fast" || compactPilot(i) || i.d4_chat === "v1";
 export const independentAuthor = (i: Intake) => i.research_variant === "d4" || efficientD4(i);
 
 // The handler validates enrolled chat separately before research and on resume.

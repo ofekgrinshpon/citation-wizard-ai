@@ -70,7 +70,7 @@ export function pendingToolCalls(
     calls[results.length]?.name !== "fetch" || (marker.attempts !== 1 && marker.attempts !== 2))) return invalid();
   const pendingCalls = calls.slice(results.length);
   const pair = pending.parallel_search;
-  // Only the server-selected D5 arm can journal a pair inside a larger
+  // Only a server-selected compact pilot can journal a pair inside a larger
   // turn. It must start at the cursor, even when earlier tools succeeded.
   if (pair !== undefined && (marker || !Array.isArray(pair) || pair.length !== 2 ||
     (!allowSearchWindow && calls.length !== 2) || pendingCalls.length < 2 ||

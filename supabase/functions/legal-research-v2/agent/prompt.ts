@@ -76,6 +76,12 @@ const INDEPENDENT_AUTHOR = `אתה חוקר משפטי ישראלי. כתוב ל
 export function researchSystemPrompt(intake: Intake): string {
   if (independentAuthor(intake) && autonomousResearch(intake)) {
     if (!efficientD4(intake)) return INDEPENDENT_AUTHOR;
+    if (intake.research_variant === "d6") return INDEPENDENT_AUTHOR + "\n" +
+      "כשכבר ידוע לך מה דרוש, אפשר לחסוך תור ולשלוח יחד פעולות שבחרת, כולל שני חיפושים, כמה קריאות fetch ו־pin_quotes. " +
+      'למשל, אחרי fetch({result_id:"R1"}) אפשר באותו תור לבקש fetch({same_turn_result:"R1",locator:"7"}) לעיון מקומי נוסף אם המסמך התקבל. ' +
+      "אפשר גם להמתין לתוצאה ולבחור לפיה את הצעד הבא. בקטלוג אפשר לצטט לפי quote_id או להציג שוב קטעים מלאים באמצעות pin_quotes עם כל הבחירות לשמירה.\n" +
+      "שקול איזו עובדה או ראיה עשויה לשנות את המסקנה ועד כמה המקרה דומה לפסיקה שעליה הסתמכת. כשהמידע חסר, הסבר את השלכותיו בלי להניח אותו. " +
+      "ב־proposition תעד את מה שהמקור מבסס עם סייגיו. כתוב את היישום בפסקה המקושרת ושמור בגוף התשובה על אסמכתאות בלי מזהים פנימיים.";
     if (intake.research_variant === "d5") return INDEPENDENT_AUTHOR + "\n" +
       "אפשר לבקש יחד פעולות עצמאיות, כולל זוגות search סמוכים במקביל וקריאות fetch למיקומים שונים. בחר מתי להעמיק לפי מה שעשוי לשנות את התשובה. " +
       "קטעים קודמים מסומנים בקטלוג. אפשר לצרף quote_id שכבר קראת בלי לחפש שוב. כדי להציג שוב קטע מלא השתמש ב־pin_quotes עם כל הבחירות לשמירה. " +

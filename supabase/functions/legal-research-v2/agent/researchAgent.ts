@@ -1,6 +1,7 @@
+import { d6ToolSpec, resolveTurnRead } from "./d6Reads.ts";
 import { createD5Catalog, d5ToolSpec, projectD5History } from "./d5Context.ts";
 import { compactD4Readings, d4SubmissionSpec } from "./d4Context.ts";
-import { autonomousResearch, autonomySpec, efficientD4, independentAuthor, PIN_QUOTES } from "./autonomy.ts";
+import { autonomousResearch, autonomySpec, compactPilot, efficientD4, independentAuthor, PIN_QUOTES } from "./autonomy.ts";
 import { EVIDENCE_GUIDANCE, usesAnswerReview } from "./answerCorrection.ts";
 import { ordinaryFailureIsDefinitive } from "../shared/ordinaryDirect.ts";
 import { runtimeDiagnostic, setRuntimeDiagnosticStep } from "../shared/runtimeDiagnostics.ts";
@@ -304,6 +305,9 @@ export interface AgentContextStats
   d4_read_chars_saved?: number;
   d5_archived_chars?: number;
   d5_catalog_turns?: number;
+  d6_local_reads?: number;
+  d6_local_reads_new_quote?: number;
+  d6_unresolved_reads?: number;
   /** ask_user clarification pauses (answer mode). */
   ask_user_calls: number;
   user_clarification_turns: number;
@@ -672,8 +676,9 @@ export async function runResearchAgent(opts: {
   const autonomous = autonomousResearch(opts.intake);
   const independent = autonomous && independentAuthor(opts.intake);
   const efficient = independent && efficientD4(opts.intake);
-  const d5 = efficient && opts.intake.research_variant === "d5";
-  const d5Catalog = d5 ? createD5Catalog() : undefined;
+  const d6 = efficient && opts.intake.research_variant === "d6";
+  const compact = efficient && compactPilot(opts.intake);
+  const d5Catalog = compact ? createD5Catalog() : undefined;
   const memoTool = efficient ? d4SubmissionSpec(AGENT_ANSWER_MEMO_TOOL)
     : opts.intake.agent_authored_answer ? AGENT_ANSWER_MEMO_TOOL : MEMO_TOOL;
   const askUserAllowed = !!opts.intake.ask_user_enabled && opts.allowAskUser !== false;
@@ -697,7 +702,8 @@ export async function runResearchAgent(opts: {
     ...(privateInputs ? DOCUMENT_TOOL_SPECS : []),
     ...(askUserAllowed || keepAskDeclaration ? [ASK_USER_TOOL as ToolSpec] : []),
   ].filter(t => (!independent || t.name !== CONFIRM_MEMO_TOOL_NAME) && permittedTool(opts.intake, t.name))
-    .map(t => corpusOnly ? localToolSpec(t) : d5 ? d5ToolSpec(t) : t);
+    .map(t => corpusOnly ? localToolSpec(t) : compact ? d5ToolSpec(t) : t)
+    .map(t => d6 ? d6ToolSpec(t) : t);
   const declared = new Set(toolSpecs.map(t => t.name));
   const canAcquire = () => externalAllowed && Date.now() < deadlineAt && policy.checkTool("fetch") === null;
   const boundedFetch: typeof runFetch = (store, results, input, history, options) =>
@@ -814,7 +820,7 @@ export async function runResearchAgent(opts: {
       try {
         res = {
           ok: true, http_status: 200, terminal: false, content: "", finish_reason: "tool_calls",
-          tool_calls: pendingToolCalls(messages, toolTurn, opts.intake.run_id, policy.steps, d5),
+          tool_calls: pendingToolCalls(messages, toolTurn, opts.intake.run_id, policy.steps, compact),
           prompt_tokens: toolTurn.prompt_tokens, completion_tokens: toolTurn.completion_tokens,
         };
       } catch {
@@ -836,12 +842,12 @@ export async function runResearchAgent(opts: {
       // request-size overflow fails closed in the native adapter, never truncates.
       const compaction = opts.intake.agent_direct_provider?.provider === "anthropic"
         ? { messages: [...messages], compacted: 0, chars_saved: 0 }
-        : compactAgentMessages(dropPriorStateMessages(messages), d5);
+        : compactAgentMessages(dropPriorStateMessages(messages), compact);
       if (compaction.compacted) {
         stats.context_compactions += compaction.compacted;
         stats.context_chars_saved += compaction.chars_saved;
       }
-      const history = d5 ? projectD5History(compaction.messages, opts.store) : null;
+      const history = compact ? projectD5History(compaction.messages, opts.store) : null;
       if (history) {
         stats.d5_archived_chars = (stats.d5_archived_chars ?? 0) + history.saved;
         stats.d5_catalog_turns = (stats.d5_catalog_turns ?? 0) + 1;
@@ -1058,7 +1064,7 @@ export async function runResearchAgent(opts: {
     let turnAction = toolTurn.turn_action;
     let turnNoOp = toolTurn.turn_no_op;
 
-    // D5 may overlap adjacent searches within a larger turn. Never skip
+    // Compact pilots may overlap adjacent searches within a larger turn. Never skip
     // across another tool. Settle and save both results in request order
     // before considering the next pair against the updated budget/cache.
     let nextSearch: SearchToolOutput | undefined;
@@ -1067,7 +1073,7 @@ export async function runResearchAgent(opts: {
       let paired = nextSearch;
       nextSearch = undefined;
       const next = res.tool_calls[index + 1];
-      if (!paired && (batch.length === 2 || d5) && !invalidDocumentBatch && !awaitingUser &&
+      if (!paired && (batch.length === 2 || compact) && !invalidDocumentBatch && !awaitingUser &&
           call.name === "search" && next?.name === "search") {
         const interrupted = !!toolTurn.parallel_search;
         const pair = await parallelSearchPair({
@@ -1098,7 +1104,7 @@ export async function runResearchAgent(opts: {
       }
       const messageCountBeforeCall = messages.length;
       try {
-        const args = parseJsonLoose<Record<string, unknown>>(call.arguments) ?? {};
+        let args = parseJsonLoose<Record<string, unknown>>(call.arguments) ?? {};
         turnAction = turnAction || call.name;
         // Every tool call needs a result message; once the run is parked for
         // the user, sibling calls of the same turn are skipped, not executed.
@@ -1112,6 +1118,18 @@ export async function runResearchAgent(opts: {
             advice: "עד ארבע קריאות בתור מסמך. הגש תזכיר או שאלה בנפרד.",
           }) });
           continue;
+        }
+        const turnRead = d6 && call.name === "fetch" && args.same_turn_result !== undefined;
+        if (turnRead) {
+          const local = resolveTurnRead(args, messages, toolTurn.assistant_index, discovered, opts.store);
+          if (!local) {
+            stats.d6_unresolved_reads = (stats.d6_unresolved_reads ?? 0) + 1;
+            trace.push({ step: policy.steps, tool: "fetch", input: {}, summary: "unresolved_turn_read" });
+            messages.push({ role: "tool", tool_call_id: call.id,
+              content: JSON.stringify({ error: "unresolved_turn_read", executed: false }) });
+            continue;
+          }
+          args = local;
         }
         const localQuery = privateCorpusQuery(opts.intake, call.name, args, discovered);
         if (localQuery) args.query = localQuery;
@@ -1902,6 +1920,10 @@ export async function runResearchAgent(opts: {
           // Span-hunting discipline (v2_span_hunting_efficiency_v1): a targeted
           // re-read is productive only when it adds a NEW quotable excerpt.
           if (out.already_read && typeof args.source_id === "string") {
+            if (turnRead) {
+              stats.d6_local_reads = (stats.d6_local_reads ?? 0) + 1;
+              if (out.new_quote_count) stats.d6_local_reads_new_quote = (stats.d6_local_reads_new_quote ?? 0) + 1;
+            }
             stats.targeted_rereads += 1;
             const newQuotes = out.new_quote_count ?? 0;
             if (newQuotes > 0) stats.targeted_rereads_new_quote += 1;
