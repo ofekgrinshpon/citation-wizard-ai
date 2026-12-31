@@ -2808,6 +2808,7 @@ function handleCitationRequest(req: Request, permit?: QuickPermit): Promise<Resp
                       );
                       if (fuRun.resp?.ok) {
                         const fu = await fuRun.resp.json();
+                        if (typedPadi) groundedFollowupEvidence = fu;
                         const fuResults: Array<Record<string, unknown>> = Array.isArray(fu.search_results) ? fu.search_results : [];
                         const fuAnchored = fuResults.filter((r) => typeof r.url === "string" && (
                           urlContainsDocket(r.url, docketAnchor) ||
@@ -2856,6 +2857,7 @@ function handleCitationRequest(req: Request, permit?: QuickPermit): Promise<Resp
                       );
                       if (fuRun.resp?.ok) {
                         const fu = await fuRun.resp.json();
+                        if (typedPadi) groundedFollowupEvidence = fu;
                         const fuResults: Array<Record<string, unknown>> = Array.isArray(fu.search_results) ? fu.search_results : [];
                         const proofUrl = strictSnippetEvidence(fuResults, docketMatchIndices, cand.party1, cand.party2);
                         const fuJson = String(fu.choices?.[0]?.message?.content ?? "").match(/\{[\s\S]*\}/);
@@ -2911,9 +2913,21 @@ function handleCitationRequest(req: Request, permit?: QuickPermit): Promise<Resp
                   // A trusted source quoting this exact docket, both parties and
                   // its פ"ד as one citation supplies all three together, so a
                   // weaker caption from another site cannot block the reporter
-                  // proof. Absent, conflicting or incompatible: no change at all.
+                  // proof. Caption ambiguity alone still uses exact matching.
+                  let competingPages = false;
                   const adoptTypedCitation = (payloads: unknown[]): boolean => {
-                    const bound = findTypedPadiCitation({ caseType, caseNumber: caseNum, filingYear: typedFiling }, payloads);
+                    const guardPages = typeof Deno === "undefined" || Deno.env.get("CITATION_PADI_PAGE_CONFLICT") !== "off";
+                    const target = { caseType, caseNumber: caseNum, filingYear: typedFiling };
+                    // Party-search results can expose a second opening page, never supply
+                    // the publication itself. Scan only trusted complete citation units.
+                    const observed = guardPages && groundedFollowupEvidence
+                      ? [...payloads, groundedFollowupEvidence] : payloads;
+                    const checked = findTypedPadiCitation(target, observed, guardPages ? typedPublicationCompatible : undefined);
+                    if (checked.kind === "conflict" && checked.competingPages) {
+                      competingPages = true;
+                      return false;
+                    }
+                    const bound = observed === payloads ? checked : findTypedPadiCitation(target, payloads);
                     if (bound.kind !== "verified" || !typedPublicationCompatible(bound.publication)) return false;
                     if (bound.party1 !== parsed.party1 || bound.party2 !== parsed.party2) {
                       console.log(`[case-law] typed_citation_bound parties from trusted citation: "${bound.party1}" נ' "${bound.party2}" (had "${parsed.party1 ?? ""}" נ' "${parsed.party2 ?? ""}")`);
@@ -2923,6 +2937,8 @@ function handleCitationRequest(req: Request, permit?: QuickPermit): Promise<Resp
                     return true;
                   };
                   const applyTypedEvidence = () => {
+                    // Never resolve a page conflict solely by selecting a party spelling.
+                    if (competingPages) typedEvidence = { kind: "conflict" };
                     if (typedEvidence.kind === "verified" && typedFiling !== null) {
                       const { publication, date } = typedEvidence;
                       if (typedPublicationCompatible(publication)) {
@@ -2941,11 +2957,8 @@ function handleCitationRequest(req: Request, permit?: QuickPermit): Promise<Resp
                     }
                   };
                   if (typedPadi && parsed.found) {
-                    adoptTypedCitation([pData, groundedFollowupEvidence]);
-                    typedEvidence = mergeTypedPadiEvidence(
-                      findTypedPadiEvidence(typedTarget(), pData),
-                      findTypedPadiEvidence(typedTarget(), groundedFollowupEvidence),
-                    );
+                    adoptTypedCitation([pData]);
+                    typedEvidence = findTypedPadiEvidence(typedTarget(), pData);
                     applyTypedEvidence();
                   } else if (typedPadi && parsed.isPublished) {
                     dropPublication(parsed, "typed decision lacks a verified caption");
@@ -3010,8 +3023,8 @@ function handleCitationRequest(req: Request, permit?: QuickPermit): Promise<Resp
                       if (verifyResp.ok) {
                         const vData = await verifyResp.json();
                         if (typedPadi) {
-                          typedEvidence = adoptTypedCitation([pData, groundedFollowupEvidence, vData])
-                            ? [pData, groundedFollowupEvidence, vData].reduce<TypedPadiEvidence>(
+                          typedEvidence = adoptTypedCitation([pData, vData])
+                            ? [pData, vData].reduce<TypedPadiEvidence>(
                               (acc, data) => mergeTypedPadiEvidence(acc, findTypedPadiEvidence(typedTarget(), data)), { kind: "none" })
                             : mergeTypedPadiEvidence(typedEvidence, findTypedPadiEvidence(typedTarget(), vData));
                           applyTypedEvidence();
