@@ -1,3 +1,5 @@
+import { applyD7Pins, d7ToolSpec, splitD7Pins } from "./d7Memory.ts";
+import { createD7Catalog, projectD7History } from "./d7Context.ts";
 import { d6ToolSpec, resolveTurnRead } from "./d6Reads.ts";
 import { createD5Catalog, d5ToolSpec, projectD5History } from "./d5Context.ts";
 import { compactD4Readings, d4SubmissionSpec } from "./d4Context.ts";
@@ -308,6 +310,12 @@ export interface AgentContextStats
   d6_local_reads?: number;
   d6_local_reads_new_quote?: number;
   d6_unresolved_reads?: number;
+  d7_bundled_pins?: number;
+  d7_invalid_pins?: number;
+  d7_history_chars?: number;
+  d7_catalog_chars?: number;
+  d7_section_misses?: number;
+  d7_repeat_quotes?: number;
   /** ask_user clarification pauses (answer mode). */
   ask_user_calls: number;
   user_clarification_turns: number;
@@ -676,9 +684,12 @@ export async function runResearchAgent(opts: {
   const autonomous = autonomousResearch(opts.intake);
   const independent = autonomous && independentAuthor(opts.intake);
   const efficient = independent && efficientD4(opts.intake);
-  const d6 = efficient && opts.intake.research_variant === "d6";
+  const d7 = efficient && opts.intake.research_variant === "d7";
+  const turnReads = d7 || (efficient && opts.intake.research_variant === "d6");
   const compact = efficient && compactPilot(opts.intake);
-  const d5Catalog = compact ? createD5Catalog() : undefined;
+  const d5Catalog = d7 ? createD7Catalog(chars => {
+    stats.d7_catalog_chars = (stats.d7_catalog_chars ?? 0) + chars;
+  }) : compact ? createD5Catalog() : undefined;
   const memoTool = efficient ? d4SubmissionSpec(AGENT_ANSWER_MEMO_TOOL)
     : opts.intake.agent_authored_answer ? AGENT_ANSWER_MEMO_TOOL : MEMO_TOOL;
   const askUserAllowed = !!opts.intake.ask_user_enabled && opts.allowAskUser !== false;
@@ -703,7 +714,8 @@ export async function runResearchAgent(opts: {
     ...(askUserAllowed || keepAskDeclaration ? [ASK_USER_TOOL as ToolSpec] : []),
   ].filter(t => (!independent || t.name !== CONFIRM_MEMO_TOOL_NAME) && permittedTool(opts.intake, t.name))
     .map(t => corpusOnly ? localToolSpec(t) : compact ? d5ToolSpec(t) : t)
-    .map(t => d6 ? d6ToolSpec(t) : t);
+    .map(t => turnReads ? d6ToolSpec(t) : t)
+    .map(t => d7 ? d7ToolSpec(t) : t);
   const declared = new Set(toolSpecs.map(t => t.name));
   const canAcquire = () => externalAllowed && Date.now() < deadlineAt && policy.checkTool("fetch") === null;
   const boundedFetch: typeof runFetch = (store, results, input, history, options) =>
@@ -847,9 +859,11 @@ export async function runResearchAgent(opts: {
         stats.context_compactions += compaction.compacted;
         stats.context_chars_saved += compaction.chars_saved;
       }
-      const history = compact ? projectD5History(compaction.messages, opts.store) : null;
+      const memory = d7 ? projectD7History(compaction.messages, opts.store) : undefined;
+      const history = memory ?? (compact ? projectD5History(compaction.messages, opts.store) : null);
+      if (memory) stats.d7_history_chars = (stats.d7_history_chars ?? 0) + memory.d7Saved;
       if (history) {
-        stats.d5_archived_chars = (stats.d5_archived_chars ?? 0) + history.saved;
+        stats.d5_archived_chars = (stats.d5_archived_chars ?? 0) + history.saved - (memory?.d7Saved ?? 0);
         stats.d5_catalog_turns = (stats.d5_catalog_turns ?? 0) + 1;
       }
       const stateMessage = buildResearchStateMessage({
@@ -1119,7 +1133,9 @@ export async function runResearchAgent(opts: {
           }) });
           continue;
         }
-        const turnRead = d6 && call.name === "fetch" && args.same_turn_result !== undefined;
+        const bundle = d7 ? splitD7Pins(call.name, args) : undefined;
+        if (bundle) args = bundle.args;
+        const turnRead = turnReads && call.name === "fetch" && args.same_turn_result !== undefined;
         if (turnRead) {
           const local = resolveTurnRead(args, messages, toolTurn.assistant_index, discovered, opts.store);
           if (!local) {
@@ -1435,6 +1451,10 @@ export async function runResearchAgent(opts: {
             content: JSON.stringify({ ok, pinned: ids, ...(!ok ? { error: summary } : {}) }) });
           continue;
         }
+        // No local effects for a denied call or an unresolved same-turn handle.
+        // The selection is independent of whether the requested research succeeds.
+        const kept = bundle?.selection === undefined ? undefined
+          : applyD7Pins(opts.store, bundle.selection, toolTurn.quotes_before);
         const callKey = toolCallKey(call.name, args);
         let repeatWarning: string | null = null;
         let repeatCount = commit.repeatCount(callKey);
@@ -1924,6 +1944,12 @@ export async function runResearchAgent(opts: {
               stats.d6_local_reads = (stats.d6_local_reads ?? 0) + 1;
               if (out.new_quote_count) stats.d6_local_reads_new_quote = (stats.d6_local_reads_new_quote ?? 0) + 1;
             }
+            if (d7) {
+              if (out.section_found === false) stats.d7_section_misses = (stats.d7_section_misses ?? 0) + 1;
+              if (out.ok && !out.new_quote_count && out.served_quote_count) {
+                stats.d7_repeat_quotes = (stats.d7_repeat_quotes ?? 0) + 1;
+              }
+            }
             stats.targeted_rereads += 1;
             const newQuotes = out.new_quote_count ?? 0;
             if (newQuotes > 0) stats.targeted_rereads_new_quote += 1;
@@ -2005,7 +2031,17 @@ export async function runResearchAgent(opts: {
         if (independent) delete payload.instruction;
         else if (repeatWarning) payload.repetition_warning = repeatWarning;
         trace.push({ step: policy.steps, tool: call.name, input: privateInputs ? {} : args, summary });
-        const content = JSON.stringify(payload).slice(0, 12_000);
+        let content = JSON.stringify(payload).slice(0, 12_000);
+        if (kept !== undefined) {
+          if (kept) {
+            stats.pin_updates = (stats.pin_updates ?? 0) + 1;
+            stats.d7_bundled_pins = (stats.d7_bundled_pins ?? 0) + 1;
+          } else stats.d7_invalid_pins = (stats.d7_invalid_pins ?? 0) + 1;
+          // Never truncate a quote or a search result to make room for a receipt.
+          // The next state also lists the current pins, including after resume.
+          const withReceipt = JSON.stringify({ ...payload, pins_updated: kept });
+          if (withReceipt.length <= 12_000) content = withReceipt;
+        }
         stats.largest_tool_response_chars = Math.max(stats.largest_tool_response_chars, content.length);
         messages.push({
           role: "tool",

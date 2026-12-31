@@ -56,12 +56,16 @@ export interface StatuteObligation {
   variants: string[];
 }
 
+/** Private evaluation arms. Public and enrolled chat never select a variant. */
+export const RESEARCH_VARIANTS = ["control", "d3", "d4", "d4_fast", "d5", "d6", "d7"] as const;
+export type ResearchVariant = typeof RESEARCH_VARIANTS[number];
+
 // Research depth is decided by the Research Agent itself — no deterministic
 // deliverable classification exists in V2 any more.
 
 export interface Intake {
   /** Authenticated text-only experiment, pinned at creation. */
-  research_variant?: "control" | "d3" | "d4" | "d4_fast" | "d5" | "d6";
+  research_variant?: ResearchVariant;
   /** Pinned only after authenticated admin, server cohort and zero-delta debit checks. */
   d4_chat?: "v1";
   run_id: string;
@@ -691,7 +695,7 @@ export interface SourceFunnelRow {
 
 export interface V2Telemetry {
   research_experiment?: {
-    variant: "control" | "d3" | "d4" | "d4_fast" | "d5" | "d6";
+    variant: ResearchVariant;
     autonomous_at_delivery: boolean;
     pins_retained: number;
     pin_updates: number;

@@ -1,4 +1,6 @@
 import { enrollD4Chat } from "../../supabase/functions/legal-research-v2/beta/d4Pilot.ts";
+import { compactPilot, isResearchVariant } from "../../supabase/functions/legal-research-v2/agent/autonomy.ts";
+import { assertD4Scope } from "../../supabase/functions/legal-research-v2/verification/externalAudit.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
@@ -37,7 +39,7 @@ const baseDeps = {
   json: (body: unknown, status = 200) => new Response(JSON.stringify(body), { status }),
   parseDirectProvider, directProviderConfigError, directPilotRunError, isDirectPilotState, directPilotPauseId,
   parseEvaluationReasoningEffort, modelConfig: () => ({ agent: env.V2_AGENT_MODEL }),
-  localCorpusOnly, restrictsExternalSearch,
+  localCorpusOnly, restrictsExternalSearch, compactPilot, isResearchVariant,
   assistantAccess, ownedAttachments, ORDINARY_RESEARCH_SETTINGS, buildIntake, resolveOrdinaryTransport: () => undefined, ORDINARY_RESEARCH_MODEL,
 };
 const classifierResult = { ok: true, http_status: 200, terminal: false, content: '{"action":"research","model":"astra"}', tool_calls: [], finish_reason: "stop", prompt_tokens: 2, completion_tokens: 1 };
@@ -102,7 +104,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("isolated research comparison through the request handler", () => {
   const experiment = { research_variant: "d3", background: true };
 
-  it.each(["control", "d3", "d4", "d4_fast", "d5", "d6"] as const)("pins %s with identical settings and a server run id", async variant => {
+  it.each(["control", "d3", "d4", "d4_fast", "d5", "d6", "d7"] as const)("pins %s with identical settings and a server run id", async variant => {
     const f = fixture();
     const response = await f.invoke({ ...experiment, research_variant: variant }, true);
     expect(response.status).toBe(202);
@@ -113,8 +115,29 @@ describe("isolated research comparison through the request handler", () => {
       budgets: DEFAULT_BUDGETS, agent_authored_answer: true, output_mode: "answer", attachments: [] });
     expect(f.runs[0].intake.agent_transport).toBeUndefined();
     expect(f.runs[0].intake.agent_direct_provider).toBeUndefined();
+    expect(compactPilot(f.runs[0].intake)).toBe(["d5", "d6", "d7"].includes(variant));
     expect(f.charges).toHaveLength(0);
     expect(f.classifier).not.toHaveBeenCalled();
+  });
+
+  it("limits D7 to private, chunked, text-only runs even after a checkpoint", async () => {
+    const f = fixture();
+    expect((await f.invoke({ ...experiment, research_variant: "d7" }, true)).status).toBe(202);
+    const { intake } = f.runs[0];
+    expect(() => assertD4Scope(intake, true, false, false)).not.toThrow();
+    expect(() => assertD4Scope(intake, false, false, false)).toThrow("invalid_d4_scope");
+    expect(() => assertD4Scope(intake, true, true, false)).toThrow("invalid_d4_scope");
+    expect(() => assertD4Scope(intake, true, false, true)).toThrow("invalid_d4_scope");
+    expect(() => assertD4Scope({ ...intake, d4_chat: "v1" }, true, false, false)).toThrow("invalid_d4_scope");
+    const resumed = fixture({ saved: { intake, resume: { chunk_index: 1 } } });
+    const reply = { action: "answer_clarification", run_id: intake.run_id, reply: "updated" };
+    expect((await resumed.invoke(reply)).status).toBe(403);
+    expect((await resumed.invoke({ ...reply, attachments: [] }, true)).status).toBe(403);
+    expect(resumed.runs).toHaveLength(0);
+    expect(resumed.charges).toHaveLength(0);
+    expect((await resumed.invoke({ resume_run_id: intake.run_id }, true)).status).toBe(202);
+    expect(resumed.runs[0].intake).toBe(intake);
+    expect(resumed.runs[0].intake.research_variant).toBe("d7");
   });
 
   it.each([
@@ -133,6 +156,7 @@ describe("isolated research comparison through the request handler", () => {
     const f = fixture();
     expect((await f.invoke(experiment)).status).toBe(403);
     expect((await f.invoke({ d4_chat: "v1" })).status).toBe(403);
+    expect((await f.invoke({ ...experiment, research_variant: "d7" })).status).toBe(403);
     expect((await f.invoke({ ...experiment, research_variant: "d6" })).status).toBe(403);
     expect((await f.invoke({ ...experiment, research_variant: "d5" })).status).toBe(403);
     expect((await f.invoke({ ...experiment, research_variant: "d4_fast" })).status).toBe(403);
@@ -145,13 +169,13 @@ describe("isolated research comparison through the request handler", () => {
     const f = fixture();
     for (const changes of [
       { question: "בדוק במאגר המקומי בלבד" }, { question: "השב ללא מחקר חיצוני" },
-      { research_variant: "D3" }, { research_variant: null }, { background: false },
+      { research_variant: "D3" }, { research_variant: null }, { research_variant: ["d7"] }, { background: false },
       { mode: "source_search" }, { attachments: [] }, { attachment_text: "private" },
       { agent_model: "other" }, { agent_provider: "openai" }, { agent_reasoning_effort: "high" },
       { budgets: { max_agent_steps: 1000 } }, { research_contract: "new" }, { run_id: "chosen" },
       { resume_run_id: "saved" }, { action: "answer_clarification" }, { action: "resume_watchdog" },
     ]) {
-      for (const research_variant of ["d3", "d4", "d4_fast", "d5", "d6"]) {
+      for (const research_variant of ["d3", "d4", "d4_fast", "d5", "d6", "d7"]) {
         expect((await f.invoke({ ...experiment, research_variant, ...changes }, true)).status).toBe(400);
       }
     }

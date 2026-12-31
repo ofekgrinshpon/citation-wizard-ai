@@ -17,6 +17,7 @@ import type { EvidenceStore } from "../evidence/evidenceStore.ts";
 import type { AcquisitionLedger } from "../tools/acquisitionLedger.ts";
 import type { Intake } from "../types.ts";
 import { documentProgress } from "../evidence/documentTools.ts";
+import { d7ReadHint } from "./d7Memory.ts";
 import { QUOTE_LIMITS } from "../evidence/quotable.ts";
 import { autonomousResearch, compactPilot, efficientD4 } from "./autonomy.ts";
 import type { StopPolicy } from "./stopPolicy.ts";
@@ -167,10 +168,11 @@ export function buildResearchStateMessage(input: {
   /** Post-compaction messages that will actually accompany this state. */
   visibleMessages?: readonly ChatMessage[];
   onSavings?: (chars: number) => void;
-  /** Private D5 only. The catalog sees exactly the messages sent with this state. */
+  /** Private compact pilots. The catalog sees exactly the messages sent with this state. */
   d5Catalog?: (store: EvidenceStore, visible: ReadonlySet<string>) => string;
 }): string {
   const { intake, store, ledger, policy } = input;
+  const memory = intake.research_variant === "d7" && autonomousResearch(intake);
   const sources = store.all().map((s) => {
     const state = s.fetch_status === "ok" && s.is_actual_document
       ? (s.origin === "user_document" ? "נטען, הכיסוי מפורט בנפרד" : "נקרא")
@@ -179,6 +181,9 @@ export function buildResearchStateMessage(input: {
       s.identity_fields.dockets.slice(0, 2).join(","),
       s.identity_fields.statutes.slice(0, 2).join(","),
     ].filter(Boolean).join(" | ");
+    const hint = memory && s.is_actual_document && s.fetch_status === "ok" &&
+        !s.user_document && s.origin !== "user_document" ? d7ReadHint(ledger.readState(s.source_id)) : "";
+    if (memory) return [s.source_id, state, s.title.slice(0, 90), ids, s.text_length + " תווים", hint].filter(Boolean).join(" | ");
     return `${s.source_id} | ${state} | ${s.title.slice(0, 90)}${ids ? ` | זיהוי: ${ids}` : ""} | ${s.text_length} תווים`;
   });
 
@@ -311,7 +316,10 @@ export function buildResearchStateMessage(input: {
   parts.push(intake.task_plan?.search_scope === "corpus"
     ? `מחקר במאגר המקומי בלבד. צעדים שנותרו: ${policy.researchStepsLeft}, חיפושי corpus: ${Math.max(0, intake.budgets.max_search_calls - policy.totalSearchCalls)}, קריאות מקומיות: ${Math.max(0, intake.budgets.max_fetch_calls - policy.fetch_calls)}.`
     : intake.task_plan?.external_search === false ? `צעדי עבודה שנותרו: ${policy.researchStepsLeft}. השתמש בכלי המסמך בלבד.` : budgets);
-  if (autonomous) {
+  if (memory) {
+    parts.push("יתרת raw_web_search " + Math.max(0, policy.rawSearchBudget - policy.raw_search_calls) +
+      (researchTurns ? " | צעדי המחקר כוללים את התור הנוכחי. מועד ההגשה לבחירתך." : " | כעת הגשה בלבד."));
+  } else if (autonomous) {
     parts.push(`יתרת raw_web_search היא ${Math.max(0, policy.rawSearchBudget - policy.raw_search_calls)}. ` +
       (researchTurns === 0 ? "נותרה הגשה או אישור בלבד." :
         "יתרת תורי המחקר כוללת את התור הנוכחי. אפשר להגיש כשיש מענה מבוסס או למצות את היתרה לפי הצורך."));

@@ -55,7 +55,7 @@ function resume(opts: Omit<Parameters<typeof runResearchAgent>[0], "store">, pri
     stats: prior.stats, trace: prior.trace });
 }
 
-async function replay(variant: "d4_fast" | "d5", grouped: boolean) {
+async function replay(variant: "d4_fast" | "d5" | "d6" | "d7", grouped: boolean, pinMode: "alone" | "sibling" | "inline" = "alone") {
   resetResultIds();
   const question = "השווה את ההוראות בשני מסמכי הניסוי.";
   const intake: Intake = {
@@ -74,7 +74,7 @@ async function replay(variant: "d4_fast" | "d5", grouped: boolean) {
       source_id, want: "relevant_section", locator: String(n),
     }));
     turns.push(...(grouped ? [pair] : pair.map(c => [c])));
-    if (n === 2) turns.push([]); // Select the newly issued quote IDs at runtime.
+    if (n === 2 && pinMode === "alone") turns.push([]); // Select the newly issued quote IDs at runtime.
   }
   turns.push([submit]);
 
@@ -124,13 +124,14 @@ async function replay(variant: "d4_fast" | "d5", grouped: boolean) {
     for (const id of pins) {
       const pinned = store.quote(id)!.text;
       expect(pinned.length).toBeGreaterThan(QUOTE_LIMITS.STATE_CHARS);
-      expect(visible(variant === "d5" ? pinned : pinned.slice(0, QUOTE_LIMITS.STATE_CHARS))).toBe(true);
+      expect(visible(variant === "d4_fast" ? pinned.slice(0, QUOTE_LIMITS.STATE_CHARS) : pinned)).toBe(true);
     }
     const next = turns[totals.steps++];
-    if (!next.length) {
+    if (!next.length || (pinMode !== "alone" && !pins.length && JSON.parse(next[0].arguments).locator === "3")) {
       pins = store.servedQuotes().filter(q => q.issue === "סעיף 2").map(q => q.quote_id);
       expect(pins).toHaveLength(2);
-      next.push(call("pin", "pin_quotes", { quote_ids: pins }));
+      if (pinMode === "inline") next[0].arguments = JSON.stringify({ ...JSON.parse(next[0].arguments), keep_quote_ids: pins });
+      else next.unshift(call("pin", "pin_quotes", { quote_ids: pins }));
     }
     return { ...response, tool_calls: next };
   });
@@ -149,6 +150,12 @@ async function replay(variant: "d4_fast" | "d5", grouped: boolean) {
     targeted_rereads_no_new_quote: 2, local_corpus_acquisitions: 2, pin_updates: 1 });
   expect(store.all().map(s => s.extracted_text)).toEqual(documents.map(d => d.content));
   expect(store.servedQuotes()).toHaveLength(18);
+  if (variant === "d7") {
+    expect(result.stats.d7_bundled_pins ?? 0).toBe(pinMode === "inline" ? 1 : 0);
+    expect(result.stats.d7_repeat_quotes).toBe(2);
+    expect(result.stats.d7_catalog_chars).toBeGreaterThan(0);
+    expect(result.stats.d7_history_chars).toBeGreaterThan(0);
+  }
   return { totals, quotes: store.servedQuotes() };
 }
 
@@ -204,4 +211,26 @@ it("shows all five fresh D5 readings to the next model call even across a checkp
   expect(result.stats.targeted_rereads).toBe(5);
   expect(prior.store.servedQuotes()).toEqual(quotes);
   expect(chat).toHaveBeenCalledTimes(2);
+});
+
+// Split the request-size effect of projection alone from the optional choice
+// to attach the same selection to the next read. No real provider is called.
+it.each([false, true])("compares D7 vs D6 with identical evidence after a restart, grouped=%s", async grouped => {
+  const control = await replay("d6", grouped);
+  const plain = await replay("d7", grouped);
+  // D6 also supports a separate pin tool in a mixed turn. Compare against
+  // that strategy too, so a change of author behavior is not a version gain.
+  const sibling = await replay("d6", grouped, "sibling");
+  const combined = await replay("d7", grouped, "inline");
+  console.info("D7 fixture bytes", JSON.stringify({ grouped, d6: control.totals, sibling: sibling.totals, plain: plain.totals, combined: combined.totals }));
+  for (const arm of [plain, combined]) {
+    expect(arm.quotes).toEqual(control.quotes);
+    expect(arm.totals.wireBytes).toBeLessThan(control.totals.wireBytes);
+  }
+  expect(sibling.quotes).toEqual(combined.quotes);
+  expect(combined.totals.steps).toBe(sibling.totals.steps);
+  expect(combined.totals.wireBytes).toBeLessThan(sibling.totals.wireBytes);
+  expect(plain.totals.steps).toEqual(control.totals.steps);
+  expect(combined.totals.steps).toEqual(control.totals.steps - 1);
+  expect(combined.totals.wireBytes).toBeLessThan(plain.totals.wireBytes);
 });

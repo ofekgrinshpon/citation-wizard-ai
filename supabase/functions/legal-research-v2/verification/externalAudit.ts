@@ -123,7 +123,8 @@ async function observe(input: Input) {
   const auditStart = Date.now();
   // Evidence checks are ordered internally. Request coverage only needs
   // frozen text and the question. Settle both even on a partial failure.
-  const passes: D6CoveragePass[] | undefined = intake.research_variant === "d6" ? [] : undefined;
+  const passes: D6CoveragePass[] | undefined =
+    intake.research_variant === "d6" || intake.research_variant === "d7" ? [] : undefined;
   const evidenceTask = () => checkEvidence(input, structuredClone(memo), passes).catch(() => null);
   const coverageTask = () => auditFinalAnswer({
     question: intake.question,
@@ -148,6 +149,15 @@ async function observe(input: Input) {
       evidence_check: evidence?.status ?? "unavailable",
       request_check: coverage?.status ?? "unavailable",
       coverage_passes: passes,
+    } } : {}),
+    ...(intake.research_variant === "d7" ? { d7: {
+      bundled_pin_updates: agent.stats.d7_bundled_pins ?? 0,
+      rejected_pin_updates: agent.stats.d7_invalid_pins ?? 0,
+      history_chars_saved_over_d5: agent.stats.d7_history_chars ?? 0,
+      catalog_chars_saved_over_d5: agent.stats.d7_catalog_chars ?? 0,
+      reads_only_known_quotes: agent.stats.d7_repeat_quotes ?? 0,
+      section_misses: agent.stats.d7_section_misses ?? 0,
+      suppressed_reads: agent.stats.span_hunting_reads_suppressed,
     } } : {}),
     ...(compactPilot(intake) ? {
       overlapping_search_pairs: agent.stats.overlapping_search_pairs,
