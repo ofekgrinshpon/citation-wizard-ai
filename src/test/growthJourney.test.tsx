@@ -1,6 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import Legal from "@/pages/Legal";
+import { useCitationGrowth } from "@/lib/growthCitation";
+import { GrowthChoice } from "@/components/GrowthChoice";
 import { GrowthObserver } from "@/components/GrowthObserver";
 import { HomeCitationDemo } from "@/components/launch/HomeCitationDemo";
 import { CitationPassPurchaseOptions } from "@/components/CitationPassAccount";
@@ -33,6 +36,7 @@ const openAuth = (mode = "signup") => render(
 );
 beforeEach(() => {
   vi.stubEnv("VITE_GROWTH_ENABLED", "true");
+  localStorage.setItem("relex.growth.choice.2026-12-31", "allow");
   rpc.mockReturnValue({ abortSignal: async () => ({ error: null }) });
   signUp.mockResolvedValue({ error: null });
   oauth.mockResolvedValue({ redirected: true });
@@ -43,6 +47,7 @@ afterEach(() => {
   state.user = null;
   state.admin = state.office = false;
   sessionStorage.clear();
+  localStorage.clear();
   vi.resetAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
@@ -124,5 +129,87 @@ describe("growth on the real entry points with no external services", () => {
     rerender(view(true));
     fireEvent.click(screen.getAllByRole("button")[0]);
     await waitFor(() => expect(events()).toEqual(["session_ready", "pack_view", "checkout_start", "checkout_error"]));
+  });
+});
+
+describe("optional growth measurement", () => {
+  const key = "relex.growth.choice.2026-12-31";
+  beforeEach(() => localStorage.clear());
+
+  it("does not replay earlier interactions or retain a visit after a change of mind", () => {
+    render(<MemoryRouter><GrowthObserver /><HomeCitationDemo /><GrowthChoice settings /></MemoryRouter>);
+    const demo = screen.getByRole("button", { name: "הצגת האזכור לדוגמה" });
+    fireEvent.click(demo);
+    expect(events()).toEqual([]);
+    expect(sessionStorage.length).toBe(0);
+    fireEvent.click(screen.getByText("לאפשר מדידה"));
+    expect(events()).toEqual(["landing_view"]);
+    expect(localStorage.getItem(key)).toBe("allow");
+    fireEvent.click(screen.getByText("ללא מדידה"));
+    expect(sessionStorage.length).toBe(0);
+    fireEvent.click(demo);
+    expect(events()).toEqual(["landing_view"]);
+    fireEvent.click(screen.getByText("לאפשר מדידה"));
+    expect(events()).toEqual(["landing_view", "landing_view"]);
+    expect(payloads()[0]._session).not.toEqual(payloads()[1]._session);
+  });
+
+  it("never equates accepting legal terms or signing up with opting into measurement", async () => {
+    openAuth();
+    fireEvent.click(screen.getByRole("button", { name: "ללא מדידה" }));
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: /הרשמה עם Google/ }));
+    await waitFor(() => expect(oauth).toHaveBeenCalledOnce());
+    expect(localStorage.getItem(key)).toBe("deny");
+    expect(events()).toEqual([]);
+    expect(sessionStorage.getItem("relex.growth.visit.v1")).toBeNull();
+  });
+
+  it("stops collecting on revocation in a different tab, including clearing a queued visit", () => {
+    openAuth();
+    fireEvent.click(screen.getByRole("button", { name: "לאפשר מדידה" }));
+    expect(events()).toEqual(["signup_view"]);
+    localStorage.setItem(key, "deny");
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key, newValue: "deny" })); });
+    fireEvent.click(screen.getByRole("button", { name: "הרשמה באימייל" }));
+    expect(events()).toEqual(["signup_view"]);
+    expect(sessionStorage.getItem("relex.growth.visit.v1")).toBeNull();
+  });
+
+  it("honors privacy signals even with a previously stored opt-in", () => {
+    localStorage.setItem(key, "allow");
+    vi.stubGlobal("navigator", { globalPrivacyControl: true });
+    render(<MemoryRouter><GrowthObserver /><GrowthChoice settings /></MemoryRouter>);
+    expect(screen.getByRole("button", {name: "לאפשר מדידה"})).toBeDisabled();
+    expect(events()).toEqual([]);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it.each([[390, "mobile"], [1440, "desktop"]] as const)("enables first-use measurement at width %i without a refresh", (width, device) => {
+    vi.stubGlobal("innerWidth", width);
+    state.user = { id: "a", email: "person@example.org" };
+    function Workspace() {
+      const observer = useCitationGrowth("a", undefined, true);
+      return <button onClick={() => observer?.start("private source")}>submit</button>;
+    }
+    render(<MemoryRouter initialEntries={["/app"]}><GrowthObserver /><Workspace /><GrowthChoice settings /></MemoryRouter>);
+    fireEvent.click(screen.getByText("submit"));
+    expect(events()).toEqual([]);
+    fireEvent.click(screen.getByText("לאפשר מדידה"));
+    fireEvent.click(screen.getByText("submit"));
+    expect(events()).toEqual(["session_ready", "app_ready", "quota_ready", "submit"]);
+    expect(payloads().every(event => event._device === device)).toBe(true);
+    expect(JSON.stringify(payloads())).not.toMatch(/private source|person@example/);
+    fireEvent.click(screen.getByText("ללא מדידה"));
+    fireEvent.click(screen.getByText("submit"));
+    expect(events()).toHaveLength(4);
+  });
+
+  it("never reports reading the policy as account activity", () => {
+    state.user = { id: "a", email: "person@example.org" };
+    render(<MemoryRouter initialEntries={["/privacy"]}><GrowthObserver /><Legal doc="privacy" /></MemoryRouter>);
+    fireEvent.click(screen.getByText("לאפשר מדידה"));
+    expect(events()).toEqual([]);
   });
 });

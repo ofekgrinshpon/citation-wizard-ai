@@ -1,3 +1,4 @@
+import { growthPreference } from "./growthPreference";
 import type { GrowthChannel, GrowthDevice } from "./growthReport";
 
 const events = [
@@ -31,10 +32,7 @@ const sent = new Set<string>();
 const pending: [EventName, Fields][] = [];
 
 export function growthEnabled() {
-  try {
-    return import.meta.env.VITE_GROWTH_ENABLED === "true" && typeof window !== "undefined" &&
-      navigator.doNotTrack !== "1" && !(navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl;
-  } catch { return false; }
+  return growthPreference() === "allow";
 }
 
 function channel(): GrowthChannel {
@@ -92,7 +90,13 @@ function currentVisit() {
 }
 
 export function setGrowthContext(next: Context) {
-  if (!growthEnabled()) return;
+  if (!growthEnabled()) {
+    context = undefined;
+    previousAccount = undefined;
+    pending.length = 0;
+    clearVisit();
+    return;
+  }
   try {
     context = next;
     if (next.status === "loading") return;

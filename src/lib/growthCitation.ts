@@ -1,3 +1,4 @@
+import { useGrowthPreference } from "@/lib/growthPreference";
 import { useEffect, useMemo } from "react";
 import { CITATION_EXAMPLES } from "@/data/citationExamples";
 import { isRefusalResponse } from "@/lib/citationInputValidation";
@@ -106,6 +107,7 @@ export type CitationSubmission = ReturnType<ReturnType<typeof createObserver>["s
 
 export function useCitationGrowth(accountId: string | undefined, projectId: string | undefined, quotaSettled: boolean, latest?: Reply) {
   // Discard associations when the user or project changes, even for identical text.
+  useGrowthPreference();
   const scope = accountId && growthEnabled() ? JSON.stringify([accountId, projectId]) : undefined;
   const observer = useMemo(() => scope ? createObserver() : undefined, [scope]);
   useEffect(() => {

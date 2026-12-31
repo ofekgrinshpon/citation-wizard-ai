@@ -1,3 +1,4 @@
+import { GrowthChoice } from "@/components/GrowthChoice";
 import { GuideIllustration } from "@/components/guide/GuideIllustration";
 import { useRef, useEffect, useState, type RefObject } from "react";
 import { useNavigate, Navigate } from "react-router-dom";
@@ -279,6 +280,8 @@ const Landing = () => {
             </div>
           </div>
         </div>
+
+        {!isOfficeAddin && <GrowthChoice />}
 
         <button
           onClick={scrollToHow}

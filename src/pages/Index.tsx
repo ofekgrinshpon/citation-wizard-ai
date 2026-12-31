@@ -1,3 +1,4 @@
+import { GrowthChoice } from "@/components/GrowthChoice";
 import { parseUkSupremeLocator } from "../../supabase/functions/_shared/citationPure/ukSupremeLocator.ts";
 import { CITATION_EXAMPLES } from "@/data/citationExamples";
 import { useCitationGrowth, type CitationSubmission } from "@/lib/growthCitation";
@@ -1400,6 +1401,7 @@ const Index = () => {
                   </div>
                 </div>
 
+                {user && isAdminResolved && !isAdmin && !isOfficeAddin && <GrowthChoice />}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3 mt-6 sm:mt-8">
                   {[
                     {

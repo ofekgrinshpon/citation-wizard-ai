@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GrowthPayload } from "@/lib/growth";
 
+const host = vi.hoisted(() => vi.fn(() => true));
+vi.mock("@/lib/publicUrl", () => ({ isCanonicalHost: host }));
 const send = vi.fn(async (_payload: GrowthPayload) => {});
 const events = () => send.mock.calls.map(([event]) => event);
 const member = { send, status: "member", account: "private-account", method: "google" } as const;
@@ -9,13 +11,16 @@ const load = () => import("@/lib/growth");
 
 beforeEach(() => {
   vi.resetModules();
+  host.mockReturnValue(true);
   sessionStorage.clear();
   send.mockClear();
   history.replaceState({}, "", "/");
   vi.stubEnv("VITE_GROWTH_ENABLED", "true");
+  localStorage.setItem("relex.growth.choice.2026-12-31", "allow");
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  localStorage.clear();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -23,8 +28,9 @@ afterEach(() => {
 });
 
 describe("first party growth client", () => {
-  it.each(["disabled", "DNT", "GPC"])("performs no tracking or visit storage when %s", async mode => {
+  it.each(["disabled", "preview", "DNT", "GPC"])("performs no tracking or visit storage when %s", async mode => {
     if (mode === "disabled") vi.stubEnv("VITE_GROWTH_ENABLED", "false");
+    else if (mode === "preview") host.mockReturnValue(false);
     else vi.stubGlobal("navigator", mode === "DNT" ? { doNotTrack: "1" } : { globalPrivacyControl: true });
     const g = await load();
     g.setGrowthContext(guest);
@@ -115,6 +121,9 @@ describe("first party growth client", () => {
     for (const method of ["getItem", "setItem", "removeItem"] as const) {
       vi.spyOn(Storage.prototype, method).mockImplementation(() => { throw Error("blocked"); });
     }
+    const { chooseGrowth } = await import("@/lib/growthPreference");
+    expect(g.growthEnabled()).toBe(false);
+    chooseGrowth("allow");
     send.mockRejectedValueOnce(new Error("network unavailable"));
     g.setGrowthContext(guest);
     g.trackGrowth("landing_view");

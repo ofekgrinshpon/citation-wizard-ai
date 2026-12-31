@@ -6,7 +6,7 @@ import { useProjects } from "@/hooks/useProjects";
 import { useCredits } from "@/hooks/useCredits";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import { Pencil, Infinity as InfinityIcon, HelpCircle, Gift, Mail } from "lucide-react";
+import { Pencil, Infinity as InfinityIcon, HelpCircle, Gift, Mail, ShieldCheck } from "lucide-react";
 import { UserGuideModal } from "@/components/guide/UserGuideModal";
 
 import type { ActiveCitationPackBadge } from "@/lib/citationPassHeader";
@@ -257,6 +257,14 @@ export function AppSidebar({ passLabel, packBadges = [] }: {
         >
           <Mail size={14} aria-hidden="true" />
           <span>צור קשר</span>
+        </a>
+      )}
+
+      {user && !isOfficeAddin && (
+        <a href="/privacy" target="_blank" rel="noopener noreferrer"
+          className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm text-primary hover:bg-muted">
+          <ShieldCheck size={14} aria-hidden="true" />
+          <span>פרטיות ומדידה</span>
         </a>
       )}
 
