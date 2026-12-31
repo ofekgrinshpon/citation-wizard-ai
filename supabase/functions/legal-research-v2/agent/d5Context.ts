@@ -14,7 +14,7 @@ const descriptions: Record<string, string> = {
   pin_quotes: "הצג ושמור עד ארבעה קטעים שנקראו. הבחירה מחליפה את הקודמת, כולל מערך ריק. אפשר לשלב בכלים אחרים.",
 };
 export function d5ToolSpec(spec: ToolSpec): ToolSpec {
-  return Object.hasOwn(descriptions, spec.name) ? { ...spec, description: descriptions[spec.name] } : spec;
+  return Object.prototype.hasOwnProperty.call(descriptions, spec.name) ? { ...spec, description: descriptions[spec.name] } : spec;
 }
 
 function parseResult(content: string): Record<string, unknown> | null {

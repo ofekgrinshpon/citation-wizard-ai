@@ -35,7 +35,7 @@ export function d5Rows<T>(res: ChatResult, tool: ReviewTool, name: string): T[] 
   for (const row of rows) {
     if (!row || typeof row !== "object" || Array.isArray(row)) return;
     const names = Object.keys(row);
-    if (names.some(k => !Object.hasOwn(fields, k))) return;
+    if (names.some(k => !Object.prototype.hasOwnProperty.call(fields, k))) return;
     count += names.length;
   }
   const keys = raw.match(/"(?:[^"\\]|\\.)*"\s*:?/gu)?.filter(s => s.endsWith(":"));
