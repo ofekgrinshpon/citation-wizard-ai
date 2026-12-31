@@ -1,3 +1,6 @@
+import { DESIGN_A_TOOL } from "./designAPlan.ts";
+import { executePlan, newPlanMetrics, type PlanMetrics } from "./designAExecution.ts";
+import { designASubmissionSpec, expandDesignASubmission } from "./designASubmission.ts";
 import { applyD7Pins, d7ToolSpec, splitD7Pins } from "./d7Memory.ts";
 import { createD7Catalog, projectD7History } from "./d7Context.ts";
 import { d6ToolSpec, resolveTurnRead } from "./d6Reads.ts";
@@ -310,6 +313,9 @@ export interface AgentContextStats
   d6_local_reads?: number;
   d6_local_reads_new_quote?: number;
   d6_unresolved_reads?: number;
+  design_a?: PlanMetrics;
+  design_a_compact?: number;
+  design_a_pending_charge?: "model" | "tool" | "audit";
   d7_bundled_pins?: number;
   d7_invalid_pins?: number;
   d7_history_chars?: number;
@@ -469,7 +475,7 @@ export interface AgentRunResult {
 // The regular normalizer removes bracketed numbers and clips long text.
 // D4 keeps the submitted strings intact. Enforce the same size bounds by
 // rejecting an invalid payload instead of silently publishing an excerpt.
-function independentMemo(raw: Record<string, unknown>): ResearchMemo | null {
+function independentMemo(raw: Record<string, unknown>, designA = false): ResearchMemo | null {
   const blocks = raw.answer_blocks;
   if (!Array.isArray(blocks) || !blocks.length || blocks.length > AGENT_ANSWER_LIMITS.MAX_BLOCKS ||
     blocks.some(b => typeof b?.text !== "string" || !b.text.trim() ||
@@ -477,7 +483,10 @@ function independentMemo(raw: Record<string, unknown>): ResearchMemo | null {
   // Reuse metadata normalization without passing prose through citation cleanup.
   const memo = normalizeMemo({ ...raw, answer_blocks: blocks.map(b => ({ ...b, text: "." })) });
   if (!memo?.answer_blocks || memo.answer_blocks.length !== blocks.length) return null;
-  memo.answer_blocks.forEach((b, i) => { b.text = blocks[i].text; });
+  memo.answer_blocks.forEach((b, i) => {
+    b.text = blocks[i].text;
+    if (designA && blocks[i].question_excerpts) b.question_excerpts = blocks[i].question_excerpts;
+  });
   return memo;
 }
 
@@ -685,12 +694,14 @@ export async function runResearchAgent(opts: {
   const independent = autonomous && independentAuthor(opts.intake);
   const efficient = independent && efficientD4(opts.intake);
   const d7 = efficient && opts.intake.research_variant === "d7";
-  const turnReads = d7 || (efficient && opts.intake.research_variant === "d6");
+  const designA = efficient && opts.intake.research_variant === "design_a";
+  if (stats.design_a_pending_charge) throw new Error("design_a_dispatch_uncertain");
+  const turnReads = designA || d7 || (efficient && opts.intake.research_variant === "d6");
   const compact = efficient && compactPilot(opts.intake);
   const d5Catalog = d7 ? createD7Catalog(chars => {
     stats.d7_catalog_chars = (stats.d7_catalog_chars ?? 0) + chars;
   }) : compact ? createD5Catalog() : undefined;
-  const memoTool = efficient ? d4SubmissionSpec(AGENT_ANSWER_MEMO_TOOL)
+  const memoTool = designA ? designASubmissionSpec() : efficient ? d4SubmissionSpec(AGENT_ANSWER_MEMO_TOOL)
     : opts.intake.agent_authored_answer ? AGENT_ANSWER_MEMO_TOOL : MEMO_TOOL;
   const askUserAllowed = !!opts.intake.ask_user_enabled && opts.allowAskUser !== false;
   const baseSpecs: ToolSpec[] = opts.intake.agent_authored_answer
@@ -710,6 +721,7 @@ export async function runResearchAgent(opts: {
   // enforces the same policy for replayed or undeclared tool calls.
   const toolSpecs: ToolSpec[] = [
     ...(autonomous ? [...baseSpecs.map(autonomySpec), PIN_QUOTES] : baseSpecs),
+    ...(designA ? [DESIGN_A_TOOL] : []),
     ...(privateInputs ? DOCUMENT_TOOL_SPECS : []),
     ...(askUserAllowed || keepAskDeclaration ? [ASK_USER_TOOL as ToolSpec] : []),
   ].filter(t => (!independent || t.name !== CONFIRM_MEMO_TOOL_NAME) && permittedTool(opts.intake, t.name))
@@ -815,6 +827,15 @@ export async function runResearchAgent(opts: {
     }))) !== false;
   };
 
+  // Single requests cannot reconstruct a missing provider response. Leave a
+  // durable marker until the response has been saved. Composite tools have
+  // their own journal and can resume the remaining independent work instead.
+  const beforeCharge = async (kind: "model" | "tool") => {
+    if (!opts.checkpoint) throw new Error("design_a_dispatch_not_saved");
+    stats.design_a_pending_charge = kind;
+    if (!await checkpointToolTurn()) throw new Error("design_a_dispatch_not_saved");
+  };
+
   while (toolTurn || !policy.stepExhausted()) {
     if (stepsThisChunk >= chunkCap || Date.now() >= deadlineAt) {
       paused = true;
@@ -832,7 +853,7 @@ export async function runResearchAgent(opts: {
       try {
         res = {
           ok: true, http_status: 200, terminal: false, content: "", finish_reason: "tool_calls",
-          tool_calls: pendingToolCalls(messages, toolTurn, opts.intake.run_id, policy.steps, compact),
+          tool_calls: pendingToolCalls(messages, toolTurn, opts.intake.run_id, policy.steps, compact, designA),
           prompt_tokens: toolTurn.prompt_tokens, completion_tokens: toolTurn.completion_tokens,
         };
       } catch {
@@ -909,6 +930,7 @@ export async function runResearchAgent(opts: {
       }
       const requestMessages = projection?.wire ?? messages;
       contextChars = requestMessages.reduce((n, m) => n + (m.content?.length ?? 0), 0);
+      if (designA) await beforeCharge("model");
       const modelStarted = Date.now();
       res = await chat({
         model: opts.model,
@@ -938,6 +960,7 @@ export async function runResearchAgent(opts: {
         ...(replayReasoning ? { replayReasoning: true } : {}),
         ...(opts.intake.agent_reasoning_effort !== undefined ? { reasoningEffort: opts.intake.agent_reasoning_effort } : {}),
       });
+      if (designA) delete stats.design_a_pending_charge;
       modelMs = Date.now() - modelStarted;
       stats.reasoning_items_forwarded = (stats.reasoning_items_forwarded ?? 0) + (res.reasoning_items_forwarded ?? 0);
       stats.reasoning_items_captured = (stats.reasoning_items_captured ?? 0) + (res.reasoning_items?.length ?? 0);
@@ -1255,7 +1278,9 @@ export async function runResearchAgent(opts: {
           // BEFORE anything else looks at the memo: a quote_id becomes the exact
           // stored text, an unknown or foreign id is refused, and verification
           // then runs on ordinary verbatim spans, unchanged.
-          const resolved = resolveMemoQuoteRefs(independent ? independentMemo(args) : normalizeMemo(args), opts.store);
+          const expanded = designA ? expandDesignASubmission(args, opts.store, opts.intake.question) : args;
+          const resolved = resolveMemoQuoteRefs(!expanded ? null :
+            independent ? independentMemo(expanded, designA) : normalizeMemo(expanded), opts.store);
           const candidateMemo = resolved.memo;
           stats.quote_ids_referenced_in_memo += resolved.stats.quote_ids_referenced_in_memo;
           stats.memo_evidence_resolved_from_quote_id +=
@@ -1264,6 +1289,19 @@ export async function runResearchAgent(opts: {
           stats.quote_source_mismatch += resolved.stats.quote_source_mismatch;
           stats.memo_evidence_dropped_unresolvable +=
             resolved.stats.memo_evidence_dropped_unresolvable;
+          if (designA) {
+            if (!candidateMemo || resolved.stats.invalid_quote_id || resolved.stats.quote_source_mismatch ||
+                resolved.stats.memo_evidence_dropped_unresolvable) {
+              trace.push({ step: policy.steps, tool: call.name, input: {}, summary: "invalid_evidence_binding" });
+              messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({
+                error: "invalid_evidence_binding", received: false,
+                advice: "בדוק את מזהי הקטעים והטענות, ציטוטי השאלה והקישורים. ביישום או בריבוי כללים נדרשת טענה נפרדת לכל כלל.",
+              }) });
+              continue;
+            }
+            stats.design_a_compact = Array.isArray(args.answer_blocks)
+              ? args.answer_blocks.filter(b => b.bindings?.length === 1 && b.bindings[0].proposition === undefined).length : 0;
+          }
           stats.quotes_available_at_memo = opts.store.servedQuotes().length;
           {
             const memoed = memoedSourceIds(candidateMemo);
@@ -1441,6 +1479,31 @@ export async function runResearchAgent(opts: {
           continue;
         }
 
+        if (designA && call.name === DESIGN_A_TOOL.name) {
+          toolTurn.tool_ms = toolMs;
+          toolTurn.turn_action = turnAction;
+          const metrics = stats.design_a ??= newPlanMetrics();
+          const searchMs = metrics.search_ms;
+          const readMs = metrics.read_ms;
+          const payload = await executePlan({
+            intake: opts.intake, call, turn: toolTurn, policy, store: opts.store, ledger, discovered,
+            admin: opts.admin, deadlineAt, save: checkpointToolTurn, active: kind => opts.onActivity?.(kind),
+            metrics,
+          });
+          timer.add("search", metrics.search_ms - searchMs);
+          timer.add("fetch", metrics.read_ms - readMs);
+          toolMs = toolTurn.tool_ms;
+          if (!payload) { paused = true; break; }
+          const content = JSON.stringify(payload);
+          const summary = Array.isArray(payload.branches) ? `branches=${payload.branches.length}` : "invalid_or_disallowed_plan";
+          stats.largest_tool_response_chars = Math.max(stats.largest_tool_response_chars, content.length);
+          trace.push({ step: policy.steps, tool: call.name, input: {}, summary });
+          messages.push({ role: "tool", tool_call_id: call.id, content,
+            digest: JSON.stringify({ tool: call.name, summary }) });
+          await opts.heartbeat?.();
+          continue;
+        }
+
         if (autonomous && call.name === PIN_QUOTES.name) {
           const ok = Object.keys(args).length === 1 && opts.store.pinQuotes(args.quote_ids);
           const ids = opts.store.pinnedQuoteIds();
@@ -1465,6 +1528,10 @@ export async function runResearchAgent(opts: {
         };
         if (call.name !== "fetch" && call.name !== "search") noteToolRepetition();
 
+        if (designA && !paired && (["search", "raw_web_search", "lookup_authority", "acquire_authority"].includes(call.name) ||
+            (call.name === "fetch" && args.recover_same_work === true))) {
+          await beforeCharge("tool");
+        }
         let payload: Record<string, unknown>;
         let summary = "";
         const toolStarted = Date.now();
@@ -2063,7 +2130,10 @@ export async function runResearchAgent(opts: {
         }
         // Clear the marker only with the corresponding result. A worker lost
         // before this save can repeat the external read at most once.
-        if (toolTurn && messages.length > messageCountBeforeCall) delete toolTurn.public_fetch;
+        if (toolTurn && messages.length > messageCountBeforeCall) {
+          delete toolTurn.public_fetch;
+          if (designA) delete stats.design_a_pending_charge;
+        }
         if (!pairFirst && !memo && !awaitingUser && messages.length > messageCountBeforeCall) {
           if (paired && toolTurn) delete toolTurn.parallel_search;
           if (!await checkpointToolTurn()) paused = true;
@@ -2182,7 +2252,7 @@ export function serializeAgentState(input: {
     commit: input.result.commit.toJSON(),
     ledger: input.result.ledger.toJSON(),
     trace: input.result.trace,
-    stats: input.result.stats,
+    stats: { ...input.result.stats },
     memo: input.result.memo,
     ...(input.result.pending_coverage ? { pending_coverage: input.result.pending_coverage } : {}),
     ...(input.result.pending_tool_turn ? { pending_tool_turn: input.result.pending_tool_turn } : {}),

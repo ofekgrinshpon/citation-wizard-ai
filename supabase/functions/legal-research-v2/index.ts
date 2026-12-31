@@ -330,6 +330,7 @@ async function runPipeline(
   | { ok: true; paused: true; run_id: string; resume: ResumeState; awaiting_user?: AskUserRequest }
 > {
   const resume = opts.resume ?? null;
+  if (resume?.agent_state?.stats?.design_a_pending_charge) throw new Error("design_a_dispatch_uncertain");
   const auditOnly = intake.d4_chat !== undefined ||
     (intake.research_variant !== undefined && independentAuthor(intake));
   if (intake.d4_chat !== undefined) {
@@ -582,6 +583,12 @@ async function runPipeline(
       return finishD4Chat(submission);
     }
     assertD4Scope(intake, opts.chunked, !!opts.job, !!resume?.pending_attachments?.length);
+    if (intake.research_variant === "design_a") {
+      // Freeze the submitted answer before starting either billable audit.
+      const frozen = serializeAgentState({ result: agent, store });
+      frozen.stats.design_a_pending_charge = "audit";
+      if (!await saveCheckpoint(frozen)) throw new Error("design_a_dispatch_not_saved");
+    }
     return finishD4Evaluation(submission);
   }
 

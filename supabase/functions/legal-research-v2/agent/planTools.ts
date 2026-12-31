@@ -13,6 +13,10 @@ export function hasPrivateInputs(intake: Intake): boolean {
 const retrieval = new Set(["search", "raw_web_search", "lookup_authority", "acquire_authority", "fetch"]);
 
 export function permittedTool(intake: Intake, name: string): boolean {
+  if (name === "research_plan") return intake.research_variant === "design_a" &&
+    !!intake.agent_authored_answer && intake.output_mode === "answer" && !intake.task_plan &&
+    !intake.agent_direct_provider && !intake.agent_transport && !hasPrivateInputs(intake) &&
+    !intake.academic_context && !intake.paper && intake.d4_chat === undefined;
   if (["map_document", "find_in_document", "read_range"].includes(name)) return hasPrivateInputs(intake);
   if (!retrieval.has(name)) return true;
   if (corpusOnlyPlan(intake)) return name === "search" || name === "fetch";

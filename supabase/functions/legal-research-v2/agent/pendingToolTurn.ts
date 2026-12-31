@@ -1,3 +1,4 @@
+import type { PlanJournal } from "./designAExecution.ts";
 import type { ChatMessage, ChatToolCall } from "../shared/model.ts";
 
 /** Server checkpoint only. The original assistant message holds calls/reasoning. */
@@ -18,6 +19,7 @@ export interface PendingToolTurn {
   turn_no_op: boolean;
   /** The next two unanswered searches were debited together. Never resend either after a crash. */
   parallel_search?: [string, string];
+  plan?: PlanJournal;
   /** Crash recovery for the first unanswered public fetch only, scoped to this turn. */
   public_fetch?: { call_id: string; attempts: 1 | 2 };
 }
@@ -48,6 +50,7 @@ export function pendingToolCalls(
   runId: string,
   step: number,
   allowSearchWindow = false,
+  allowPlan = false,
 ): ChatToolCall[] {
   const invalid = () => { throw new Error("invalid_pending_tool_turn"); };
   if (!pending || pending.run_id !== runId || pending.step !== step ||
@@ -70,6 +73,10 @@ export function pendingToolCalls(
     calls[results.length]?.name !== "fetch" || (marker.attempts !== 1 && marker.attempts !== 2))) return invalid();
   const pendingCalls = calls.slice(results.length);
   const pair = pending.parallel_search;
+  const plan = pending.plan;
+  if (plan !== undefined && (!allowPlan || !plan || marker || pair || plan.version !== 1 ||
+    pendingCalls[0]?.name !== "research_plan" || pendingCalls[0].id !== plan.call_id ||
+    pendingCalls[0].arguments !== plan.arguments)) return invalid();
   // Only a server-selected compact pilot can journal a pair inside a larger
   // turn. It must start at the cursor, even when earlier tools succeeded.
   if (pair !== undefined && (marker || !Array.isArray(pair) || pair.length !== 2 ||

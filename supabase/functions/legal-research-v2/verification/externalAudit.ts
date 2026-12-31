@@ -124,7 +124,7 @@ async function observe(input: Input) {
   // Evidence checks are ordered internally. Request coverage only needs
   // frozen text and the question. Settle both even on a partial failure.
   const passes: D6CoveragePass[] | undefined =
-    intake.research_variant === "d6" || intake.research_variant === "d7" ? [] : undefined;
+    intake.research_variant === "d6" || intake.research_variant === "d7" || intake.research_variant === "design_a" ? [] : undefined;
   const evidenceTask = () => checkEvidence(input, structuredClone(memo), passes).catch(() => null);
   const coverageTask = () => auditFinalAnswer({
     question: intake.question,
@@ -149,6 +149,11 @@ async function observe(input: Input) {
       evidence_check: evidence?.status ?? "unavailable",
       request_check: coverage?.status ?? "unavailable",
       coverage_passes: passes,
+    } } : {}),
+    ...(intake.research_variant === "design_a" ? { design_a: {
+      ...agent.stats.design_a,
+      compact_bindings: agent.stats.design_a_compact ?? 0,
+      blocks_with_question_excerpts: blocks.filter(b => b.question_excerpts?.length).length,
     } } : {}),
     ...(intake.research_variant === "d7" ? { d7: {
       bundled_pin_updates: agent.stats.d7_bundled_pins ?? 0,
@@ -184,6 +189,11 @@ async function observe(input: Input) {
       claims: memo.claims.map(c => ({ id: c.claim_id, text: c.proposition,
         sources: [...new Set(c.evidence.map(e => e.source_id))] })),
       block_claims: blocks.map(b => b.claim_ids),
+      ...(intake.research_variant === "design_a" ? {
+        // Offsets into the original question only. These premises never act as legal evidence.
+        block_premises: blocks.map(b => (b.question_excerpts ?? []).map(text =>
+          ({ start: intake.question.indexOf(text), length: text.length }))),
+      } : {}),
     },
     telemetry: {
       research_experiment: {

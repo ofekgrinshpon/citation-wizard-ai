@@ -57,7 +57,7 @@ export interface StatuteObligation {
 }
 
 /** Private evaluation arms. Public and enrolled chat never select a variant. */
-export const RESEARCH_VARIANTS = ["control", "d3", "d4", "d4_fast", "d5", "d6", "d7"] as const;
+export const RESEARCH_VARIANTS = ["control", "d3", "d4", "d4_fast", "d5", "d6", "d7", "design_a"] as const;
 export type ResearchVariant = typeof RESEARCH_VARIANTS[number];
 
 // Research depth is decided by the Research Agent itself — no deterministic
@@ -205,6 +205,8 @@ export interface SearchResult {
   published_date?: string;
   /** Durable dedupe key of the raw query that produced this candidate. */
   query_key?: string;
+  /** Exact discovery context of a bounded author request, if any. */
+  plan_key?: string;
 }
 
 export interface LookupCandidate {
@@ -431,6 +433,8 @@ export interface ResearchMemo {
 
 /** Authored text. Never evidence. */
 export interface AgentAnswerBlock {
+  /** Exact supplied facts for this block, never authority or proof of law. */
+  question_excerpts?: string[];
   /** A drafting hint, not permission to skip any check. */
   purpose?: "statement" | "analysis" | "proposal";
   type: "heading" | "paragraph" | "list_item";

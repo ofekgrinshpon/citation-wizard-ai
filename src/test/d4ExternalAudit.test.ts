@@ -76,6 +76,24 @@ describe("D4 external validation", () => {
     });
   });
 
+  it("retains A's exact submitted text and fact offsets without converting a premise to authority", async () => {
+    const f = fixture();
+    f.intake.research_variant = "design_a";
+    f.intake.question = "user premise";
+    f.agent.memo!.answer_blocks![0].question_excerpts = ["premise"];
+    const result = await finishD4Evaluation(f);
+    expect(result.answer_markdown).toBe(text);
+    expect(result.external_audit).toMatchObject({
+      block_premises: [[{ start: 5, length: 7 }]], claims: [{ id: "c", sources: [] }],
+    });
+    expect(result.external_audit.evidence?.blocks[0].decision).toBe("flagged");
+    expect(result.telemetry.research_experiment).toMatchObject({
+      variant: "design_a", design_a: { blocks_with_question_excerpts: 1 }, parallel_audit: true,
+    });
+    expect(result.telemetry.research_experiment).not.toHaveProperty("d7");
+    expect(JSON.stringify(result.telemetry)).not.toContain("premise");
+  });
+
   it("keeps the submitted answer when both auditors fail, without claiming success", async () => {
     vi.mocked(verifyMemo).mockRejectedValueOnce(new Error("test"));
     vi.mocked(auditFinalAnswer).mockRejectedValueOnce(new Error("test"));

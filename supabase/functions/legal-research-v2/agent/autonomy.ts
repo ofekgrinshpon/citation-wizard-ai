@@ -7,7 +7,7 @@ import { hasPrivateInputs } from "./planTools.ts";
 export const isResearchVariant = (value: unknown): value is ResearchVariant =>
   RESEARCH_VARIANTS.some(variant => variant === value);
 export const compactPilot = (i: Intake) =>
-  i.research_variant === "d5" || i.research_variant === "d6" || i.research_variant === "d7";
+  i.research_variant === "d5" || i.research_variant === "d6" || i.research_variant === "d7" || i.research_variant === "design_a";
 export const efficientD4 = (i: Intake) => i.research_variant === "d4_fast" || compactPilot(i) || i.d4_chat === "v1";
 export const independentAuthor = (i: Intake) => i.research_variant === "d4" || efficientD4(i);
 

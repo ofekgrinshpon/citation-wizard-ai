@@ -104,7 +104,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("isolated research comparison through the request handler", () => {
   const experiment = { research_variant: "d3", background: true };
 
-  it.each(["control", "d3", "d4", "d4_fast", "d5", "d6", "d7"] as const)("pins %s with identical settings and a server run id", async variant => {
+  it.each(["control", "d3", "d4", "d4_fast", "d5", "d6", "d7", "design_a"] as const)("pins %s with identical settings and a server run id", async variant => {
     const f = fixture();
     const response = await f.invoke({ ...experiment, research_variant: variant }, true);
     expect(response.status).toBe(202);
@@ -115,14 +115,14 @@ describe("isolated research comparison through the request handler", () => {
       budgets: DEFAULT_BUDGETS, agent_authored_answer: true, output_mode: "answer", attachments: [] });
     expect(f.runs[0].intake.agent_transport).toBeUndefined();
     expect(f.runs[0].intake.agent_direct_provider).toBeUndefined();
-    expect(compactPilot(f.runs[0].intake)).toBe(["d5", "d6", "d7"].includes(variant));
+    expect(compactPilot(f.runs[0].intake)).toBe(["d5", "d6", "d7", "design_a"].includes(variant));
     expect(f.charges).toHaveLength(0);
     expect(f.classifier).not.toHaveBeenCalled();
   });
 
-  it("limits D7 to private, chunked, text-only runs even after a checkpoint", async () => {
+  it.each(["d7", "design_a"] as const)("limits %s to private, chunked, text-only runs even after a checkpoint", async variant => {
     const f = fixture();
-    expect((await f.invoke({ ...experiment, research_variant: "d7" }, true)).status).toBe(202);
+    expect((await f.invoke({ ...experiment, research_variant: variant }, true)).status).toBe(202);
     const { intake } = f.runs[0];
     expect(() => assertD4Scope(intake, true, false, false)).not.toThrow();
     expect(() => assertD4Scope(intake, false, false, false)).toThrow("invalid_d4_scope");
@@ -137,7 +137,7 @@ describe("isolated research comparison through the request handler", () => {
     expect(resumed.charges).toHaveLength(0);
     expect((await resumed.invoke({ resume_run_id: intake.run_id }, true)).status).toBe(202);
     expect(resumed.runs[0].intake).toBe(intake);
-    expect(resumed.runs[0].intake.research_variant).toBe("d7");
+    expect(resumed.runs[0].intake.research_variant).toBe(variant);
   });
 
   it.each([
@@ -157,6 +157,7 @@ describe("isolated research comparison through the request handler", () => {
     expect((await f.invoke(experiment)).status).toBe(403);
     expect((await f.invoke({ d4_chat: "v1" })).status).toBe(403);
     expect((await f.invoke({ ...experiment, research_variant: "d7" })).status).toBe(403);
+    expect((await f.invoke({ ...experiment, research_variant: "design_a" })).status).toBe(403);
     expect((await f.invoke({ ...experiment, research_variant: "d6" })).status).toBe(403);
     expect((await f.invoke({ ...experiment, research_variant: "d5" })).status).toBe(403);
     expect((await f.invoke({ ...experiment, research_variant: "d4_fast" })).status).toBe(403);
@@ -175,7 +176,7 @@ describe("isolated research comparison through the request handler", () => {
       { budgets: { max_agent_steps: 1000 } }, { research_contract: "new" }, { run_id: "chosen" },
       { resume_run_id: "saved" }, { action: "answer_clarification" }, { action: "resume_watchdog" },
     ]) {
-      for (const research_variant of ["d3", "d4", "d4_fast", "d5", "d6", "d7"]) {
+      for (const research_variant of ["d3", "d4", "d4_fast", "d5", "d6", "d7", "design_a"]) {
         expect((await f.invoke({ ...experiment, research_variant, ...changes }, true)).status).toBe(400);
       }
     }
@@ -254,6 +255,19 @@ describe("new ordinary research policy through the actual request handler", () =
 });
 
 describe("actual research pipeline model selection and checkpoint stability", () => {
+  it.each(["model", "tool", "audit"])("does not reopen research or replay an uncertain A %s", async kind => {
+    const intake = { ...buildIntake({ run_id: "run", question: "q", ...ORDINARY_RESEARCH_SETTINGS }),
+      research_variant: "design_a" as const };
+    const runResearchAgent = vi.fn(), finishD4Evaluation = vi.fn();
+    const run = loadFunction<(admin: unknown, intake: Intake, opts: unknown) => Promise<unknown>>(
+      "runPipeline", { ...baseDeps, runResearchAgent, finishD4Evaluation });
+    await expect(run({}, intake, { chunked: true, resume: {
+      agent_state: { stats: { design_a_pending_charge: kind } },
+    } })).rejects.toThrow("design_a_dispatch_uncertain");
+    expect(runResearchAgent).not.toHaveBeenCalled();
+    expect(finishD4Evaluation).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["new ordinary", ORDINARY_RESEARCH_SETTINGS, ORDINARY_RESEARCH_MODEL],
     ["existing explicit", { agent_model: "openai/gpt-6-astra", agent_reasoning_effort: "high" }, "openai/gpt-6-astra"],
