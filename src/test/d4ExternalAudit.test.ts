@@ -86,7 +86,7 @@ describe("D4 external validation", () => {
     expect(result.telemetry.research_experiment.author_ms).toBe(2000);
   });
 
-  it.each(["d4", "d4_fast", "d5", "d6", "d7"] as const)("only overlaps independent checks on efficient arms (%s)", async variant => {
+  it.each(["d4", "d4_fast", "d5", "d6", "d7", "design_b"] as const)("only overlaps independent checks on efficient arms (%s)", async variant => {
     const f = fixture();
     f.intake.research_variant = variant;
     let rejectEvidence!: (reason: Error) => void;
@@ -100,15 +100,17 @@ describe("D4 external validation", () => {
     expect(result.external_audit.coverage?.status).toBe("ok");
     expect(result.answer_markdown).toBe(text);
     expect(result.telemetry.research_experiment.parallel_audit).toBe(variant !== "d4");
-    expect(vi.mocked(verifyMemo).mock.calls[0][0].d5Question).toBe((variant === "d5" || variant === "d6" || variant === "d7") ? f.intake.question : undefined);
-    expect("overlapping_search_pairs" in result.telemetry.research_experiment).toBe(variant === "d5" || variant === "d6" || variant === "d7");
-    expect("d6" in result.telemetry.research_experiment).toBe(variant === "d6" || variant === "d7");
+    expect(vi.mocked(verifyMemo).mock.calls[0][0].d5Question).toBe((variant === "d5" || variant === "d6" || variant === "d7" || variant === "design_b") ? f.intake.question : undefined);
+    expect("overlapping_search_pairs" in result.telemetry.research_experiment).toBe(variant === "d5" || variant === "d6" || variant === "d7" || variant === "design_b");
+    expect("d6" in result.telemetry.research_experiment).toBe(variant === "d6" || variant === "d7" || variant === "design_b");
     expect("d7" in result.telemetry.research_experiment).toBe(variant === "d7");
   });
 
-  it.each(["d6", "d7"] as const)("observes failed %s coverage on the frozen copy, with aggregate choices only", async variant => {
+  it.each(["d6", "d7", "design_b"] as const)("observes failed %s coverage on the frozen copy, with aggregate choices only", async variant => {
     const f = fixture();
     f.intake.research_variant = variant;
+    f.agent.stats.design_b = { local_checks: 5, local_only_hits: 1, passage_requests: 4,
+      passages_with_quote: 3, refused_citations: 1 };
     f.agent.stats.d7_bundled_pins = 3;
     f.agent.stats.d7_repeat_quotes = 8;
     f.agent.stats.d7_section_misses = 2;
@@ -138,6 +140,8 @@ describe("D4 external validation", () => {
       evidence_check: "partial", request_check: "ok", same_turn_reads: 1, coverage_passes: [{ pass: "initial", rejected: 1, reasons: { missing_finding: 1 } }],
     });
     expect(JSON.stringify(out.telemetry.research_experiment)).not.toContain("private");
+    if (variant === "design_b") expect(out.telemetry.research_experiment.design_b).toMatchObject(f.agent.stats.design_b);
+    else expect(out.telemetry.research_experiment.design_b).toBeUndefined();
     if (variant === "d7") expect(out.telemetry.research_experiment.d7).toMatchObject({
       bundled_pin_updates: 3, rejected_pin_updates: 0, reads_only_known_quotes: 8, section_misses: 2,
     });

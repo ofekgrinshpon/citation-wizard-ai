@@ -124,7 +124,7 @@ async function observe(input: Input) {
   // Evidence checks are ordered internally. Request coverage only needs
   // frozen text and the question. Settle both even on a partial failure.
   const passes: D6CoveragePass[] | undefined =
-    intake.research_variant === "d6" || intake.research_variant === "d7" ? [] : undefined;
+    intake.research_variant === "d6" || intake.research_variant === "d7" || intake.research_variant === "design_b" ? [] : undefined;
   const evidenceTask = () => checkEvidence(input, structuredClone(memo), passes).catch(() => null);
   const coverageTask = () => auditFinalAnswer({
     question: intake.question,
@@ -144,6 +144,9 @@ async function observe(input: Input) {
   // Aggregate numeric counters only, no raw traces or model-supplied names.
   const diagnostics = {
     parallel_audit: parallel,
+    ...(intake.research_variant === "design_b" ? { design_b: {
+      ...agent.stats.design_b, local_body_reads: agent.stats.local_corpus_acquisitions,
+    } } : {}),
     ...(passes ? { d6: {
       ...authorChoices(agent),
       evidence_check: evidence?.status ?? "unavailable",
