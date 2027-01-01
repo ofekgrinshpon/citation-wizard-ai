@@ -23,6 +23,10 @@ CREATE TABLE research_corpus.documents (
   parser_version integer NOT NULL CHECK (parser_version > 0),
   law_key text,
   edition_detail text,
+  full_title text,
+  title_year smallint CHECK (title_year BETWEEN 1800 AND 2099),
+  year_basis text CHECK (year_basis IN ('catalogue','heading','corroborated','unknown','conflict')),
+  CHECK ((title_year IS NOT NULL) = coalesce(year_basis IN ('catalogue','heading','corroborated'),false)),
   court_qualifier text,
   edition text NOT NULL CHECK (edition IN
     ('original','historical','consolidated','amendment','unknown','judgment')),
@@ -34,7 +38,7 @@ CREATE TABLE research_corpus.documents (
   CHECK (edition <> 'judgment' OR law_key IS NULL)
 );
 --> statement-breakpoint
-CREATE INDEX corpus_law ON research_corpus.documents (law_key, edition);
+CREATE INDEX corpus_law ON research_corpus.documents (law_key, edition, title_year);
 --> statement-breakpoint
 CREATE TABLE research_corpus.provisions (
   document_id uuid NOT NULL REFERENCES research_corpus.documents ON DELETE CASCADE,

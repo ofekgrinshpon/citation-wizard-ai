@@ -1,6 +1,6 @@
 /** Caller-supplied PostgreSQL connection only. No endpoint, credentials,
  * provider, automatic job or global settings. One transaction per document. */
-import { classifyEdition, editionDetail } from "./editions.ts";
+import { classifyEdition, editionDetail, identifyTitle } from "./editions.ts";
 import { judgmentFacts, courtQualifier } from "./judgments.ts";
 import { readingOrder } from "./readingOrder.ts";
 import { indexProvisions, type Provision } from "./statutes.ts";
@@ -25,7 +25,7 @@ interface InputRow {
 }
 
 // Increment on changes to extraction rules. Original text and chunks remain untouched.
-export const PARSER_VERSION = 1;
+export const PARSER_VERSION = 2;
 export const freshJoin = `join research_corpus.source_versions v
   on v.id=i.document_id and v.stamp=i.stamp and i.parser_version=${PARSER_VERSION}`;
 
@@ -74,17 +74,19 @@ function fragments(text: string) {
 function projection(row: InputRow) {
   const law = row.source_type === "israeli_law";
   const tag = law ? classifyEdition(row.title, row.source_url) : undefined;
+  const identity = law ? identifyTitle(row.title, row.content) : undefined;
   const facts = law ? undefined : judgmentFacts(row);
   const visual = law ? undefined : readingOrder(row.content);
   const provisions = law ? indexProvisions(row.content) : undefined;
   const courts = new Set(law ? [] : [row.case_number, row.title, row.citation, ...row.content.slice(0, 500).split("\n").slice(0, 2)]
     .map(label => courtQualifier(label ?? "")).filter(Boolean));
   const warnings = [
-    ...tag?.warnings ?? [], ...facts?.warnings ?? [],
+    ...tag?.warnings ?? [], ...identity?.warnings ?? [], ...facts?.warnings ?? [],
     ...visual?.warnings ?? [], ...provisions?.warnings ?? [],
   ];
   if (courts.size > 1) warnings.push("court_qualifier_conflict");
   return {
+    identity,
     detail: law ? editionDetail(row.title) : null,
     court: courts.size === 1 ? [...courts][0] : null,
     lawKey: tag?.lawKey ?? null,
@@ -102,10 +104,12 @@ async function replace(tx: Reader, row: InputRow, data: ReturnType<typeof projec
   const id = row.id;
   await tx.query("delete from research_corpus.documents where document_id=$1", [id]);
   await tx.query(`insert into research_corpus.documents
-    (document_id,stamp,parser_version,law_key,edition,decision_on,reading_order,warnings,edition_detail,court_qualifier)
-    values ($1,$2,$3,$4,$5,$6,$7,array(select jsonb_array_elements_text($8::jsonb)),$9,$10)`,
+    (document_id,stamp,parser_version,law_key,edition,decision_on,reading_order,warnings,edition_detail,court_qualifier,
+     full_title,title_year,year_basis)
+    values ($1,$2,$3,$4,$5,$6,$7,array(select jsonb_array_elements_text($8::jsonb)),$9,$10,$11,$12,$13)`,
     [id, row.stamp, PARSER_VERSION, data.lawKey, data.edition, data.decision,
-      data.order, JSON.stringify(data.warnings),data.detail,data.court]);
+      data.order, JSON.stringify(data.warnings),data.detail,data.court,
+      data.identity?.fullTitle ?? null, data.identity?.year ?? null, data.identity?.basis ?? null]);
   if (data.spans.length) {
     await tx.query(`insert into research_corpus.provisions
       select $1, section, subsection, start_char, end_char from jsonb_to_recordset($2::jsonb)

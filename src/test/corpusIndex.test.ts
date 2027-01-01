@@ -210,4 +210,56 @@ describe("index on an isolated PostgreSQL library", () => {
     await expect(lookupLaw(db,{title:name,asOf:"2023-02-29"})).rejects.toThrow();
     await expect(lookupJudgment(db,"bad/21")).rejects.toThrow();
   });
+
+  it("resolves a short heading using its own year, with separate intact immediate parent context", async () => {
+    const early = await add(name + ", 1911", "48. ישן (א) הגדרה שונה.");
+    const text = 'class="mw-parser-output"> הורדה מתוך ויקיטקסט, מאגר הטקסטים החופשי ' +
+      name + " מתוך " + name + ", התשס״ח–2007 2000123 📗 48. בדיקה (א) תנאי מקדים: (1) דוגמה. (2) אחרת. (ב) סייג.";
+    const modern = await add(name,text);
+    await build();
+    expect((await lookupLaw(db,{title:name,section:"48(א)(1)"})).status).toBe("ambiguous");
+    const q = {title:name + ", התשס״ח–2007",section:"48(א)(1)"};
+    const result = await lookupLaw(db,q);
+    expect(result.status).toBe("candidate");
+    const item=result.candidates[0];
+    expect(item).toMatchObject({id:modern, title:name, title_year:2007,year_basis:"heading",
+      source_text:"(1) דוגמה.",parent_text:"(א) תנאי מקדים: (1) דוגמה. (2) אחרת."});
+    expect([...text].slice(item.parent_start_char!,item.parent_end_char!).join("")).toBe(item.parent_text);
+    expect((await lookupLaw(db,{title:name + ", 1911"})).candidates[0].id).toBe(early);
+    expect((await lookupLaw(db,{title:name + ", 2008"})).status).toBe("missing");
+    expect((await lookupLaw(db,{...q,asOf:"2007-12-30"})).status).toBe("no_reviewed_edition");
+    expect((await lookupLaw(db,{...q,section:"48(ד)"})).candidates[0].parent_text).toBeNull();
+    const first = (await lookupLaw(db,{...q,section:"48(א)"})).candidates[0];
+    expect(first.parent_text).toMatch(/^48\. בדיקה .+סייג\.$/u);
+    expect((await lookupLaw(db,{...q,section:"48"})).candidates[0].parent_text).toBeNull();
+    await db.query("update legal_documents set content=$2 where id=$1",[modern,text.replace("2007","2008")]);
+    expect((await lookupLaw(db,q)).status).toBe("missing");
+    expect(await build()).toMatchObject({written:1,unchanged:1});
+    expect((await lookupLaw(db,q)).status).toBe("missing");
+  });
+
+  it("will not silently use either of two conflicting title years", async () => {
+    await add(name + ", 1999", name + ", 1989\n7. דוגמה.");
+    await build();
+    const conflict = await lookupLaw(db,{title:name});
+    expect(conflict.status).toBe("ambiguous");
+    expect(conflict.candidates[0].warnings).toContain("title_year_conflict");
+    for(const year of [1999,1989]) {
+      expect((await lookupLaw(db,{title:name+", "+year})).status).toBe("missing");
+    }
+  });
+
+  it("offers dated publications separately without granting historical coverage",async () => {
+    const title = "חוק השכירות והשאילה";
+    await add(title+" [נוסח משולב]", "16. תוכן החוק העיקרי בלבד.");
+    await build();
+    const prior = await lookupLaw(db,{title,section:"7",asOf:"2016-04-03"});
+    expect(prior).toMatchObject({status:"no_reviewed_edition",dateBasis:"unverified",candidates:[]});
+    expect(prior.related_publications.map(p=>p.form)).toEqual(["original","amendment"]);
+    const transition = await lookupLaw(db,{title:title+" (תיקון), 2017",section:"16(ב)"});
+    expect(transition.status).toBe("missing");
+    expect(transition.related_publications).toHaveLength(1);
+    expect(transition.related_publications[0].locators).toContain("16(ב)");
+    expect((await lookupLaw(db,{title,section:"16"})).candidates[0].source_text).toContain("העיקרי");
+  });
 });

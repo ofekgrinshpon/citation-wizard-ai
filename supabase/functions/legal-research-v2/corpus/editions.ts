@@ -8,12 +8,15 @@ const consolidated = /\s*[[(]\s*נוסח\s+(?:משולב|מעודכן)\s*[\])]\s
 const historical = /\s*[[(]\s*נוסח\s+(?:היסטורי|ליום\s+\d{1,4}[-./]\d{1,2}[-./]\d{1,4})\s*[\])]\s*$/u;
 const original = /\s*[[(]\s*נוסח\s+מקורי\s*[\])]\s*$/u;
 
-function cleanTitle(title: string): string {
+function normalize(title: string): string {
   return title.normalize("NFC")
     .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "")
     .replace(/[\u05be\u2010-\u2015]/gu, "-")
-    .replace(/\s+/gu, " ").trim()
-    .replace(/(?:,\s*|\s+)(?:ה?ת[א-ת"'׳״]{2,6}\s*-\s*)?(?:18|19|20)\d{2}\s*[*]?$/u, "").trim();
+    .replace(/\s+/gu, " ").trim();
+}
+
+function cleanTitle(title: string): string {
+  return normalize(title).replace(/(?:,\s*|\s+)(?:ה?ת[א-ת"'׳״]{2,6}\s*-\s*)?(?:18|19|20)\d{2}\s*[*]?$/u, "").trim();
 }
 
 /** Preserve meaningful qualifiers, e.g. חוק החוזים (חלק כללי). */
@@ -66,4 +69,51 @@ export function editionDetail(title: string): string | null {
   if (id) return "amendment/" + id.trim().replace(/^מס(?:פר)?\.?\s+/u, "");
   const day = cleaned.match(/נוסח\s+ליום\s+(\d{1,4}[-./]\d{1,2}[-./]\d{1,4})/u)?.[1];
   return day ? "copy/" + day.replace(/[./]/gu, "-") : null;
+}
+
+/** A year identifies the act, never its period of effect. A date inside a
+ * version qualifier or a date mentioned in the body isn't a title year. */
+export function titleYear(label: string): number | null {
+  // A printed version qualifier may follow a dated act. Strip only
+  // version labels, never an amendment or an unrelated parenthesis.
+  const title = normalize(label).replace(historical, "").replace(consolidated, "").replace(original, "").trim();
+  const bare = cleanTitle(title);
+  const suffix = title.slice(bare.length);
+  return suffix ? Number(suffix.match(/(?:18|19|20)\d{2}/u)?.[0]) || null : null;
+}
+
+function comparable(label: string) {
+  // Unlike lawKey, retain ALL edition labels and amendment numbers.
+  return cleanTitle(label).replace(/["'׳״]/gu, "").replace(/\s*-\s*/gu, "-");
+}
+
+export type YearBasis = "catalogue" | "heading" | "corroborated" | "conflict" | "unknown";
+
+/** Match the opening title, including any qualifier. On Wikisource there
+ * are two labels on the same line: page name and the document heading.
+ * Do not search the body for years, citations or later references. */
+export function identifyTitle(title: string, content: string) {
+  const supplied = titleYear(title);
+  const original = normalize(title);
+  const key = comparable(title);
+  const prefix = normalize(content.slice(0, 1200));
+  const wiki = /^(?:class="mw-parser-output">\s*)?הורדה מתוך ויקיטקסט, מאגר הטקסטים החופשי\s+(.{1,500}?)\s+מתוך\s+(.+)$/u.exec(prefix);
+  const start = wiki?.[2] ?? prefix;
+  const heading = /^(.{2,500}?(?:,\s*|\s+)(?:ה?ת[א-ת"'׳״]{2,6}\s*-\s*)?(?:18|19|20)\d{2})(?=\s|\*|$)/u.exec(start)?.[1];
+  const samePage = !wiki || (comparable(wiki[1]) === key && titleYear(wiki[1]) === supplied);
+  const matches = !!heading && !!key && samePage && comparable(heading) === key;
+  const fromBody = matches ? titleYear(heading) : null;
+  let basis: YearBasis = "unknown";
+  if (supplied && fromBody && supplied !== fromBody) basis = "conflict";
+  else if (supplied && fromBody) basis = "corroborated";
+  else if (supplied) basis = "catalogue";
+  else if (fromBody) basis = "heading";
+  const warnings: string[] = [];
+  if (wiki && (!samePage || (heading && !matches))) warnings.push("unmatched_page_heading");
+  if (basis === "conflict") warnings.push("title_year_conflict");
+  return {
+    fullTitle: matches && basis !== "conflict" ? heading : original,
+    year: basis === "conflict" ? null : supplied ?? fromBody,
+    basis, warnings,
+  };
 }

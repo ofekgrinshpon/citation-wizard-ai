@@ -1,7 +1,8 @@
 /** Candidate retrieval only. Nothing here chooses an authority for the agent,
  * verifies a proposition, or changes a search budget or the live web path. */
-import { type Edition, editionDetail, editions, lawKey, requireDate, classifyEdition } from "./editions.ts";
+import { type Edition, editionDetail, editions, lawKey, requireDate, classifyEdition, titleYear, type YearBasis } from "./editions.ts";
 import { courtQualifier, docketKey, proceedingKey } from "./judgments.ts";
+import { relatedPublications } from "./publications.ts";
 import { freshJoin, type Reader } from "./indexer.ts";
 
 interface Candidate {
@@ -14,6 +15,13 @@ interface Candidate {
 
 export interface LawCandidate extends Candidate {
   edition: Edition;
+  full_title: string;
+  title_year: number | null;
+  year_basis: YearBasis;
+  /** Separate context from the original, never silently expand the quoted span. */
+  parent_text: string | null;
+  parent_start_char: number | null;
+  parent_end_char: number | null;
   section: string | null;
   subsection: string | null;
   start_char: number | null;
@@ -53,11 +61,14 @@ export async function lookupLaw(db: Reader, request: LawRequest) {
   const edition = request.edition ?? (explicit === "unknown" ? null : explicit);
   if (explicit !== "unknown" && edition !== explicit) throw new Error("Conflicting edition");
   const detail = editionDetail(request.title);
-  const year = request.title.trim().match(/(?:^|\D)((?:18|19|20)\d\d)\s*\*?$/u)?.[1] ?? null;
+  const year = titleYear(request.title);
   // Match reviews to the precise source and the indexed law. Keep a document
   // with a missing section in the candidate set, so gaps cannot resolve ties.
   const { rows } = await db.query<LawCandidate>(`
     select v.id,v.stamp,v.title,v.source_url,i.warnings,i.edition,
+           i.full_title,i.title_year,i.year_basis,
+           parent.start_char as parent_start_char,parent.end_char as parent_end_char,
+           substring(v.content from parent.start_char+1 for parent.end_char-parent.start_char) as parent_text,
            p.section,p.subsection,p.start_char,p.end_char,
            substring(v.content from p.start_char+1 for p.end_char-p.start_char) as source_text,
            r.valid_from::text,r.valid_until::text,r.evidence
@@ -67,17 +78,25 @@ export async function lookupLaw(db: Reader, request: LawRequest) {
        and r.law_key=i.law_key and r.edition=i.edition
       left join research_corpus.provisions p
         on p.document_id=i.document_id and p.section=$2 and p.subsection=$3
+      left join research_corpus.provisions parent
+        on parent.document_id=p.document_id and parent.section=p.section and p.subsection<>''
+       and parent.subsection=case when strpos(p.subsection,'/')>0 then split_part(p.subsection,'/',1) else '' end
+       and parent.start_char <= p.start_char and parent.end_char >= p.end_char
      where i.law_key=$1 and ($4::text is null or i.edition=$4)
        and ($4::text is not null or i.edition <> 'amendment')
        and ($7::text is null or i.edition_detail=$7)
        and ($5::date is null or (r.valid_from <= $5 and $5 < r.valid_until))
-       and ($6::text is null or v.title ~ ('(^|[^0-9])'||$6||'([^0-9]|$)'))
+       and ($6::smallint is null or i.title_year=$6)
      order by v.id limit 51`, [name, section, sub, edition, date, year, detail]);
   return {
     status: !rows.length ? (date ? "no_reviewed_edition" : "missing")
       : rows.length > 1 ? "ambiguous"
+      : rows[0].year_basis === "conflict" ? "ambiguous"
       : section && !rows[0].section ? "section_missing" : "candidate",
-    dateBasis: date ? "reviewed_edition_only" : "unverified",
+    // Historical sources are leads only. Never turn a missing, unreviewed
+    // or conflicting edition into a successful exact lookup.
+    related_publications: relatedPublications(request.title),
+    dateBasis: date && rows.length ? "reviewed_edition_only" : "unverified",
     candidates: rows.slice(0, 50),
     truncated: rows.length > 50,
   };
