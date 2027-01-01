@@ -16,7 +16,12 @@ export function LaunchPricing({ enabled = false, onSignIn }: { enabled?: boolean
             <p className="text-primary font-semibold">{offer.allowanceLabel}</p>
             <p className="text-sm text-muted-foreground">אזכור מהיר, ביבליוגרפיה ובדיקת הערות שוליים בקובצי Word נתמכים.</p>
             <p className="text-sm">תשלום חד־פעמי, ללא מנוי וללא חידוש אוטומטי.</p>
-            <Button type="button" disabled={!enabled || !onSignIn} className="mt-auto w-full" onClick={onSignIn}>
+            <Button
+              type="button"
+              disabled={!enabled || !onSignIn}
+              className="mt-auto h-auto min-h-10 w-full whitespace-normal bg-[image:var(--gradient-primary)] text-[19px] font-bold leading-6 hover:shadow-md"
+              onClick={onSignIn}
+            >
               {enabled ? 'כניסה לרכישה' : 'הרכישה עדיין לא נפתחה'}
             </Button>
           </article>

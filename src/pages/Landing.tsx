@@ -62,11 +62,10 @@ const Landing = () => {
         <nav aria-label="ניווט ראשי" className="mx-auto flex min-h-16 max-w-6xl items-center gap-3 px-4 sm:px-6 md:min-h-[76px] md:gap-5">
           <button
             onClick={() => { closeMobileNav(); scrollToTop(); }}
-            className="flex h-12 w-[108px] shrink-0 items-center overflow-hidden rounded-sm"
+            className="flex h-12 shrink-0 items-center rounded-sm"
             aria-label="ReLex - חזרה לראש העמוד"
           >
-            {/* Keep the transparent margins of the original wordmark outside the navigation row. */}
-            <ReLexLogo size={62} className="max-w-none translate-x-[34px] -translate-y-2" />
+            <ReLexLogo size={36} className="-translate-y-0.5 md:-translate-y-1" />
           </button>
           <div className="hidden items-center gap-6 text-[15px] font-medium text-slate-700 md:flex">
             <button onClick={scrollToHow} className="py-3 hover:text-accent-foreground">איך זה עובד</button>

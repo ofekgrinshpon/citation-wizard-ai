@@ -125,11 +125,13 @@
 }
 
 .rl-signup .rl-email {
-  background: #075e78;
+  background: var(--gradient-primary);
   color: #fff;
   margin-top: 10px;
   font-family: Heebo,Arial,sans-serif;
-  font-size: 15px;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 24px;
   position: relative;
 }
 
@@ -148,7 +150,7 @@
 }
 
 .rl-signup .rl-email:hover {
-  background: #064b62;
+  box-shadow: var(--shadow-glow);
 }
 
 .rl-signup .rl-email:disabled,
