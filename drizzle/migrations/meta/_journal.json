@@ -148,6 +148,13 @@
       "when": 1798727819013,
       "tag": "0020_growth_noop",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798826400000,
+      "tag": "0021_corpus_index",
+      "breakpoints": true
     }
   ]
 }
