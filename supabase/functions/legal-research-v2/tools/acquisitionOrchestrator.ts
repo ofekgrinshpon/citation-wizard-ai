@@ -424,6 +424,10 @@ export async function runAcquireAuthority(
         possible_docket: base?.possible_docket,
         local_document_id: c.local_document_id ?? base?.local_document_id,
         local_match_basis: base?.local_match_basis,
+        ...(base?.local_body_sha256 ? { local_body_sha256: base.local_body_sha256 } : {}),
+        ...(base?.corpus_stamp ? {
+          corpus_stamp: base.corpus_stamp, possible_source_type: base.possible_source_type,
+        } : {}),
         candidate_kind: c.local_document_id ? "local_document" : "document",
         authority_key: key,
         expected_identity: expected ?? base?.expected_identity,

@@ -48,13 +48,14 @@ import {
   extractDocumentText,
   extractPdfPagesBounded,
   htmlToText,
+  sha256Hex,
   looksLikeBlockPage,
   officialFetch,
   type SupabaseClient,
 } from "../shared/primitives.ts";
 import { decodeResponseText, isUnreadableEncoding } from "../shared/textDecoding.ts";
 import { checkUrlSafety } from "../shared/urlSafety.ts";
-import { isCorpusRead } from "./corpusHandle.ts";
+import { isCorpusRead, publicCandidateUrl } from "./corpusHandle.ts";
 import { loadLocalDocument, localAttemptKey } from "./localCorpusBody.ts";
 import { AcquisitionLedger, type AuthorityState, authorityKeyOf } from "./acquisitionLedger.ts";
 import { corroborateAuthority } from "./authorityCorroboration.ts";
@@ -62,6 +63,9 @@ import { locateSection, normalizeSectionToken, sectionMissingInstruction } from 
 import { judgmentIndex, judgmentLocator, judgmentLocatorKey, looksLikeJudgment, type JudgmentRole } from "../evidence/judgmentPassages.ts";
 import { normalizeUrlKey } from "../evidence/evidenceStore.ts";
 import type { ServedQuote } from "../evidence/quotable.ts";
+import { restrictedPublication } from "./designBPermissions.ts";
+import { corroborateIndexedDocument, openIndexedDocument } from "./designBCorpusOpen.ts";
+import { boundedBody, incompletePdf, type PassageRead, type PassageRequest, servePassages, validPassages } from "./designBRead.ts";
 
 export const FETCH_LIMITS = {
   TIMEOUT_MS: 25_000,
@@ -330,6 +334,7 @@ const QUOTE_RULE =
   " צטט מילה במילה מתוך exact_source_text בלבד — כל quoted_span חייב להיות העתקה מדויקת של רצף תווים מתוך הקטעים שהוחזרו, ללא ניסוח מחדש, קיצור פנימי או תרגום.";
 
 export interface FetchInput {
+  passages?: PassageRequest[];
   result_id?: string;
   url?: string;
   /** Targeted re-read of a document already in the evidence store. */
@@ -345,6 +350,10 @@ export interface FetchInput {
 }
 
 export interface FetchOutput {
+  passage_reads?: PassageRead[];
+  body_sha256?: string;
+  body_scope?: "stored_text" | "partial";
+  temporal_validity?: "unverified";
   ok: boolean;
   /** Caller must not debit the HTTP budget again, including explicit zero-attempt outcomes. */
   fetch_budget_accounted?: boolean;
@@ -477,7 +486,7 @@ function alreadyReadPayload(
     ...(input.query ? [input.query] : []),
     ...(input.locator ? [input.locator] : []),
   ];
-  const raw = isPublicJudgment(cached)
+  const raw = input.passages ? undefined : isPublicJudgment(cached)
     ? store.excerpt(cached.source_id, input)?.windows
     : terms.length ? readingWindows(cached.extracted_text, terms) : undefined;
   const served = serveExactText(store, cached.source_id, raw, input.query ?? input.locator);
@@ -586,6 +595,9 @@ export function resolveExpectedIdentity(
 }
 
 export interface FetchOptions {
+  /** Server-selected internal arm only. Never read these flags from a tool call. */
+  designB?: boolean;
+  onPublicRead?: (source: EvidenceSource, result: FetchOutput, html?: string) => void;
   corpusOnly?: boolean;
   admin?: SupabaseClient | null;
   /** Only for a real public read, after local/cached paths and URL policy. */
@@ -622,6 +634,11 @@ export async function runFetch(
   if (opts?.corpusOnly && !isCorpusRead(input, discovered, store)) {
     return { ok: false, error: "corpus_handle_required", http_attempts: 0 };
   }
+  if (input.passages !== undefined && (!opts?.designB || !validPassages(input.passages) ||
+      input.want === "later_pages" || input.want === "pdf_page_range" ||
+      (input.source_id && (input.url || input.result_id)))) {
+    return { ok: false, error: "invalid_passages", fetch_budget_accounted: true, http_attempts: 0 };
+  }
   let checked = false;
   let attempts = 0;
   let retries = 0;
@@ -640,7 +657,53 @@ export async function runFetch(
       return true;
     } : undefined,
   } : opts;
-  const out = await runFetchBody(store, discovered, input, ledger, guardedOpts);
+  const priorRevision = opts?.designB ? store.quoteRevision : 0;
+  let out = await runFetchBody(store, discovered, input, ledger, guardedOpts);
+  const src = opts?.designB && out.source_id && out.ok ? store.get(out.source_id) : undefined;
+  if (src?.is_actual_document && src.fetch_status === "ok" && !src.user_document && src.origin !== "user_document") {
+    const partial = !!store.revision(src.source_id)?.clipped || incompletePdf(src.pdf_extraction);
+    out.body_scope = partial ? "partial" : "stored_text";
+    out.body_sha256 = src.sha256;
+    if (src.origin === "local_corpus") out.temporal_validity = "unverified";
+    if (partial) delete out.instruction;
+    if (input.passages) {
+      // Identity diagnostics stay visible even when some requested locations
+      // do not exist. No incidental head, duplicate windows or quote handles.
+      delete out.instruction;
+      delete out.summary;
+      delete out.text_head;
+      delete out.windows;
+      delete out.identity_found;
+      delete out.authority_state;
+      delete out.acquisition_note;
+      delete out.bibliographic_basis;
+      if (out.title) out.title = out.title.slice(0, 180);
+      if (out.identity_hint) out.identity_hint = out.identity_hint.slice(0, 180);
+      if (JSON.stringify(out).length > 1700) {
+        delete out.title;
+        delete out.judgment_identity;
+        delete out.identity_hint;
+        delete out.expected_authority_key;
+        if (out.expected_identity_conflict) out.expected_identity_conflict = "identity_conflict";
+      }
+      const read = servePassages(store, src, input.passages, partial);
+      if (out.already_read) {
+        ledger?.noteRead(src.source_id, { yielded: !!read.served_quote_count, locator: null });
+        ledger?.noteQuoteYield(src.source_id, read.new_quote_count ?? 0);
+      }
+      out = { ...out, ...read };
+    }
+    // Legacy single reads may drop a complete row when clamping the payload.
+    // A handle for an unseen row must not survive in the checkpoint or memo.
+    if (store.quoteRevision > priorRevision) {
+      const delivered = out.exact_source_text ?? [];
+      const removed = store.discardUndelivered(src.source_id, priorRevision, delivered);
+      if (removed) {
+        out.new_quote_count = Math.max(0, (out.new_quote_count ?? (store.quoteRevision - priorRevision)) - removed);
+        out.served_quote_count = delivered.length;
+      }
+    }
+  }
   return checked
     ? { ...out, fetch_budget_accounted: true, http_attempts: attempts, http_retry_attempts: retries }
     : out;
@@ -662,6 +725,12 @@ async function runFetchBody(
     const src = store.get(input.source_id);
     if (!src) return { ok: false, error: `unknown_source_id:${input.source_id}` };
     if (src.fetch_status === "error") return cachedFetchFailure(src);
+    if (input.passages) {
+      if (!src.is_actual_document || src.user_document || src.origin === "user_document") {
+        return { ok: false, error: "public_body_required", http_attempts: 0, fetch_budget_accounted: true };
+      }
+      return alreadyReadPayload(store, src, input);
+    }
 
     // ── Targeted section retrieval ────────────────────────────────────────
     // A long consolidated statute is not limited to its first text window:
@@ -839,6 +908,11 @@ async function runFetchBody(
   }
 
   const discovery = input.result_id ? discovered.get(input.result_id) ?? null : null;
+  // A pinned handle never degrades to an unversioned read or a URL.
+  if (discovery?.corpus_stamp !== undefined && (!opts?.designB || !discovery.local_document_id ||
+      discovery.result_id !== input.result_id)) {
+    return { ok: false, error: "corpus_handle_required", fetch_budget_accounted: true, http_attempts: 0 };
+  }
 
   // ── Local corpus body (no HTTP) ──────────────────────────────────────────
   // Only reachable through a durable lookup candidate: the model cannot name
@@ -848,7 +922,10 @@ async function runFetchBody(
     if (input.url && input.url !== discovery.url) {
       return { ok: false, error: discovery.url ? "conflicting_result_url" : "no_usable_url", http_attempts: 0 };
     }
-    const local = await acquireLocalBody(store, discovery, input, ledger, opts?.admin, opts?.corpusOnly);
+    const local = await acquireLocalBody(store, discovery, input, ledger, opts?.admin, opts?.corpusOnly, opts?.designB);
+    // A B local handle is a local-only request even in mixed mode. An agent
+    // can still issue a web search or a new direct URL read explicitly.
+    if (opts?.designB) return local;
     // An absent/empty local body may still be available at its own public
     // URL. No fallback for a closed plan, conflicting identity or stale path.
     if (opts?.corpusOnly || !discovery.url || discovery.origin !== "corpus" ||
@@ -902,7 +979,8 @@ async function runFetchBody(
 
   // Per-run fetch dedupe: an already-read URL is served from the evidence
   // store and does not consume fetch budget, unless a refetch reason is given.
-  const cached = store.findByUrl(url);
+  const priorUrl = store.findByUrl(url);
+  const cached = opts?.designB && priorUrl?.origin === "local_corpus" ? null : priorUrl;
   if (cached && (!input.refetch_reason?.trim() || cached.fetch_error === "fetch_interrupted_twice")) {
     return clampFetchOutput(alreadyReadPayload(store, cached, input));
   }
@@ -914,7 +992,7 @@ async function runFetchBody(
   if (ledger && authorityKey && !input.refetch_reason?.trim()) {
     const acquiredId = ledger.get(authorityKey)?.acquired_source_id;
     const acquired = acquiredId ? store.get(acquiredId) : null;
-    if (acquired && normalizeUrlKey(acquired.url ?? "") !== normalizeUrlKey(url)) {
+    if (!opts?.designB && acquired && normalizeUrlKey(acquired.url ?? "") !== normalizeUrlKey(url)) {
       return clampFetchOutput({
         ...alreadyReadPayload(store, acquired, input),
         authority_reuse: true,
@@ -934,7 +1012,7 @@ async function runFetchBody(
     const parentKey = hashAt > 0 ? authorityKey.slice(0, hashAt) : null;
     const parentId = parentKey ? ledger.get(parentKey)?.acquired_source_id : undefined;
     const parentBody = parentId ? store.get(parentId) : null;
-    if (parentBody && parentBody.is_actual_document) {
+    if (!opts?.designB && parentBody && parentBody.is_actual_document) {
       const token = normalizeSectionToken(
         expectedIdentity?.section ?? authorityKey.slice(hashAt + 1),
       );
@@ -1019,6 +1097,8 @@ async function runFetchBody(
   const timer = setTimeout(abort, Math.max(0, deadlineAt - Date.now()));
   let entry: EvidenceSource;
   let decodeMeta: DecodeTelemetry | undefined;
+  let shareableRead = false;
+  let publicMarkup: string | undefined;
   let repositoryPdfFollowed = false;
   let landingDocumentCandidates = 0;
   let landingDocumentAttempted = 0;
@@ -1137,7 +1217,26 @@ async function runFetchBody(
 
     const { text, error, decode, pdf } = extracted;
     decodeMeta = decode;
-    const clipped = text.slice(0, FETCH_LIMITS.MAX_TEXT_CHARS);
+    const clipped = opts?.designB ? boundedBody(store, text, FETCH_LIMITS.MAX_TEXT_CHARS) :
+      text.slice(0, FETCH_LIMITS.MAX_TEXT_CHARS);
+    // Cached reads returned before HTTP. A local copy or explicit refresh at
+    // this URL may have a different body. Only offer the new HTTP revision.
+    shareableRead = !!opts?.designB && !priorUrl?.user_document && priorUrl?.origin !== "user_document" &&
+      res.status === 200 && !res.headers.has("content-range") &&
+      finalUrl === url && !res.redirected && !repository_pdf_followed && !incompletePdf(pdf) &&
+      !resolvedIdentity.conflict && text.length < FETCH_LIMITS.MAX_TEXT_CHARS &&
+      // Check before canonicalization can drop repeated restriction notices
+      // as page furniture, and again in the background on the stored text.
+      !res.headers.has("set-cookie") && !restrictedPublication(text) &&
+      !/private|no-store/i.test(res.headers.get("cache-control") ?? "") &&
+      !/noindex|noarchive|noai|nosnippet/i.test(res.headers.get("x-robots-tag") ?? "") &&
+      !/cookie|authorization/i.test(res.headers.get("vary") ?? "") &&
+      (!res.headers.has("content-length") || res.headers.has("content-encoding") ||
+        Number(res.headers.get("content-length")) === buf.length);
+    // Raw markup lives only until the background eligibility check. It is
+    // never added to the evidence store, model output or run checkpoint.
+    if (shareableRead && extracted.html && !extracted.pdf_link &&
+        !extracted.pdf_links?.length) publicMarkup = extracted.html;
     const docCheck = checkIsActualDocument(clipped);
     // Metadata fail-safe: weak embedded PDF fields can never outrank
     // repository / publisher / search metadata, and a value that contradicts
@@ -1156,6 +1255,7 @@ async function runFetchBody(
       fetch_status: error ? "error" : "ok",
       fetch_error: error,
       extracted_text: clipped,
+      revision: opts?.designB ? { clipped: clipped.length < text.length || res.status === 206 || res.headers.has("content-range") } : undefined,
       is_actual_document: !error && docCheck.is_actual_document,
       not_document_reason: error ?? docCheck.reason,
       content_type: bodyContentType,
@@ -1226,7 +1326,7 @@ async function runFetchBody(
     opts?.signal?.removeEventListener("abort", abort);
   }
 
-  return {
+  const result: FetchOutput = {
     ...finalizeAcquiredBody({
       store,
       ledger,
@@ -1248,6 +1348,13 @@ async function runFetchBody(
     failure_class: failureClass,
     alternative_copy_worth_trying: failureClass ? isRecoverableFailure(failureClass) : undefined,
   };
+  if (shareableRead && result.ok && entry.is_actual_document && entry.fetch_status === "ok" &&
+      !entry.user_document && entry.origin !== "user_document") {
+    // This is an optional background handoff. Publication policy and further
+    // body checks belong to the recipient. Never interrupt a successful read.
+    try { opts?.onPublicRead?.(entry, result, publicMarkup); } catch { /* optional storage unavailable */ }
+  }
+  return result;
 }
 
 /**
@@ -1270,6 +1377,8 @@ function finalizeAcquiredBody(args: {
   decode?: DecodeTelemetry;
   /** Exact docket of the stored corpus row, when this body came from one. */
   structuredDocket?: string | null;
+  /** Verified original header, prior to canonical removal of running headers. */
+  indexedHeader?: string;
 }): FetchOutput {
   const { store, ledger, entry, attemptKey, expectedIdentity, authorityKey, resolvedIdentity } = args;
   const { discovery, input, transport, decode } = args;
@@ -1280,14 +1389,16 @@ function finalizeAcquiredBody(args: {
   // Positive corroboration: the acquired BODY must present itself as the
   // requested authority before it may occupy that authority key. A requested
   // label, a merely readable body, or a local database row is never proof.
-  const corroboration = corroborateAuthority({
-    expected: expectedIdentity,
-    title: entry.title,
-    text: entry.extracted_text,
-    identity_fields: entry.identity_fields,
-    is_actual_document: entry.is_actual_document,
-    structured_docket: args.structuredDocket,
-  });
+  const corroboration = transport === "local_corpus" && discovery?.corpus_stamp
+    ? corroborateIndexedDocument(entry, discovery, args.indexedHeader ?? "", expectedIdentity)
+    : corroborateAuthority({
+      expected: expectedIdentity,
+      title: entry.title,
+      text: entry.extracted_text,
+      identity_fields: entry.identity_fields,
+      is_actual_document: entry.is_actual_document,
+      structured_docket: args.structuredDocket,
+    });
 
   if (expectedDocket) {
     identity_hint = corroboration.corroborated
@@ -1326,7 +1437,7 @@ function finalizeAcquiredBody(args: {
     );
   }
 
-  const freshWindows = entry.is_actual_document
+  const freshWindows = entry.is_actual_document && !input.passages
     ? (isPublicJudgment(entry)
       ? store.excerpt(entry.source_id, input)?.windows
       : input.find?.length
@@ -1391,6 +1502,7 @@ async function acquireLocalBody(
   ledger?: AcquisitionLedger,
   admin?: SupabaseClient | null,
   corpusOnly = false,
+  designB = false,
 ): Promise<FetchOutput> {
   const documentId = discovery.local_document_id!;
   const attemptKey = localAttemptKey(documentId);
@@ -1425,7 +1537,14 @@ async function acquireLocalBody(
     }
   };
 
-  const row = await loadLocalDocument(admin, documentId);
+  const stamp = designB ? discovery.corpus_stamp : undefined;
+  const indexed = stamp !== undefined ? await openIndexedDocument(admin, discovery) : undefined;
+  if (indexed === null) {
+    return { ok: false, acquisition_transport: "local_corpus", error: "local_revision_unavailable",
+      fetch_budget_accounted: true, http_attempts: 0,
+      instruction: "הגרסה שאותרה אינה זמינה לאימות. אפשר לחפש מחדש או לבחור מקור אחר." };
+  }
+  const row = indexed ?? await loadLocalDocument(admin, documentId, designB && discovery.origin === "local_corpus");
   if (!row) {
     noteFailure("local_document_unavailable");
     return clampFetchOutput({
@@ -1439,16 +1558,34 @@ async function acquireLocalBody(
 
   // A body already read in this run (via its public URL) is served from the
   // store instead of being stored twice.
-  const realUrl = typeof row.source_url === "string" && /^https?:\/\//i.test(row.source_url)
+  const realUrl = designB ? publicCandidateUrl(row.source_url) : typeof row.source_url === "string" && /^https?:\/\//i.test(row.source_url)
     ? row.source_url
     : undefined;
-  const cached = realUrl && !input.refetch_reason?.trim() ? store.findByUrl(realUrl) : null;
+  const raw = row.content ?? "";
+  const rawHash = designB ? indexed?.body_sha256 ?? await sha256Hex(raw) : undefined;
+  if (designB && (row.id !== documentId || raw.includes("\0") ||
+      (discovery.url !== undefined && discovery.url !== realUrl) ||
+      (discovery.local_body_sha256 !== undefined && discovery.local_body_sha256 !== rawHash))) {
+    return { ok: false, acquisition_transport: "local_corpus", error: "local_revision_mismatch",
+      fetch_budget_accounted: true, http_attempts: 0 };
+  }
+  const cached = rawHash ? store.findLocalRevision(documentId, rawHash, stamp)
+    : realUrl && !input.refetch_reason?.trim() ? store.findByUrl(realUrl) : null;
   if (cached && cached.fetch_status === "ok" && cached.is_actual_document &&
     (!corpusOnly || cached.origin === "local_corpus")) {
+    // The same edition can answer several different section requests. Reuse
+    // the body, but corroborate each new target against that body separately.
+    if (indexed && authorityKey) {
+      const out = finalizeAcquiredBody({
+        store, ledger, entry: cached, attemptKey, expectedIdentity, authorityKey, resolvedIdentity,
+        discovery, input, transport: "local_corpus", indexedHeader: raw.slice(0, 1200),
+      });
+      return { ...out, already_read: true, deduped: true };
+    }
     return clampFetchOutput(alreadyReadPayload(store, cached, input));
   }
 
-  const text = (row.content ?? "").slice(0, FETCH_LIMITS.MAX_TEXT_CHARS);
+  const text = designB ? boundedBody(store, raw, FETCH_LIMITS.MAX_TEXT_CHARS) : raw.slice(0, FETCH_LIMITS.MAX_TEXT_CHARS);
   const docCheck = checkIsActualDocument(text);
   if (!text.trim() || !docCheck.is_actual_document) {
     const reason = !text.trim() ? "local_body_empty" : `local_body_${docCheck.reason}`;
@@ -1469,6 +1606,8 @@ async function acquireLocalBody(
     // Keep the public URL only when it is not already occupied by a failed
     // attempt, so a stored body never inherits a dead URL's evidence entry.
     url: cached ? undefined : realUrl,
+    revision: rawHash ? { clipped: text.length < raw.length,
+      local: { document_id: documentId, raw_sha256: rawHash, ...(stamp ? { corpus_stamp: stamp } : {}) } } : undefined,
     title: metadata?.title || row.title || discovery.title,
     bibliographic: metadata,
     origin: "local_corpus",
@@ -1489,6 +1628,7 @@ async function acquireLocalBody(
     input,
     transport: "local_corpus",
     structuredDocket: row.case_number,
+    indexedHeader: indexed ? text.slice(0, 1200) : undefined,
   });
 }
 

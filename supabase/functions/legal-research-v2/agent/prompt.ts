@@ -1,3 +1,4 @@
+import { DESIGN_B_GUIDANCE } from "./designB.ts";
 /**
  * legal-research-v2 — the single research-agent prompt.
  *
@@ -81,7 +82,8 @@ export function researchSystemPrompt(intake: Intake): string {
       "מפת הניסיונות מתארת את הטקסט שחולץ בלבד. אפשר לחזור למקור. הקטלוג מזהה קטעים לציטוט לפי quote_id. " +
       "להצגה מלאה ולשמירה אפשר לצרף ל־fetch, search או raw_web_search את keep_quote_ids עם כל הבחירות עד ארבע מהתורים הקודמים. [] מנקה. אפשר גם pin_quotes בנפרד.\n" +
       "שקול מה ישנה את ההכרעה ועד כמה העובדות דומות לפסיקה. ב־proposition תעד את הכלל וסייגיו. יישם בפסקה המקושרת בלי להניח עובדות חסרות ובלי מזהים פנימיים.";
-    if (intake.research_variant === "d6") return INDEPENDENT_AUTHOR + "\n" +
+    if (intake.research_variant === "d6" || intake.research_variant === "design_b") return INDEPENDENT_AUTHOR + "\n" +
+      (intake.research_variant === "design_b" ? DESIGN_B_GUIDANCE + "\n" : "") +
       "כשכבר ידוע לך מה דרוש, אפשר לחסוך תור ולשלוח יחד פעולות שבחרת, כולל שני חיפושים, כמה קריאות fetch ו־pin_quotes. " +
       'למשל, אחרי fetch({result_id:"R1"}) אפשר באותו תור לבקש fetch({same_turn_result:"R1",locator:"7"}) לעיון מקומי נוסף אם המסמך התקבל. ' +
       "אפשר גם להמתין לתוצאה ולבחור לפיה את הצעד הבא. בקטלוג אפשר לצטט לפי quote_id או להציג שוב קטעים מלאים באמצעות pin_quotes עם כל הבחירות לשמירה.\n" +

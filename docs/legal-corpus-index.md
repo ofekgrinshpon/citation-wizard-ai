@@ -1,10 +1,12 @@
 # Israeli legal library index
 
-This branch starts at main commit `6349d171`. It prepares a separate PostgreSQL
+The index began at main commit `6349d171`. It prepares a separate PostgreSQL
 schema named `research_corpus` for the existing `public.legal_documents` library.
 It leaves the original documents, chunks, embeddings, chat handlers and agent
-tool choices in place. It installs no background job. The index has no public
-endpoint and no connection to a provider.
+tool choices in place. It installs no background job. On this experiment
+branch the [internal Design B evaluation](legal-research-design-b.md) uses
+a service-only function to consult the index. The index itself contacts no
+providers.
 
 ## Rehearse locally
 

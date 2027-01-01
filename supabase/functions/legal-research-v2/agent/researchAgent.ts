@@ -41,7 +41,9 @@ import { primaryCaseScore, rankByCaseRelevance, selectReadAlternative, wantsCase
 import { checkResearchAction, corpusOnlyPlan, hasPrivateInputs, permittedTool, privateCorpusQuery } from "./planTools.ts";
 import { rawQueryKey, runRawWebSearch } from "../tools/rawWebSearch.ts";
 import type { RecoverySearchFn } from "../tools/exactAuthorityRecovery.ts";
-import { runFetch } from "../tools/fetch.ts";
+import { designBToolSpec, designBLookupView, hasUnseenCitation, newDesignBStats, noteIndexOutcome, type DesignBStats } from "./designB.ts";
+import { enqueueDesignBIngest } from "../tools/designBIngest.ts";
+import { runFetch, type FetchInput, type FetchOptions } from "../tools/fetch.ts";
 import {
   emptySameWorkRecoveryStats,
   buildTrustedWorkIdentity,
@@ -307,6 +309,7 @@ export interface AgentContextStats
   d4_read_chars_saved?: number;
   d5_archived_chars?: number;
   d5_catalog_turns?: number;
+  design_b?: DesignBStats;
   d6_local_reads?: number;
   d6_local_reads_new_quote?: number;
   d6_unresolved_reads?: number;
@@ -570,6 +573,7 @@ export function toolCallKey(name: string, args: Record<string, unknown>): string
     return "fetch:" + JSON.stringify([
       args.url, args.result_id, args.source_id, args.query, args.locator, args.want,
       args.find, args.refetch_reason, expected?.statute, expected?.section, expected?.docket,
+      ...(args.passages !== undefined ? [args.passages] : []),
     ]);
   }
   if (name === "lookup_authority") {
@@ -579,9 +583,11 @@ export function toolCallKey(name: string, args: Record<string, unknown>): string
 }
 
 /** Compact discovery output: snippets are hints, never evidence. */
-function compactSearchOutput(out: { results: SearchResult[]; scope: SearchScope; error?: string }) {
+function compactSearchOutput(out: SearchToolOutput, designB = false) {
   return {
     scope: out.scope,
+    local_check: out.local_check,
+    ...(designB ? { index_status: out.index_status, related_publications: out.related_publications } : {}),
     error: out.error,
     results: out.results.map((r) => ({
       result_id: r.result_id,
@@ -589,7 +595,8 @@ function compactSearchOutput(out: { results: SearchResult[]; scope: SearchScope;
       url: r.url,
       snippet: r.snippet?.slice(0, 220),
       possible_docket: r.possible_docket,
-      local_body_available: r.local_document_id ? true : undefined,
+      ...(designB ? { local_candidate: r.local_document_id ? true : undefined }
+        : { local_body_available: r.local_document_id ? true : undefined }),
       source_type_hint: r.possible_source_type,
       possible_judgment: primaryCaseScore(r) > 0 || undefined,
     })),
@@ -685,7 +692,9 @@ export async function runResearchAgent(opts: {
   const independent = autonomous && independentAuthor(opts.intake);
   const efficient = independent && efficientD4(opts.intake);
   const d7 = efficient && opts.intake.research_variant === "d7";
-  const turnReads = d7 || (efficient && opts.intake.research_variant === "d6");
+  const designB = efficient && opts.intake.research_variant === "design_b" && !opts.intake.d4_chat;
+  const bStats = designB ? (stats.design_b ??= newDesignBStats()) : undefined;
+  const turnReads = designB || d7 || (efficient && opts.intake.research_variant === "d6");
   const compact = efficient && compactPilot(opts.intake);
   const d5Catalog = d7 ? createD7Catalog(chars => {
     stats.d7_catalog_chars = (stats.d7_catalog_chars ?? 0) + chars;
@@ -715,11 +724,18 @@ export async function runResearchAgent(opts: {
   ].filter(t => (!independent || t.name !== CONFIRM_MEMO_TOOL_NAME) && permittedTool(opts.intake, t.name))
     .map(t => corpusOnly ? localToolSpec(t) : compact ? d5ToolSpec(t) : t)
     .map(t => turnReads ? d6ToolSpec(t) : t)
-    .map(t => d7 ? d7ToolSpec(t) : t);
+    .map(t => d7 ? d7ToolSpec(t) : t)
+    .map(t => designB ? designBToolSpec(t) : t);
   const declared = new Set(toolSpecs.map(t => t.name));
   const canAcquire = () => externalAllowed && Date.now() < deadlineAt && policy.checkTool("fetch") === null;
+  const library: FetchOptions = designB ? {
+    designB: true,
+    ...(externalAllowed && !corpusOnly && !privateInputs ? {
+      onPublicRead: (source, result, html) => enqueueDesignBIngest(opts.admin, source, result, { html }),
+    } : {}),
+  } : {};
   const boundedFetch: typeof runFetch = (store, results, input, history, options) =>
-    runFetch(store, results, input, history, { ...options, deadlineAt, corpusOnly });
+    runFetch(store, results, input, history, { ...options, ...library, deadlineAt, corpusOnly });
   let awaitingUser: AskUserRequest | null = null;
 
   const replayReasoning = reasoningReplayEnabled();
@@ -1092,7 +1108,7 @@ export async function runResearchAgent(opts: {
         const interrupted = !!toolTurn.parallel_search;
         const pair = await parallelSearchPair({
           calls: [call, next], turn: toolTurn, intake: opts.intake, admin: opts.admin,
-          policy, discovered, declared, caseLawRequested, deadlineAt, save: checkpointToolTurn,
+          policy, discovered, declared, caseLawRequested, designB, deadlineAt, save: checkpointToolTurn,
           onStart: () => opts.onActivity?.("searching"),
         });
         if (pair.pause) { paused = true; break; }
@@ -1133,11 +1149,15 @@ export async function runResearchAgent(opts: {
           }) });
           continue;
         }
+        // Normalize only in the private variant. Explicit web/corpus requests
+        // always retain their transport and the original policy check.
+        const auto = designB && call.name === "search" && (args.scope == null || args.scope === "auto");
+        if (auto) args = { ...args, scope: undefined };
         const bundle = d7 ? splitD7Pins(call.name, args) : undefined;
         if (bundle) args = bundle.args;
         const turnRead = turnReads && call.name === "fetch" && args.same_turn_result !== undefined;
         if (turnRead) {
-          const local = resolveTurnRead(args, messages, toolTurn.assistant_index, discovered, opts.store);
+          const local = resolveTurnRead(args, messages, toolTurn.assistant_index, discovered, opts.store, designB);
           if (!local) {
             stats.d6_unresolved_reads = (stats.d6_unresolved_reads ?? 0) + 1;
             trace.push({ step: policy.steps, tool: "fetch", input: {}, summary: "unresolved_turn_read" });
@@ -1255,7 +1275,17 @@ export async function runResearchAgent(opts: {
           // BEFORE anything else looks at the memo: a quote_id becomes the exact
           // stored text, an unknown or foreign id is refused, and verification
           // then runs on ordinary verbatim spans, unchanged.
-          const resolved = resolveMemoQuoteRefs(independent ? independentMemo(args) : normalizeMemo(args), opts.store);
+          const submitted = independent ? independentMemo(args) : normalizeMemo(args);
+          if (bStats && hasUnseenCitation(submitted, opts.store)) {
+            bStats.refused_citations++;
+            trace.push({ step: policy.steps, tool: call.name, input: {}, summary: "citation_not_served" });
+            messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({
+              error: "citation_not_served", memo_not_accepted_yet: true,
+              detail: "הפניה לא תואמת לקטע שהוצג מאותו מקור. אפשר לקרוא שוב או להגיש עם הפניות תואמות.",
+            }) });
+            continue;
+          }
+          const resolved = resolveMemoQuoteRefs(submitted, opts.store);
           const candidateMemo = resolved.memo;
           stats.quote_ids_referenced_in_memo += resolved.stats.quote_ids_referenced_in_memo;
           stats.memo_evidence_resolved_from_quote_id +=
@@ -1455,7 +1485,7 @@ export async function runResearchAgent(opts: {
         // The selection is independent of whether the requested research succeeds.
         const kept = bundle?.selection === undefined ? undefined
           : applyD7Pins(opts.store, bundle.selection, toolTurn.quotes_before);
-        const callKey = toolCallKey(call.name, args);
+        const callKey = toolCallKey(call.name, auto ? { ...args, scope: "auto" } : args);
         let repeatWarning: string | null = null;
         let repeatCount = commit.repeatCount(callKey);
         const noteToolRepetition = (newContent = false) => {
@@ -1472,11 +1502,16 @@ export async function runResearchAgent(opts: {
           if (!paired) opts.onActivity?.("searching");
           const { requested, prioritizeCases, input, israeliCaseDiscovery } =
             agentSearchRequest(opts.intake, args, caseLawRequested, policy.search_calls.web);
-          const out = paired ?? await runSearch(opts.admin, input, {
-            corpusOnly, known: discovered, israeliCaseDiscovery,
+          const out = paired ?? await runSearch(opts.admin, auto ? { ...input, scope: undefined } : input, {
+            corpusOnly, known: discovered, israeliCaseDiscovery, ...(designB ? { designB } : {}),
           });
           if (out.reused) stats.direct_search_cache_hits++;
-          else if (!paired) policy.note("search", scope ?? "web");
+          else if (!paired) policy.note("search", auto ? out.scope : scope ?? "web");
+          if (bStats && out.local_check && !out.reused) {
+            bStats.local_checks++;
+            noteIndexOutcome(bStats, out.index_status);
+            if (out.scope === "corpus" && out.local_check === "exact") bStats.local_only_hits++;
+          }
           if (prioritizeCases) rankCandidates(out.results, String(args.query ?? ""));
           out.results = out.results.slice(0, requested);
           // The same words can yield fresh candidates when the first
@@ -1494,7 +1529,7 @@ export async function runResearchAgent(opts: {
             forAuthority: typeof args.for_authority === "string" ? args.for_authority : undefined,
             stats,
           });
-          payload = compactSearchOutput(out) as unknown as Record<string, unknown>;
+          payload = compactSearchOutput(out, designB) as unknown as Record<string, unknown>;
           if (localQuery) payload.local_terms_only = true;
           if (prioritizeCases && out.results.length) {
             payload.read_guidance = "ודא התאמה לסוגיה ולא רק לסוג המקור. פתח פסק דין רלוונטי עם result_id, ואם הראשון אינו עונה על הצורך נסה מועמד שונה לפני סיום.";
@@ -1603,7 +1638,9 @@ export async function runResearchAgent(opts: {
             continue;
           }
           policy.note("lookup_authority");
-          const out = await runLookupAuthority(opts.admin, lookupInput);
+          const out = designB ? await runLookupAuthority(opts.admin, lookupInput, { designB })
+            : await runLookupAuthority(opts.admin, lookupInput);
+          if (bStats) noteIndexOutcome(bStats, out.index_status);
           // Lookup candidates become first-class discovered results: fetchable
           // by result_id, carrying the authority they were found FOR.
           for (const c of out.candidates) {
@@ -1620,6 +1657,8 @@ export async function runResearchAgent(opts: {
               candidate_kind: c.candidate_kind,
               local_document_id: c.local_document_id,
               local_match_basis: c.local_match_basis,
+              ...(designB && c.corpus_stamp ? { corpus_stamp: c.corpus_stamp, possible_source_type: c.possible_source_type } : {}),
+              ...(designB && c.local_body_sha256 ? { local_body_sha256: c.local_body_sha256 } : {}),
             });
             // Provenance for the relay gate — registration never widens the
             // allowlist and cannot make a guessed URL relay-eligible.
@@ -1658,7 +1697,7 @@ export async function runResearchAgent(opts: {
               stats.authority_targets_opened += 1;
             }
           }
-          payload = out as unknown as Record<string, unknown>;
+          payload = (designB ? { ...out, candidates: designBLookupView(out.candidates) } : out) as unknown as Record<string, unknown>;
           summary = `candidates=${out.candidates.length} registry=${out.registry_hint ?? "none"} target=${
             out.authority_key ?? "none"
           }`;
@@ -1685,10 +1724,13 @@ export async function runResearchAgent(opts: {
           opts.onActivity?.("reading");
           const fetchTurn: PendingToolTurn = toolTurn;
           const previousAttempt = fetchTurn.public_fetch;
+          const passageInput = designB && args.passages !== undefined
+            ? { passages: args.passages as FetchInput["passages"] } : {};
           let out = await runFetch(
             opts.store,
             discovered,
             {
+              ...passageInput,
               result_id: typeof args.result_id === "string" ? args.result_id : undefined,
               url: typeof args.url === "string" ? args.url : undefined,
               source_id: typeof args.source_id === "string" ? args.source_id : undefined,
@@ -1703,7 +1745,7 @@ export async function runResearchAgent(opts: {
             },
             ledger,
             {
-              admin: opts.admin, deadlineAt, reserveHttpAttempt, reserveHttpRetry, corpusOnly,
+              ...library, admin: opts.admin, deadlineAt, reserveHttpAttempt, reserveHttpRetry, corpusOnly,
               beforePublicFetch: opts.checkpoint
                 ? () => beginPublicFetch(fetchTurn, call.id, checkpointToolTurn)
                 : undefined,
@@ -1901,6 +1943,7 @@ export async function runResearchAgent(opts: {
                     opts.store,
                     discovered,
                     {
+                      ...passageInput,
                       result_id: candidate.result_id,
                       query: typeof args.query === "string" ? args.query : undefined,
                       locator: typeof args.locator === "string" ? args.locator : undefined,
@@ -1908,7 +1951,7 @@ export async function runResearchAgent(opts: {
                       find: Array.isArray(args.find) ? args.find.map((f) => String(f)) : undefined,
                     },
                     ledger,
-                    { admin: opts.admin, deadlineAt, reserveHttpAttempt, reserveHttpRetry, corpusOnly },
+                    { ...library, admin: opts.admin, deadlineAt, reserveHttpAttempt, reserveHttpRetry, corpusOnly },
                   );
                   if (!retry.already_read && !retry.fetch_budget_accounted) policy.note("fetch");
                   lastRetry = retry;
@@ -1935,6 +1978,14 @@ export async function runResearchAgent(opts: {
                 };
               }
             }
+          }
+          if (bStats && out.ok && out.source_id && !out.already_read &&
+              opts.store.revision(out.source_id)?.local?.corpus_stamp) {
+            bStats.indexed_reads = (bStats.indexed_reads ?? 0) + 1;
+          }
+          if (bStats && out.passage_reads) {
+            bStats.passage_requests += out.passage_reads.length;
+            bStats.passages_with_quote += out.passage_reads.filter(p => !!p.quote_id).length;
           }
           if (out.already_read) stats.already_read_actions += 1;
           // Span-hunting discipline (v2_span_hunting_efficiency_v1): a targeted
@@ -1995,7 +2046,7 @@ export async function runResearchAgent(opts: {
 
           // Compact successful repeats only. A cached failure must never be
           // presented as a source with readable evidence.
-          if (out.ok && out.already_read && repeatCount >= 2 && !out.new_quote_count &&
+          if (out.ok && out.already_read && !out.passage_reads && repeatCount >= 2 && !out.new_quote_count &&
               out.no_new_evidence === true && out.section_found === undefined &&
               !out.authority_binding_withheld && !alternateRead) {
             stats.noop_already_read_suppressed += 1;

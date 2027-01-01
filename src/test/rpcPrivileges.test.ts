@@ -36,6 +36,8 @@ export const PROTECTED_RPCS: ReadonlyArray<[name: string, args: string]> = [
   ["cleanup_citation_recovery", "_limit integer"],
   ["attest_usage_failure", "_user_id uuid, _request_id text, _reason text"],
   ["bulk_update_legal_chunk_embeddings", "payload jsonb"],
+  ["design_b_store_public_read", "_family text, _url text, _title text, _case_number text, _body text, _body_sha text, _pdf_sha text, _pages integer, _fetched_at timestamp with time zone, _permission_id uuid"],
+  ["design_b_corpus_lookup", "p_request jsonb"],
 ];
 
 const hasDb = !!process.env.PGHOST || !!process.env.SUPABASE_DB_URL;

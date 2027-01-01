@@ -4,6 +4,8 @@ import { type Edition, editionDetail, editions, lawKey, requireDate, classifyEdi
 import { courtQualifier, docketKey, proceedingKey } from "./judgments.ts";
 import { relatedPublications } from "./publications.ts";
 import { freshJoin, type Reader } from "./indexer.ts";
+import { provisionKey } from "./statutes.ts";
+export { provisionKey };
 
 interface Candidate {
   id: string;
@@ -39,14 +41,6 @@ export interface LawRequest {
   asOf?: string;
   section?: string;
   subsection?: string;
-}
-
-function provisionKey(section: string, sub: string) {
-  const m = /^(?:סעיף\s+)?([1-9]\d{0,2}(?:[א-ת]{1,2}\d{0,2})?)((?:\s*\([א-ת\d]{1,5}\)){0,2})$/u.exec(section.trim());
-  if (!m || (m[2] && sub)) throw new Error("Invalid section");
-  const path = m[2] ? [...m[2].matchAll(/\(([א-ת\d]+)\)/gu)].map(t => t[1]).join("/") : sub.trim();
-  if (path && !/^[א-ת\d]{1,5}(?:\/[א-ת\d]{1,5})?$/u.test(path)) throw new Error("Invalid subsection");
-  return [m[1], path];
 }
 
 export async function lookupLaw(db: Reader, request: LawRequest) {

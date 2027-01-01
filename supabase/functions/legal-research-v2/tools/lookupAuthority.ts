@@ -23,9 +23,12 @@ import {
   normalizeDocketText,
   type SupabaseClient,
 } from "../shared/primitives.ts";
+import { indexedDiscovery, type IndexHints, type IndexPage } from "./designBCorpus.ts";
+import { localVersion } from "./designBSearch.ts";
+import { isCorpusId } from "./corpusHandle.ts";
 import { authorityKeyOf } from "./acquisitionLedger.ts";
 import { nextResultId } from "./resultIds.ts";
-import { docketVariants, type LocalMatchBasis } from "./localCorpusBody.ts";
+import { docketVariants, localPublicLink, type LocalMatchBasis } from "./localCorpusBody.ts";
 
 export interface LookupInput {
   kind: "case" | "statute";
@@ -35,7 +38,7 @@ export interface LookupInput {
   section?: string;
 }
 
-export interface LookupOutput {
+export interface LookupOutput extends IndexHints {
   candidates: LookupCandidate[];
   /** Stable key of the authority this lookup was performed for, if any. */
   authority_key: string | null;
@@ -75,13 +78,14 @@ function officialSearchUrls(kind: "case" | "statute", term: string): string[] {
 async function localRecords(
   admin: SupabaseClient,
   kind: "case" | "statute",
-  opts: { docket?: string; term: string },
+  opts: { docket?: string; term: string; designB?: boolean },
 ): Promise<LookupCandidate[]> {
   const rows: Array<{ row: Record<string, unknown>; basis: LocalMatchBasis }> = [];
   const seen = new Set<string>();
   const push = (data: unknown, basis: LocalMatchBasis) => {
     for (const row of (Array.isArray(data) ? data : []) as Array<Record<string, unknown>>) {
       const id = String(row.id ?? "");
+      if (opts.designB && !isCorpusId(id)) continue;
       if (id && !seen.has(id)) {
         seen.add(id);
         rows.push({ row, basis });
@@ -89,7 +93,8 @@ async function localRecords(
     }
   };
 
-  const select = "id,title,source_url,docx_url,pdf_url,source_type,case_number,citation";
+  const select = "id,title,source_url,docx_url,pdf_url,source_type,case_number,citation" +
+    (opts.designB ? ",metadata" : "");
   const { variants } = opts.docket ? docketVariants(opts.docket) : { variants: [] as string[] };
   if (variants.length) {
     try {
@@ -124,26 +129,47 @@ async function localRecords(
   }
 
   return rows.map(({ row, basis }) => {
+    const version = opts.designB ? localVersion(row.metadata) : undefined;
     const url = [row.source_url, row.docx_url, row.pdf_url]
       .find((u) => typeof u === "string" && /^https?:\/\//i.test(u)) as string | undefined;
     return {
       label: String(row.title ?? opts.term),
       kind,
-      url,
+      url: opts.designB ? localPublicLink(row) : url,
+      ...(version?.sha ? { local_body_sha256: version.sha } : {}),
       origin: "local_corpus",
       local_document_id: String(row.id ?? ""),
       local_match_basis: basis,
       candidate_kind: "local_document" as CandidateKind,
       note: `local_match=${basis} source_type=${String(row.source_type ?? "unknown")}${
         row.case_number ? ` case_number=${String(row.case_number)}` : ""
-      }`,
+      }${version ? " " + version.note : ""}`,
     };
   });
+}
+
+// Bound both the wait and the PostgREST request. Only named targets use
+// the index here, never a broad title hint substituted for an identity.
+async function lookupIndex(admin: SupabaseClient, query: string): Promise<IndexPage> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<IndexPage>(resolve => {
+      timer = setTimeout(() => {
+        controller.abort();
+        resolve({ qualified: true, preflight: false, results: [], index_status: "unavailable" });
+      }, 800);
+    });
+    return await Promise.race([indexedDiscovery(admin, query, controller.signal), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function runLookupAuthority(
   admin: SupabaseClient,
   input: LookupInput,
+  options?: { designB?: boolean },
 ): Promise<LookupOutput> {
   const kind = input.kind === "statute" ? "statute" : "case";
   // The expected identity must keep the FULL case identity — proceeding type,
@@ -178,10 +204,25 @@ export async function runLookupAuthority(
   ) ?? null;
 
   const candidates: LookupCandidate[] = [];
-  candidates.push(
+  const indexed = options?.designB && (kind === "case" ? input.docket : statute)
+    ? await lookupIndex(admin, kind === "case" ? input.docket!.trim() : term)
+    : undefined;
+  if (indexed?.results.length) {
+    for (const row of indexed.results) {
+      if (!row.expected_identity) continue;
+      candidates.push({
+        label: row.title, kind, origin: row.origin, candidate_kind: row.candidate_kind,
+        url: row.url, note: row.snippet, local_document_id: row.local_document_id,
+        corpus_stamp: row.corpus_stamp, local_body_sha256: row.local_body_sha256,
+        possible_source_type: row.possible_source_type, expected_identity: row.expected_identity,
+      });
+    }
+  }
+  if (!candidates.length && !indexed?.qualified) candidates.push(
     ...await localRecords(admin, kind, {
       docket: docketNumber,
       term: docketNumber || statute || hint,
+      designB: options?.designB,
     }),
   );
 
@@ -211,7 +252,7 @@ export async function runLookupAuthority(
     c.candidate_kind = c.candidate_kind ?? "document";
     if (authority_key) {
       c.authority_key = authority_key;
-      c.expected_identity = { ...expected_identity };
+      c.expected_identity ??= { ...expected_identity };
     }
     // A stored local body is fetchable even when the row carries no URL.
     if (c.url || c.local_document_id) c.result_id = nextResultId();
@@ -223,6 +264,7 @@ export async function runLookupAuthority(
 
   return {
     candidates,
+    ...(indexed ? { index_status: indexed.index_status, related_publications: indexed.related_publications } : {}),
     authority_key,
     registry_hint: registryRow ? `${registryRow.authority_id}: ${registryRow.label}` : null,
     note: [

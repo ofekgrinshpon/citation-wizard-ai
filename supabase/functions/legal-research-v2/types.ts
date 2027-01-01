@@ -57,7 +57,7 @@ export interface StatuteObligation {
 }
 
 /** Private evaluation arms. Public and enrolled chat never select a variant. */
-export const RESEARCH_VARIANTS = ["control", "d3", "d4", "d4_fast", "d5", "d6", "d7"] as const;
+export const RESEARCH_VARIANTS = ["control", "d3", "d4", "d4_fast", "d5", "d6", "d7", "design_b"] as const;
 export type ResearchVariant = typeof RESEARCH_VARIANTS[number];
 
 // Research depth is decided by the Research Agent itself — no deterministic
@@ -199,6 +199,10 @@ export interface SearchResult {
    * candidate metadata only — the model can never supply or override it.
    */
   local_document_id?: string;
+  /** Server-only revision pin. Never accepted from tool arguments. */
+  local_body_sha256?: string;
+  /** Revision of indexed content and catalogue fields, carried by server handles only. */
+  corpus_stamp?: string;
   local_match_basis?: "case_number_exact" | "citation_docket" | "title_ilike";
   /** Broad-web discovery metadata (raw_web_search only). Never evidence. */
   domain?: string;
@@ -208,6 +212,7 @@ export interface SearchResult {
 }
 
 export interface LookupCandidate {
+  possible_source_type?: string;
   /** Durable id: this candidate is fetchable exactly like a search result. */
   result_id?: string;
   label: string;
@@ -218,6 +223,10 @@ export interface LookupCandidate {
   url?: string;
   origin: string;
   local_document_id?: string;
+  /** Server-only revision pin. Never accepted from tool arguments. */
+  local_body_sha256?: string;
+  /** Revision of indexed content and catalogue fields, carried by server handles only. */
+  corpus_stamp?: string;
   local_match_basis?: "case_number_exact" | "citation_docket" | "title_ilike";
   note?: string;
   authority_key?: string;

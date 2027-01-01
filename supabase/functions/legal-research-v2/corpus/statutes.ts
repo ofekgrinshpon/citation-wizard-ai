@@ -5,6 +5,16 @@
  */
 export type Provision = { section: string; subsection: string; start: number; end: number };
 type Heading = { section: string; start: number; after: number };
+type OnAmbiguity = (section: string, subsection: string) => void;
+
+/** Share the exact target syntax between the index lookup and the body reader. */
+export function provisionKey(section: string, sub = ""): [string, string] {
+  const m = /^(?:סעיף\s+)?([1-9]\d{0,2}(?:[א-ת]{1,2}\d{0,2})?)((?:\s*\([א-ת\d]{1,5}\)){0,2})$/u.exec(section.trim());
+  if (!m || (m[2] && sub)) throw new Error("Invalid section");
+  const path = m[2] ? [...m[2].matchAll(/\(([א-ת\d]+)\)/gu)].map(t => t[1]).join("/") : sub.trim();
+  if (path && !/^[א-ת\d]{1,5}(?:\/[א-ת\d]{1,5})?$/u.test(path)) throw new Error("Invalid subsection");
+  return [m[1], path];
+}
 
 // No year, decimal or range. A dot is mandatory inside a flattened line.
 const HEADING = /(?:^|\s)([1-9]\d{0,2}(?:[א-ת]{1,2}\d{0,2})?)[ \t]*(?:(\.)(?=\s|\()|(?=\(|[:–]))/gu;
@@ -87,7 +97,7 @@ function nestedListEnd(marks: Marker[], at: number, childKey: string): number | 
   return i;
 }
 
-function items(text: string, head: Heading, end: number, warnings: Set<string>): Provision[] {
+function items(text: string, head: Heading, end: number, warnings: Set<string>, ambiguous?: OnAmbiguity): Provision[] {
   const body = text.slice(head.after, end);
   if (AMENDMENT.test(body)) {
     warnings.add("embedded_amendment");
@@ -128,6 +138,7 @@ function items(text: string, head: Heading, end: number, warnings: Set<string>):
       const next = nestedListEnd(marks, i, child.subsection.split("/")[1]);
       if (next === null) {
         warnings.add("ambiguous_nested_list");
+        ambiguous?.(head.section, "");
         return [];
       }
       if (next > i) {
@@ -149,6 +160,7 @@ function items(text: string, head: Heading, end: number, warnings: Set<string>):
   const duplicates = repeated(spans.map(s => s.subsection));
   if (!duplicates.size) return spans;
   warnings.add("duplicate_subsection");
+  for (const key of duplicates) ambiguous?.(head.section, key);
   return spans.filter(s => !duplicates.has(s.subsection) && !duplicates.has(s.subsection.split("/")[0]));
 }
 
@@ -162,7 +174,9 @@ function repeated(keys: string[]): Set<string> {
   return duplicates;
 }
 
-export function indexProvisions(raw: string): { spans: Provision[]; warnings: string[] } {
+/** The optional listener describes rejected paths so a caller can distinguish
+ * missing from ambiguous. It never reintroduces rejected spans into the index. */
+export function indexProvisions(raw: string, ambiguous?: OnAmbiguity): { spans: Provision[]; warnings: string[] } {
   const spans: Provision[] = [];
   const warnings = new Set<string>();
   // Length-preserving parse view. Always slice the original for display.
@@ -172,13 +186,14 @@ export function indexProvisions(raw: string): { spans: Provision[]; warnings: st
   const heads = sectionHeadings(text, warnings);
   const duplicates = repeated(heads.map(h => h.section));
   if (duplicates.size) warnings.add("duplicate_section");
+  for (const section of duplicates) ambiguous?.(section, "");
   for (const [i, head] of heads.entries()) {
     if (duplicates.has(head.section)) continue;
     const next = heads[i + 1]?.start ?? text.length;
     const division = DIVISION.exec(text.slice(head.after, next));
     const end = trimEndAt(text, division ? head.after + division.index + 1 : next, head.after);
     spans.push({ section: head.section, subsection: "", start: head.start, end });
-    spans.push(...items(text, head, end, warnings));
+    spans.push(...items(text, head, end, warnings, ambiguous));
   }
   if (!spans.length) warnings.add("no_sections");
   return { spans, warnings: [...warnings] };

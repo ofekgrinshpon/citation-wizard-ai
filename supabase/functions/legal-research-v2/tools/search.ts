@@ -1,5 +1,7 @@
 /** Discovery only. Only a verified read of a document can furnish evidence. */
-import { isCorpusId } from "./corpusHandle.ts";
+import type { IndexHints } from "./designBCorpus.ts";
+import { discoveryTarget, type LocalCheck, localVersion, probeLocalDiscovery } from "./designBSearch.ts";
+import { isCorpusId, publicCandidateUrl } from "./corpusHandle.ts";
 import type { SearchResult, SearchScope } from "../types.ts";
 import { isSafeFetchUrl } from "../shared/urlSafety.ts";
 import { localSearchQueries } from "./localSearchQuery.ts";
@@ -74,12 +76,16 @@ async function corpusSearch(
   limit: number,
   corpusOnly: boolean,
   deferResultIds: boolean,
+  designB = false,
+  signal?: AbortSignal,
 ): Promise<{ results: SearchResult[]; error?: string }> {
   try {
     for (const search_query of localSearchQueries(query)) {
-      const { data, error } = await admin.rpc("search_legal_chunks_text", {
+      if (signal?.aborted) return { results: [], error: "corpus_timeout" };
+      const request = admin.rpc("search_legal_chunks_text", {
         search_query, match_count: limit,
       });
+      const { data, error } = await (signal && request.abortSignal ? request.abortSignal(signal) : request);
       if (error) return { results: [], error: `corpus_rpc_error: ${error.message}` };
       const rows = (Array.isArray(data) ? data : []) as Array<Record<string, unknown>>;
       const results: SearchResult[] = [];
@@ -88,7 +94,10 @@ async function corpusSearch(
         // Only a server-issued ID can open a local document. A public link is
         // metadata and does not displace the body, even during mixed research.
         const id = isCorpusId(row.document_id) ? row.document_id : undefined;
-        const url = !corpusOnly && typeof row.source_url === "string" && isSafeFetchUrl(row.source_url)
+        if (designB && !id) continue;
+        const version = designB ? localVersion(row.metadata) : undefined;
+        const url = designB && !corpusOnly ? publicCandidateUrl(row.source_url)
+          : !corpusOnly && typeof row.source_url === "string" && isSafeFetchUrl(row.source_url)
           ? row.source_url : undefined;
         const key = id ?? url;
         if (!key || seen.has(key)) continue;
@@ -96,7 +105,9 @@ async function corpusSearch(
         results.push(toResult({
           title: String(row.document_title ?? "מסמך מקומי"),
           url,
-          snippet: typeof row.chunk_content === "string" ? row.chunk_content.slice(0, 600) : undefined,
+          snippet: version ? `${version.note} · ${String(row.chunk_content ?? "")}`.slice(0, 600)
+            : typeof row.chunk_content === "string" ? row.chunk_content.slice(0, 600) : undefined,
+          ...(version?.sha ? { local_body_sha256: version.sha } : {}),
           origin: "corpus",
           ...(id ? { local_document_id: id, candidate_kind: "local_document" as const } : {}),
           possible_source_type: typeof row.source_type === "string" ? row.source_type : undefined,
@@ -117,7 +128,8 @@ export interface SearchToolInput {
   limit?: number;
 }
 
-export interface SearchToolOutput {
+export interface SearchToolOutput extends IndexHints {
+  local_check?: LocalCheck;
   reused?: boolean;
   results: SearchResult[];
   scope: SearchScope;
@@ -127,7 +139,7 @@ export interface SearchToolOutput {
 export async function runSearch(
   admin: SupabaseClient,
   input: SearchToolInput,
-  options?: { corpusOnly: boolean; known?: ReadonlyMap<string, SearchResult>; israeliCaseDiscovery?: boolean; deferResultIds?: boolean },
+  options?: { corpusOnly: boolean; designB?: boolean; known?: ReadonlyMap<string, SearchResult>; israeliCaseDiscovery?: boolean; deferResultIds?: boolean },
 ): Promise<SearchToolOutput> {
   if (options?.corpusOnly && input.scope !== "corpus") {
     return { results: [], scope: "corpus", error: "corpus_scope_required" };
@@ -136,8 +148,42 @@ export async function runSearch(
   const limit = Math.max(1, Math.min(10, input.limit ?? 6));
   const query = String(input.query ?? "").trim();
   if (!query) return { results: [], scope, error: "empty_query" };
+  if (options?.designB && !options.corpusOnly && (input.scope === undefined || scope === "corpus")) {
+    const target = discoveryTarget(query);
+    // A publication in the official gazette is not the consolidated law.
+    // Never suppress live discovery based on an unqualified statute lookup.
+    const localOnly = scope === "corpus";
+    const eligible = !localOnly && (!!target?.docket || (!!target?.statute && query.startsWith("נוסח מקורי ")));
+    const live = () => directSearch(query, "web", limit, options.known, options.israeliCaseDiscovery, options.deferResultIds);
+    // Ordinary keyword and applicability searches always need the web. Do
+    // their bounded local probe concurrently, with no extra model round trip.
+    const [local, parallelWeb] = await Promise.all([
+      probeLocalDiscovery(admin, query, target, eligible, signal => corpusSearch(admin, query, limit, false, true, true, signal)),
+      localOnly || eligible ? undefined : live(),
+    ]);
+    // Allocate only live handles. A timed-out probe has no visible effects.
+    const assign = (r: SearchResult) => ({ ...r, result_id: options.deferResultIds ? "" : nextResultId() });
+    const hints = { index_status: local.index_status,
+      ...(!localOnly && local.related_publications ? { related_publications: local.related_publications } : {}) };
+    if (localOnly || local.local_check === "exact") {
+      return { ...hints, scope: "corpus", local_check: local.local_check, results: local.results.slice(0, limit).map(assign) };
+    }
+    const web = parallelWeb ?? await live();
+    // Keep the first live result even with limit=1. A stale stored copy and a
+    // live route to the same URL are distinct choices for the agent.
+    const slots = Math.max(0, limit - (web.results.length ? 1 : 0));
+    const localRows = local.results.slice(0, Math.min(slots, web.results.length ? 2 : limit)).map(assign);
+    // Both web tools reuse every discovered handle bearing this query key.
+    // A mixed preview that displaced web choices is not a complete web cache.
+    // Preserve the keys of an earlier complete search when reusing its handles.
+    const truncated = !web.reused && web.results.length + localRows.length > limit;
+    const visibleWeb = web.results.slice(0, limit - localRows.length)
+      .map(r => truncated ? { ...r, query_key: undefined } : r);
+    const results = [...visibleWeb.slice(0, 1), ...localRows, ...visibleWeb.slice(1)];
+    return { ...web, ...hints, scope: "web", local_check: local.local_check, results };
+  }
   const out = scope === "corpus"
-    ? await corpusSearch(admin, query, limit, !!options?.corpusOnly, !!options?.deferResultIds)
+    ? await corpusSearch(admin, query, limit, !!options?.corpusOnly, !!options?.deferResultIds, options?.designB)
     : await directSearch(query, scope, limit, options?.known, options?.israeliCaseDiscovery, options?.deferResultIds);
   return { ...out, scope };
 }
