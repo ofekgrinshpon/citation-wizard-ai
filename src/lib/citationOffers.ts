@@ -1,7 +1,6 @@
 /** Selected ONE-TIME citation passes, NOT active account plans or payment product IDs.
  * Prices, currency and source counts come from the shared server catalogue.
- * Keep legacy PLANS unchanged. Checkout and entitlement activation stay disabled
- * until authoritative, verified payment confirmation exists.
+ * The server controls checkout availability and verifies payment before activation.
  */
 import { CITATION_PASS_OFFERS, type CitationPassOfferId } from "../../supabase/functions/_shared/citationPassOffers.ts";
 
@@ -20,6 +19,5 @@ export const ALL_CITATION_OFFERS = CITATION_PASS_OFFERS.map(offer => ({
 }));
 export const CITATION_OFFERS = ALL_CITATION_OFFERS.filter(offer => offer.term.unit === "unlimited");
 export type CitationOfferId = CitationPassOfferId;
-export const CITATION_CHECKOUT_ENABLED = false;
-export const CITATION_CHECKOUT_NOT_OPEN = 'הרכישה עדיין לא נפתחה: לא ניתן לשלם באתר בשלב זה ולא מתבצע חיוב. תנאי מסלול קיים בחשבון אינם משתנים.';
+export const CITATION_CHECKOUT_UNAVAILABLE = 'לא ניתן להתחיל רכישה כרגע. אפשר לרענן את העמוד ולנסות שוב.';
 export const CITATION_UNIT_DISCLOSURE = 'המכסה נספרת לפי מקור שנשלח לבדיקה, ולא לפי מסמך. הורדה או הטמעה חוזרת של תוצאה קיימת אינן צורכות מקור נוסף. תוצאה מקומית או שמורה שאינה מחייבת בדיקה חדשה אינה צורכת יחידה.';

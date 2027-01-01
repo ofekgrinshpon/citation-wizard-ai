@@ -58,7 +58,7 @@ function CitationPassRows({ state: { passes, error, resolved, loading, refresh }
   </div>;
 }
 
-export function CitationPassPurchaseOptions({ ready }: { ready: boolean }) {
+export function CitationPassPurchaseOptions({ ready }: { ready: boolean | null }) {
   const { user } = useAuth();
   const [busy, setBusy] = useState<CitationOfferId | null>(null);
   const purchase = async (offerId: CitationOfferId) => {
