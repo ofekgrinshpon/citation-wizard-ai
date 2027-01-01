@@ -60,11 +60,12 @@ vi.mock("@/components/VerifiedAutocomplete", () => ({
   ),
 }));
 const Null = () => null;
-for (const path of ["LegalQAChat", "AppSidebar", "CitationHistorySidebar", "QAHistorySidebar", "FootnotesSection", "BibliographyGenerator",
+for (const path of ["LegalQAChat", "AppSidebar", "CitationHistorySidebar", "QAHistorySidebar", "BibliographyGenerator",
   "ReLexLogo", "LoadingDots", "VerifiedSuggestionCard", "PublicationIntegrityCard", "BillTypeSelector", "TreatyTypeSelector",
   "CitationRequestStatusLink"]) {
   vi.doMock(`@/components/${path}`, () => ({ [path]: Null }));
 }
+vi.mock("@/components/FootnotesSection", () => ({ WordFootnotePane: Null }));
 vi.mock("@/components/research-chat/ResearchConversationSidebar", () => ({ ResearchConversationSidebar: Null }));
 
 const DONOGHUE = { title: "Donoghue v Stevenson [1932] UKHL 100 (26 May 1932)", url: "https://www.bailii.org/uk/cases/UKHL/1932/100.html", snippet: "Donoghue v Stevenson [1932] UKHL 100, [1932] AC 562, 1932 SC (HL) 31." };

@@ -38,13 +38,17 @@ describe("citation launch presentation", () => {
     for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
   });
 
-  it("states one-time payment without renewal and that checkout has not opened", () => {
+  it("states one-time payment without renewal and explains unavailable checkout", () => {
     const { container } = render(<LaunchPricing />);
     expect(screen.getAllByText("תשלום חד־פעמי, ללא מנוי וללא חידוש אוטומטי.")).toHaveLength(2);
     expect(container.textContent).not.toMatch(/מתחדש(ים|ת)? (אוטומטית|בכל)/);
     expect(container.textContent).not.toContain("מנוי שבועי");
-    expect(container.textContent).toContain("הרכישה עדיין לא נפתחה: לא ניתן לשלם באתר");
-    for (const button of screen.getAllByRole("button")) expect(button).toHaveTextContent("הרכישה עדיין לא נפתחה");
+    expect(screen.getByRole("note")).toHaveTextContent("לא ניתן להתחיל רכישה כרגע");
+    for (const button of screen.getAllByRole("button")) {
+      expect(button).toHaveTextContent("כניסה לרכישה");
+      expect(button).toBeDisabled();
+      expect(button).toHaveAccessibleDescription(/לא ניתן להתחיל רכישה כרגע/);
+    }
   });
 
   it("keeps review guidance and keyboard tabs without advertising research or the old video", () => {

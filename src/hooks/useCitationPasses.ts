@@ -3,14 +3,15 @@ import { unexpiredSettledCitationPasses } from "@/lib/citationPassHeader";
 import { CITATION_TRIAL_CHANGED } from "@/lib/citationTrialQuota";
 import { citationCheckoutReady, citationPassStatus, type CitationPassStatus } from "@/lib/citationPassClient";
 
-export function useCitationCheckoutReady(accountId?: string) {
+/** null while checking this visitor or account. Only true permits checkout. */
+export function useCitationCheckoutReady(accountId?: string): boolean | null {
   const [state, setState] = useState<{ accountId: string | undefined; ready: boolean }>();
   useEffect(() => {
     let active = true;
     void citationCheckoutReady().then(ready => { if (active) setState({ accountId, ready }); }).catch(() => { if (active) setState({ accountId, ready: false }); });
     return () => { active = false; };
   }, [accountId]);
-  return state?.accountId === accountId && state?.ready === true;
+  return state && state.accountId === accountId ? state.ready : null;
 }
 
 export function useCitationPasses(userId: string | undefined) {

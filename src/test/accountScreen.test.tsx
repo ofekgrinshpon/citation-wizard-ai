@@ -12,6 +12,7 @@ vi.mock("@/hooks/useAuth", () => ({
 type Res = { data: unknown; error: unknown; count?: number };
 const handlers: {
   rpc: () => Promise<Res>;
+  checkout: () => Promise<Res>;
   profileSelect: (id: string) => Promise<Res>;
   profileUpdate: (id: string) => Promise<Res>;
   ledger: (id: string) => Promise<Res>;
@@ -38,7 +39,12 @@ function chain(table: string) {
   return c;
 }
 vi.mock("@/integrations/supabase/client", () => ({
-  supabase: { from: (t: string) => chain(t), rpc: () => handlers.rpc() },
+  supabase: { from: (t: string) => chain(t), rpc: (name: string) => {
+    if (name === "get_citation_pass_status") return Promise.resolve({ data: { ok: true, passes: [] }, error: null });
+    if (name === "get_citation_trial_status") return Promise.resolve({ data: { ok: true, enabled: false, limited: false }, error: null });
+    if (name === "get_citation_checkout_status") return handlers.checkout();
+    return handlers.rpc();
+  } },
 }));
 
 import { useUsage } from "@/hooks/useUsage";
@@ -55,6 +61,7 @@ function deferred<T>() { let resolve!: (v: T) => void; const p = new Promise<T>(
 beforeEach(() => {
   auth.user = { id: "A", email: "a@x.com" }; auth.loading = false; auth.isAdmin = false; updateCalls = 0;
   handlers.rpc = () => Promise.resolve(okUsage());
+  handlers.checkout = () => Promise.resolve({ data: { enabled: false, catalogue: "open_ended" }, error: null });
   handlers.profileSelect = (id) => Promise.resolve({ data: { full_name: `name-${id}`, email: `${id}@x.com` }, error: null });
   handlers.profileUpdate = (id) => Promise.resolve({ data: [{ id }], error: null });
   handlers.ledger = () => Promise.resolve({ data: [], error: null });
@@ -192,10 +199,27 @@ describe("accessibility", () => {
     expect(document.activeElement).toBe(name);
   });
 
+  it("waits for the account checkout status without announcing an outage", async () => {
+    const checkout = deferred<Res>();
+    handlers.checkout = () => checkout.p;
+    renderProfile();
+    const buttons = await screen.findAllByRole("button", { name: /^רכישת חבילת / });
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute("aria-busy", "true");
+    }
+    expect(screen.queryByText(/לא ניתן להתחיל רכישה/)).toBeNull();
+    await act(async () => checkout.resolve({ data: { enabled: true, catalogue: "open_ended" }, error: null }));
+    for (const button of buttons) {
+      expect(button).toBeEnabled();
+      expect(button).not.toHaveAttribute("aria-describedby");
+    }
+  });
+
   it("plan purchase buttons are disabled and described", async () => {
     renderProfile();
-    await screen.findByText("שימוש נמוך");
-    const note = screen.getByText(/הרכישה עדיין לא נפתחה: לא ניתן לשלם באתר/);
+    const note = await screen.findByText(/לא ניתן להתחיל רכישה כרגע/);
     const buttons = document.querySelectorAll(`[aria-describedby="${note.id}"]`);
     expect(buttons.length).toBe(2);
     buttons.forEach((b) => expect((b as HTMLButtonElement).disabled).toBe(true));

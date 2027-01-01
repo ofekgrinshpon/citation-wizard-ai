@@ -1,12 +1,12 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { CitationPlanOffers } from '../components/CitationPlanOffers';
-import { CITATION_CHECKOUT_ENABLED, CITATION_OFFERS } from '../lib/citationOffers';
+import { CITATION_OFFERS } from '../lib/citationOffers';
 import { CITATION_PASS_OFFERS } from '../../supabase/functions/_shared/citationPassOffers';
 import { PLANS, isFixedTerm, PUBLIC_PLAN_ORDER } from '../lib/plans';
 
-describe('selected one-time citation passes, before payment activation', () => {
+describe('selected one-time citation passes', () => {
   it('Pro and Master retain their exact prices and counts without a time limit', () => {
     expect(CITATION_OFFERS.map(p => [p.id,p.priceIls,p.currency,p.sourceCount,p.term.unit])).toEqual([
       ['citation_pro_v1',39,'ILS',100,'unlimited'], ['citation_master_v1',65,'ILS',250,'unlimited'],
@@ -36,13 +36,36 @@ describe('selected one-time citation passes, before payment activation', () => {
     expect(screen.getByRole('heading', { name: 'חבילת מאסטר' })).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/מתחדש(ים|ת)? אוטומטית/);
     expect(container.textContent).not.toContain('לשבוע');
-    expect(screen.getByRole('note')).toHaveTextContent('הרכישה עדיין לא נפתחה');
+    expect(screen.getByRole('note')).toHaveTextContent('לא ניתן להתחיל רכישה כרגע');
     expect(screen.getAllByText(/ללא כלי המחקר המשפטי/)).toHaveLength(2);
-    expect(CITATION_CHECKOUT_ENABLED).toBe(false);
     const buttons = screen.getAllByRole('button');
     expect(buttons).toHaveLength(2);
     for (const button of buttons) { expect(button).toBeDisabled(); fireEvent.click(button); }
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  });
+  it('keeps both package labels while waiting and only allows confirmed purchases', () => {
+    const purchase = vi.fn();
+    const { rerender } = render(<CitationPlanOffers enabled={null} onPurchase={purchase} />);
+    const buttons = CITATION_OFFERS.map(offer => screen.getByRole('button', { name: `רכישת ${offer.label}` }));
+    expect(screen.queryByRole('note')).toBeNull();
+    for (const button of buttons) {
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute('aria-busy', 'true');
+      fireEvent.click(button);
+    }
+    expect(purchase).not.toHaveBeenCalled();
+    rerender(<CitationPlanOffers enabled onPurchase={purchase} />);
+    expect(screen.queryByRole('note')).toBeNull();
+    buttons.forEach((button, i) => {
+      expect(button).toBeEnabled();
+      expect(button).toHaveAttribute('aria-busy', 'false');
+      expect(button).not.toHaveAttribute('aria-describedby');
+      fireEvent.click(button);
+      expect(purchase).toHaveBeenNthCalledWith(i + 1, CITATION_OFFERS[i].id);
+    });
+    rerender(<CitationPlanOffers enabled busy={CITATION_OFFERS[0].id} onPurchase={purchase} />);
+    expect(buttons[0]).toHaveTextContent('פותחים עמוד תשלום');
+    for (const button of buttons) expect(button).toBeDisabled();
   });
   it('both offer presentations consume the canonical catalogue, with no checkout call', () => {
     expect(readFileSync('src/pages/Profile.tsx','utf8')).toContain('<CitationPassAccount state={passState} />');

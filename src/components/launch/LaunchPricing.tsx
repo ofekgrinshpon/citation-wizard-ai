@@ -1,7 +1,9 @@
-import { CITATION_CHECKOUT_NOT_OPEN, CITATION_OFFERS, CITATION_UNIT_DISCLOSURE } from "@/lib/citationOffers";
+import { useId } from "react";
+import { CITATION_CHECKOUT_UNAVAILABLE, CITATION_OFFERS, CITATION_UNIT_DISCLOSURE } from "@/lib/citationOffers";
 import { Button } from "@/components/ui/button";
 
-export function LaunchPricing({ enabled = false, onSignIn }: { enabled?: boolean; onSignIn?: () => void } = {}) {
+export function LaunchPricing({ enabled = false, onSignIn }: { enabled?: boolean | null; onSignIn?: () => void } = {}) {
+  const unavailableNoteId = useId();
   return (
     <div className="space-y-6">
       <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/20 bg-primary/5 px-4 py-3 text-sm font-semibold" dir="rtl">
@@ -19,17 +21,19 @@ export function LaunchPricing({ enabled = false, onSignIn }: { enabled?: boolean
             <Button
               type="button"
               disabled={!enabled || !onSignIn}
+              aria-busy={enabled === null}
+              aria-describedby={enabled === false ? unavailableNoteId : undefined}
               className="mt-auto h-auto min-h-10 w-full whitespace-normal bg-[image:var(--gradient-primary)] text-[19px] font-bold leading-6 hover:shadow-md"
               onClick={onSignIn}
             >
-              {enabled ? 'כניסה לרכישה' : 'הרכישה עדיין לא נפתחה'}
+              כניסה לרכישה
             </Button>
           </article>
         ))}
       </div>
       <div className="max-w-2xl mx-auto text-center text-sm text-muted-foreground space-y-2">
         <p>{CITATION_UNIT_DISCLOSURE}</p>
-        {!enabled && <p>{CITATION_CHECKOUT_NOT_OPEN}</p>}
+        {enabled === false && <p id={unavailableNoteId} role="note">{CITATION_CHECKOUT_UNAVAILABLE}</p>}
       </div>
     </div>
   );

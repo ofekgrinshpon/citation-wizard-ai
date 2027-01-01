@@ -267,7 +267,7 @@ const Index = () => {
   const [packsOpen, setPacksOpen] = useState(false);
   const packTrigger = useRef<HTMLElement | null>(null);
   const packPromptRef = useRef<HTMLDivElement>(null);
-  const canChoosePack = !!user && checkoutReady && !isOfficeAddin;
+  const canChoosePack = !!user && checkoutReady === true && !isOfficeAddin;
   useEffect(() => { setPacksOpen(false); }, [user?.id, canChoosePack]);
   const showPacks = (event: React.MouseEvent<HTMLButtonElement>) => {
     if (!canChoosePack) return;

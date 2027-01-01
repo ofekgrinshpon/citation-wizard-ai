@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import Landing from "@/pages/Landing";
 import { CITATION_UNIT_DISCLOSURE } from "@/lib/citationOffers";
 
-const state = vi.hoisted(() => ({ office: false, signedIn: false, checkout: false }));
+const state = vi.hoisted(() => ({ office: false, signedIn: false, checkout: false as boolean | null }));
 vi.mock("@/hooks/useOffice", () => ({ useOffice: () => ({ isOfficeAddin: state.office }) }));
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: state.signedIn ? { id: "member" } : null, loading: false }) }));
 vi.mock("@/hooks/useCitationPasses", () => ({ useCitationCheckoutReady: () => state.checkout }));
@@ -59,9 +59,27 @@ describe("landing quick citation", () => {
     expect(screen.getByText("/auth?mode=signup")).toBeVisible();
   });
 
+  it("keeps the sign-in labels while waiting for checkout, without an unavailable message", () => {
+    state.checkout = null;
+    openLanding();
+    const buttons = screen.getAllByRole("button", { name: "כניסה לרכישה" });
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute("aria-busy", "true");
+      expect(button).not.toHaveAttribute("aria-describedby");
+    }
+    expect(screen.queryByText(/לא ניתן להתחיל רכישה/)).toBeNull();
+  });
+
   it("keeps login separate even when checkout is unavailable", () => {
     openLanding();
-    expect(screen.getAllByRole("button", { name: "הרכישה עדיין לא נפתחה" })).toHaveLength(2);
+    const buttons = screen.getAllByRole("button", { name: "כניסה לרכישה" });
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      expect(button).toBeDisabled();
+      expect(button).toHaveAccessibleDescription(/לא ניתן להתחיל רכישה כרגע/);
+    }
     fireEvent.click(screen.getByRole("link", { name: "התחברות" }));
     expect(screen.getByText("/auth?mode=login")).toBeVisible();
   });

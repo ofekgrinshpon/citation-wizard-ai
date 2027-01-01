@@ -7,12 +7,24 @@ vi.mock("@/lib/citationPassClient", () => ({ citationCheckoutReady: vi.fn(), cit
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 describe("purchase status stays isolated per signed-in account", () => {
+  it("keeps guest checkout pending until the server responds", async () => {
+    vi.mocked(citationCheckoutReady).mockResolvedValueOnce(true);
+    const { result } = renderHook(() => useCitationCheckoutReady());
+    expect(result.current).toBeNull();
+    await waitFor(() => expect(result.current).toBe(true));
+  });
+  it("disables checkout on network failure after the pending state", async () => {
+    vi.mocked(citationCheckoutReady).mockRejectedValueOnce(new Error("offline"));
+    const { result } = renderHook(() => useCitationCheckoutReady("account-A"));
+    expect(result.current).toBeNull();
+    await waitFor(() => expect(result.current).toBe(false));
+  });
   it("an old account's checkout readiness is immediately hidden after an account switch", async () => {
     vi.mocked(citationCheckoutReady).mockResolvedValueOnce(true).mockImplementationOnce(() => new Promise(() => {}));
     const { result, rerender } = renderHook(({ accountId }) => useCitationCheckoutReady(accountId), { initialProps: { accountId: "account-A" } });
     await waitFor(() => expect(result.current).toBe(true));
     rerender({ accountId: "account-B" });
-    expect(result.current).toBe(false);
+    expect(result.current).toBeNull();
   });
   it("an old account's paid packages are immediately hidden after an account switch", async () => {
     vi.mocked(citationPassStatus).mockResolvedValueOnce([{ id: "synthetic-pass-A", offerId: "citation_week_pass_v1", status: "active", activatedAt: "2026-11-24T12:00:00Z", expiresAt: "2026-12-01T12:00:00Z", usedRatio: 0 }]).mockImplementationOnce(() => new Promise(() => {}));
