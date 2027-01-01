@@ -63,6 +63,7 @@ import { locateSection, normalizeSectionToken, sectionMissingInstruction } from 
 import { judgmentIndex, judgmentLocator, judgmentLocatorKey, looksLikeJudgment, type JudgmentRole } from "../evidence/judgmentPassages.ts";
 import { normalizeUrlKey } from "../evidence/evidenceStore.ts";
 import type { ServedQuote } from "../evidence/quotable.ts";
+import { restrictedPublication } from "./designBPermissions.ts";
 import { boundedBody, incompletePdf, type PassageRead, type PassageRequest, servePassages, validPassages } from "./designBRead.ts";
 
 export const FETCH_LIMITS = {
@@ -595,7 +596,7 @@ export function resolveExpectedIdentity(
 export interface FetchOptions {
   /** Server-selected internal arm only. Never read these flags from a tool call. */
   designB?: boolean;
-  onPublicRead?: (source: EvidenceSource, result: FetchOutput) => void;
+  onPublicRead?: (source: EvidenceSource, result: FetchOutput, html?: string) => void;
   corpusOnly?: boolean;
   admin?: SupabaseClient | null;
   /** Only for a real public read, after local/cached paths and URL policy. */
@@ -1091,6 +1092,7 @@ async function runFetchBody(
   let entry: EvidenceSource;
   let decodeMeta: DecodeTelemetry | undefined;
   let shareableRead = false;
+  let publicMarkup: string | undefined;
   let repositoryPdfFollowed = false;
   let landingDocumentCandidates = 0;
   let landingDocumentAttempted = 0;
@@ -1216,7 +1218,19 @@ async function runFetchBody(
     shareableRead = !!opts?.designB && !priorUrl?.user_document && priorUrl?.origin !== "user_document" &&
       res.status === 200 && !res.headers.has("content-range") &&
       finalUrl === url && !res.redirected && !repository_pdf_followed && !incompletePdf(pdf) &&
-      !resolvedIdentity.conflict && text.length < FETCH_LIMITS.MAX_TEXT_CHARS;
+      !resolvedIdentity.conflict && text.length < FETCH_LIMITS.MAX_TEXT_CHARS &&
+      // Check before canonicalization can drop repeated restriction notices
+      // as page furniture, and again in the background on the stored text.
+      !res.headers.has("set-cookie") && !restrictedPublication(text) &&
+      !/private|no-store/i.test(res.headers.get("cache-control") ?? "") &&
+      !/noindex|noarchive|noai|nosnippet/i.test(res.headers.get("x-robots-tag") ?? "") &&
+      !/cookie|authorization/i.test(res.headers.get("vary") ?? "") &&
+      (!res.headers.has("content-length") || res.headers.has("content-encoding") ||
+        Number(res.headers.get("content-length")) === buf.length);
+    // Raw markup lives only until the background eligibility check. It is
+    // never added to the evidence store, model output or run checkpoint.
+    if (shareableRead && extracted.html && !extracted.pdf_link &&
+        !extracted.pdf_links?.length) publicMarkup = extracted.html;
     const docCheck = checkIsActualDocument(clipped);
     // Metadata fail-safe: weak embedded PDF fields can never outrank
     // repository / publisher / search metadata, and a value that contradicts
@@ -1332,7 +1346,7 @@ async function runFetchBody(
       !entry.user_document && entry.origin !== "user_document") {
     // This is an optional background handoff. Publication policy and further
     // body checks belong to the recipient. Never interrupt a successful read.
-    try { opts?.onPublicRead?.(entry, result); } catch { /* optional storage unavailable */ }
+    try { opts?.onPublicRead?.(entry, result, publicMarkup); } catch { /* optional storage unavailable */ }
   }
   return result;
 }

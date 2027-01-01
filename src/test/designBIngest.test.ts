@@ -32,6 +32,31 @@ async function source(url = lawUrl, text = law) {
     },
   });
 }
+const extra = [
+  { family: "other_il_judgments", publisher: "בית המשפט המחוזי בירושלים", kind: "caselaw",
+    title: 'ת"א 1234-02-25', header: "בית המשפט המחוזי בירושלים\nפסק דין", end: "ניתן היום, במעמד הצדדים." },
+  { family: "academic_articles", publisher: "Example Law Journal", kind: "academic",
+    title: "Independent reading of legal judgments", header: "Jane Doe\nExample Law Journal 2025\nDOI 10.1234/article.1\nLicense: CC BY 4.0\nAbstract", end: "References\nSample legal work." },
+  { family: "official_guidance", publisher: "משרד הדוגמה", kind: "official_guidance",
+    title: "הנחיות לביצוע בדיקה שנתית", header: "משרד הדוגמה\nחוזר 5/2025", end: "תחילה ביום הפרסום." },
+  { family: "foreign_primary", publisher: "Example Court", kind: "foreign_primary",
+    title: "Example Appellant v Example Respondent", header: "Example Court\n[2025] UKSC 25\nJudgment", end: "The appeal is dismissed." },
+] as const;
+const extraBody = (item: typeof extra[number]) => [
+  item.title, item.header, ...Array.from({ length: 12 }, (_, i) =>
+    (i + 1) + ". This is a synthetic document used to check the complete acquisition and subsequent retrieval of public legal materials."),
+  "UniqueSearchMarker", item.end,
+].join("\n");
+const markup = (text: string) => {
+  const [title, ...lines] = text.split("\n");
+  return '<html><head><title>Page</title></head><body><nav>Page navigation</nav><article><h1>' +
+    title + "</h1>" + lines.map(line => "<p>" + line + "</p>").join("") + "</article></body></html>";
+};
+const exampleUrl = "https://legal.example.org/published/42";
+const newGrants = extra.map(e => e.family).join(",");
+type Publication = { _family: string; _url: string; _title: string; _case_number: string | null; _body: string;
+  _body_sha: string; _pdf_sha: string | null; _pages: number | null; _fetched_at: string; _permission_id?: string };
+
 const read: FetchOutput = {
   source_id: "S1", ok: true, is_actual_document: true, acquisition_transport: "http",
   title: "private query", windows: ["private snippet"],
@@ -125,10 +150,183 @@ describe("Design B using isolated local PostgreSQL and existing text retrieval",
   afterEach(async () => { await db.exec("ROLLBACK"); });
   afterAll(async () => { await db?.close(); });
 
-  async function persist(x: Row) {
-    return (await db.query<{id:string}>("SELECT public.design_b_store_public_read($1,$2,$3,$4,$5,$6,$7,$8,$9) AS id",
-      [x._family, x._url, x._title, x._case_number, x._body, x._body_sha, x._pdf_sha, x._pages, x._fetched_at])).rows[0].id;
+  async function persist(x: Publication) {
+    return (await db.query<{id:string}>("SELECT public.design_b_store_public_read($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS id",
+      [x._family, x._url, x._title, x._case_number, x._body, x._body_sha, x._pdf_sha, x._pages, x._fetched_at, x._permission_id ?? null])).rows[0].id;
   }
+
+  async function approval(item: typeof extra[number]) {
+    await db.exec("RESET ROLE");
+    const rights = item.family === "academic_articles" ? "cc-by-4.0" : "licensed";
+    const record = (await db.query<{id:string}>(`INSERT INTO design_b_reuse_permissions
+      (family,host,path_scope,publisher,rights,rights_reference,reviewed_at,expires_at)
+      VALUES ($1,'legal.example.org','/published/',$2,$3,'https://legal.example.org/license',
+        now()-interval '1 day',now()+interval '1 day') RETURNING *`, [item.family,item.publisher,rights])).rows[0];
+    await db.exec("SET LOCAL ROLE service_role");
+    const rpc = vi.fn(async (_name: string, payload: Publication) => ({ data: await persist(payload), error: null }));
+    const query = { select: () => query, eq: () => query, gt: () => query, limit: () => query,
+      abortSignal: async () => ({ data: (await db.query("SELECT * FROM design_b_reuse_permissions")).rows }) };
+    const from = vi.fn(() => query);
+    const admin = { from, rpc } as unknown as SupabaseClient;
+    const tasks: Promise<unknown>[] = [];
+    const save = (s: Awaited<ReturnType<typeof source>>, out: FetchOutput, html?: string) =>
+      enqueueDesignBIngest(admin, s, out, { html, grants: newGrants, waitUntil: p => tasks.push(p) });
+    return { admin, rpc, from, tasks, save, record };
+  }
+
+  it.each(extra)("stores only the verified HTML work and makes $family discoverable", async item => {
+    const { rpc, tasks, save, record } = await approval(item);
+    const text = extraBody(item);
+    const network = vi.fn(async () => new Response(markup(text), { headers: { "Content-Type": "text/html; charset=utf-8" } }));
+    vi.stubGlobal("fetch", network);
+    try {
+      const store = new EvidenceStore();
+      const out = await runFetch(store, new Map(), { url: exampleUrl }, undefined, { designB: true, onPublicRead: save });
+      expect(out.ok).toBe(true);
+      await Promise.all(tasks);
+      expect(network).toHaveBeenCalledOnce();
+      expect(rpc).toHaveBeenCalledExactlyOnceWith("design_b_store_public_read", expect.objectContaining({
+        _permission_id: record.id, _family: item.family, _body: text, _title: item.title, _pages: null, _pdf_sha: null,
+      }));
+      const { rows } = await db.query("SELECT content,source_url,source_type,pdf_url,metadata FROM legal_documents");
+      expect(rows).toMatchObject([{ content: text, source_url: exampleUrl, source_type: item.kind, pdf_url: null,
+        metadata: { permission_id: record.id, publisher: item.publisher, format: "html", temporal_validity: "unknown" } }]);
+      expect(JSON.stringify(rows)).not.toContain("navigation");
+      expect(JSON.stringify(rows)).not.toContain("legal.example.org/license");
+      const hits = await db.query("SELECT source_type FROM search_legal_chunks_text('UniqueSearchMarker',8)");
+      expect(hits.rows).toEqual([{ source_type: item.kind }]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("stores a complete licensed PDF, rejects unavailable permissions, and rechecks the grant in SQL", async () => {
+    const { save, tasks, rpc, record } = await approval(extra[1]);
+    const src = await source(exampleUrl, extraBody(extra[1]));
+    save({ ...src, origin: "perplexity:academic" }, read);
+    await Promise.all(tasks);
+    expect(rpc).toHaveBeenCalledOnce();
+    const payload = rpc.mock.calls[0][1];
+    expect(payload).toMatchObject({ _permission_id: record.id, _family: "academic_articles", _pages: 1 });
+    expect((await db.query("SELECT pdf_url,metadata->>'format' AS format FROM legal_documents")).rows)
+      .toEqual([{ pdf_url: exampleUrl, format: "pdf" }]);
+    for (const patch of [{ _permission_id: undefined }, { _url: exampleUrl.replace("published", "published-other") },
+      { _family: "official_guidance" }, { _url: exampleUrl + "?session=abc" }]) {
+      await db.exec("SAVEPOINT wrong");
+      await expect(persist({ ...payload, ...patch })).rejects.toBeTruthy();
+      await db.exec("ROLLBACK TO wrong");
+    }
+    await db.exec("RESET ROLE; UPDATE design_b_reuse_permissions SET expires_at = now() - interval '1 second'; SET LOCAL ROLE service_role");
+    save(src, read);
+    await Promise.all(tasks);
+    expect(rpc).toHaveBeenCalledOnce();
+    await expect(persist(payload)).rejects.toMatchObject({ code: "42501" });
+  });
+
+  it("declines a newly ambiguous approval both in the background and at database write time", async () => {
+    const { save, tasks, rpc } = await approval(extra[1]);
+    const src = await source(exampleUrl, extraBody(extra[1]));
+    save(src, read);
+    await Promise.all(tasks);
+    expect(rpc).toHaveBeenCalledOnce();
+    const payload = rpc.mock.calls[0][1];
+    await db.exec(`RESET ROLE;
+      INSERT INTO design_b_reuse_permissions
+        (family,host,path_scope,publisher,rights,rights_reference,reviewed_at,expires_at)
+      SELECT family,host,'/published/42',publisher,rights,rights_reference,reviewed_at,expires_at
+      FROM design_b_reuse_permissions;
+      SET LOCAL ROLE service_role`);
+    save(src, read);
+    await Promise.all(tasks);
+    expect(rpc).toHaveBeenCalledOnce();
+    await expect(persist(payload)).rejects.toMatchObject({ code: "42501" });
+  });
+
+  it("rejects unscoped locations, mismatched identities, incomplete PDFs and conflicting use terms before writing", async () => {
+    const { save, tasks, rpc, admin, from } = await approval(extra[1]);
+    const text = extraBody(extra[1]);
+    const src = await source(exampleUrl, text);
+    enqueueDesignBIngest(admin, src, read, { grants: "", waitUntil: p => tasks.push(p) });
+    for (const url of ["http://legal.example.org/published/42", exampleUrl + "?token=abc", exampleUrl + "#secret",
+      exampleUrl.replace("legal.", "user@legal."), exampleUrl.replace("42", "%2e%2e/secret"), exampleUrl.replace("42", "private/123")]) {
+      save(await source(url, text), read);
+    }
+    save({ ...src, pdf_extraction: { ...src.pdf_extraction!, last_page_complete: false } }, read);
+    await Promise.all(tasks);
+    expect(from).not.toHaveBeenCalled();
+    for (const url of [exampleUrl.replace("published", "published-nearby"), exampleUrl.replace(".org", ".org.other.com")]) {
+      save(await source(url, text), read);
+    }
+    for (const bad of [text.replace("License: CC BY 4.0", "CC BY-NC 4.0"), text + "\nCC BY-ND 4.0",
+      text.replace("License: CC BY 4.0", "") + "\nLicense: CC BY 4.0", text.replace("Example Law Journal", "Example Other Journal"),
+      text.replace("10.1234/article.1", "invalid"), text.replace("References", "unfinished"),
+      text + "\nאיסור\nפרסום", text + "\nAll rights\nreserved", text + "\nתעודת זהות 123456789"]) {
+      save(await source(exampleUrl, bad), read);
+    }
+    save(src, { ...read, expected_authority_key: "case:1234/15" });
+    await Promise.all(tasks);
+    expect(from).toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
+    expect((await db.query("SELECT id FROM legal_documents")).rows).toHaveLength(0);
+  });
+
+  it("rejects restricted, incomplete, ambiguous or dynamic HTML without removing the agent's live read", async () => {
+    const { save, tasks, rpc, from } = await approval(extra[2]);
+    const doc = markup(extraBody(extra[2]));
+    const invalid = [doc.slice(0, -16), doc.replace("<article>", "<article hidden>"),
+      doc.replace("<article>", "<article></article><article>"), doc.replace("<body>", "<body hidden class='view'>"),
+      doc.replace("<body>", "<body/hidden>"), doc.replace("</body>", "</body></body>"),
+      doc.replace("<p>", "<p hidden class='private'>"), doc.replace("<p>", "<p style='display:none'>"),
+      doc.replace("<p>", "<p><!--private-->"), doc.replace("<p>", "<p><svg></svg>"),
+      doc.replace("<p>", "<p><a rel='license' href='https://creativecommons.org/licenses/by-nc/4.0/'>terms</a>"),
+      doc.replace("<p>", "<p><form><input></form>"), doc.replace("<h1>", "<h1>Other</h1><h1>"),
+      doc.replace("<head>", "<head><link rel='next' href='/more'>")];
+    const network = vi.fn(() => Promise.resolve(new Response("")));
+    vi.stubGlobal("fetch", network);
+    try {
+      const run = async (body: string, headers: Record<string, string> = {}) => {
+        network.mockResolvedValueOnce(new Response(body, { headers: { "Content-Type": "text/html; charset=utf-8", ...headers } }));
+        const out = await runFetch(new EvidenceStore(), new Map(), { url: exampleUrl }, undefined,
+          { designB: true, onPublicRead: save });
+        expect(out.ok).toBe(true);
+      };
+      for (const html of invalid) await run(html);
+      await run(doc, { "Cache-Control": "private" });
+      await run(doc, { "Content-Range": "bytes 1-500/1000" });
+      await run(doc, { "Content-Length": "999999" });
+      await run(doc, { "Vary": "Cookie" });
+      await run(doc, { "Set-Cookie": "session=private" });
+      await run(doc, { "X-Robots-Tag": "noarchive" });
+      await Promise.all(tasks);
+      expect(from).not.toHaveBeenCalled();
+      expect(rpc).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("checks repeated PDF publication notices before canonicalization strips page furniture", async () => {
+    const text = judgment.split("\n").map((line, i) => i % 10 === 0 ? "איסור פרסום\n" + line : line).join("\n");
+    const capture = vi.fn();
+    vi.stubGlobal("Deno", { env: { get: () => undefined } });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("%PDF-synthetic bytes", { headers: { "Content-Type": "application/pdf" } })));
+    const parse = vi.spyOn(pdf, "extractPdfPagesBounded").mockResolvedValue({
+      text, total_pages: 1, pages: [{ page: 1, status: "read", start: 0, end: text.length }],
+      first_page_extracted: 1, last_page_extracted: 1, pages_attempted: 1, pages_extracted: 1,
+      latency_ms: 0, chars_extracted: text.length, stopped_reason: "document_end",
+    });
+    try {
+      const store = new EvidenceStore();
+      const out = await runFetch(store, new Map(), { url: caseUrl }, undefined, { designB: true, onPublicRead: capture });
+      expect(out, out.error).toMatchObject({ ok: true });
+      expect(store.get(out.source_id!)?.extracted_text).toContain("הערעור נדחה");
+      expect(store.get(out.source_id!)?.extracted_text).not.toContain("איסור פרסום");
+      expect(capture).not.toHaveBeenCalled();
+    } finally { parse.mockRestore(); vi.unstubAllGlobals(); }
+  });
+
+  it("never permits grant creation by runtime callers or exposes the grant registry to clients", async () => {
+    for (const role of ["anon", "authenticated", "service_role"]) {
+      expect((await db.query("SELECT has_table_privilege($1,'design_b_reuse_permissions','SELECT') AS read, has_table_privilege($1,'design_b_reuse_permissions','INSERT, UPDATE, DELETE') AS write", [role])).rows)
+        .toEqual([{ read: role === "service_role", write: false }]);
+    }
+  });
 
   it.each([
     { raw: lawUrl.replace("/law/", "//law/"), url: lawUrl, text: law, expected_identity: { statute: "חוק בדיקת מקורות" } },

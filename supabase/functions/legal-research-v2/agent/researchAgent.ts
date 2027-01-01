@@ -730,7 +730,7 @@ export async function runResearchAgent(opts: {
   const library: FetchOptions = designB ? {
     designB: true,
     ...(externalAllowed && !corpusOnly && !privateInputs ? {
-      onPublicRead: (source, result) => enqueueDesignBIngest(opts.admin, source, result),
+      onPublicRead: (source, result, html) => enqueueDesignBIngest(opts.admin, source, result, { html }),
     } : {}),
   } : {};
   const boundedFetch: typeof runFetch = (store, results, input, history, options) =>

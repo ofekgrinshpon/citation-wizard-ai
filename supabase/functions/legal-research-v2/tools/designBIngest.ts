@@ -5,13 +5,16 @@
  * Never send questions, search labels, snippets, run/user ids or predictions.
  */
 import type { EvidenceSource } from "../types.ts";
-import type { SupabaseClient } from "../shared/primitives.ts";
+import { sha256Hex, type SupabaseClient } from "../shared/primitives.ts";
 import { detectDocketsInDocumentBody } from "../vendor/docketDetection.ts";
 import { corroborateAuthority, statuteCoreName } from "./authorityCorroboration.ts";
 import type { FetchOutput } from "./fetch.ts";
+import {
+  publicationIdentity, publicHtmlText, publicPermission, restrictedPublication,
+} from "./designBPermissions.ts";
 
 type ReuseGrant = "knesset_lsr" | "supreme_judgments";
-type Options = { grants?: string; waitUntil?: (task: Promise<unknown>) => void };
+type Options = { html?: string; grants?: string; waitUntil?: (task: Promise<unknown>) => void };
 declare const EdgeRuntime: { waitUntil(task: Promise<unknown>): void } | undefined;
 declare const Deno: { env: { get(name: string): string | undefined } } | undefined;
 
@@ -74,34 +77,62 @@ function identify(family: ReuseGrant, body: string, expected?: string) {
   return check.corroborated ? { title, case_number: ref.number } : null;
 }
 
-/** Bounded projection of a completed read to the sole service-role RPC. */
-export function designBPublicRead(source: EvidenceSource, out: FetchOutput, allowed: string) {
-  if (!allowed || !source.url || !out.ok || !out.is_actual_document ||
-    out.source_id !== source.source_id || out.acquisition_transport !== "http" ||
-    out.expected_identity_conflict || out.already_read || out.deduped || out.repository_pdf_followed ||
-    out.authority_binding_withheld || out.authority_identity_corroborated === false ||
-    source.user_document || source.acquisition_status !== "acquired" || source.fetch_status !== "ok" ||
-    !source.is_actual_document || source.extraction_status !== "usable" ||
-    !/^(?:direct_url|perplexity:(?:web|official|raw_web))$/.test(source.origin)) return null;
+function eligibleRead(source: EvidenceSource, out: FetchOutput, allowed: string) {
+  return !!allowed && !!source.url && out.ok && out.is_actual_document &&
+    out.source_id === source.source_id && out.acquisition_transport === "http" &&
+    !out.expected_identity_conflict && !out.already_read && !out.deduped && !out.repository_pdf_followed &&
+    !out.authority_binding_withheld && out.authority_identity_corroborated !== false &&
+    !source.user_document && source.acquisition_status === "acquired" && source.fetch_status === "ok" &&
+    source.is_actual_document && source.extraction_status === "usable" &&
+    /^(?:direct_url|perplexity:(?:web|official|academic|raw_web))$/.test(source.origin) &&
+    source.text_length === source.extracted_text.length && source.text_length >= 400 &&
+    source.text_length < 200_000 && !restrictedPublication(source.extracted_text);
+}
 
-  const family = publicDocument(source.url);
-  if (!family || !allowed.split(",").map(s => s.trim()).includes(family)) return null;
+function completePdf(source: EvidenceSource) {
   const pdf = source.pdf_extraction;
-  const body = source.extracted_text;
   if (!pdf || pdf.document_url !== source.url || !pdf.total_pages || !pdf.last_page_complete ||
       pdf.first_page !== 1 || pdf.last_page !== pdf.total_pages ||
       pdf.pages_attempted !== pdf.total_pages || pdf.pages_extracted !== pdf.total_pages ||
       pdf.pages?.length !== pdf.total_pages || pdf.pages.some((p, i) => p.page !== i + 1 || p.status !== "read") ||
       !(pdf.stop_reason === "document_end" || pdf.stop_reason === "enough_text") ||
-      !pdf.sha256 || !/^[a-f0-9]{64}$/.test(pdf.sha256) ||
-      source.text_length !== body.length || body.length < 400 || body.length >= 200_000 ||
-      body.includes("\u0000") || /\ufffd|(?:איסור פרסום|אסור לפרסום|בדלתיים סגורות|חסוי|אין לפרסם)/u.test(body)) return null;
-  const identity = identify(family, body, out.expected_authority_key);
-  if (!identity) return null;
+      !pdf.sha256 || !/^[a-f0-9]{64}$/.test(pdf.sha256)) return null;
+  return { _pdf_sha: pdf.sha256, _pages: pdf.total_pages };
+}
+
+/** Existing published-law and Supreme Court routes remain PDF only. */
+export function designBPublicRead(source: EvidenceSource, out: FetchOutput, allowed: string) {
+  if (!allowed || !source.url) return null;
+  const family = publicDocument(source.url);
+  if (!family || !allowed.split(",").map(s => s.trim()).includes(family) || !eligibleRead(source, out, allowed)) return null;
+  const pdf = completePdf(source);
+  const identity = identify(family, source.extracted_text, out.expected_authority_key);
+  if (!pdf || !identity) return null;
   return {
     _family: family, _url: source.url, _title: identity.title, _case_number: identity.case_number,
-    _body: body, _body_sha: source.sha256, _pdf_sha: pdf.sha256, _pages: pdf.total_pages,
-    _fetched_at: source.fetched_at,
+    _body: source.extracted_text, _body_sha: source.sha256, ...pdf, _fetched_at: source.fetched_at,
+  };
+}
+
+async function additionalRead(
+  admin: SupabaseClient, source: EvidenceSource, out: FetchOutput, allowed: string, html?: string,
+) {
+  // Never downgrade a rejected PDF to HTML or reclassify the original families.
+  if (!source.url || publicDocument(source.url) || !eligibleRead(source, out, allowed)) return null;
+  const pdf = completePdf(source);
+  if (source.pdf_extraction && !pdf) return null;
+  const text = pdf ? source.extracted_text : html && /^text\/html(?:;|$)/i.test(source.content_type ?? "")
+    ? publicHtmlText(html, source.extracted_text) : null;
+  if (!text) return null;
+  const permission = await publicPermission(admin, source.url, allowed);
+  if (!permission) return null;
+  const identity = publicationIdentity(permission, text, out.expected_authority_key);
+  if (!identity) return null;
+  return {
+    _family: permission.family, _url: source.url, _title: identity.title, _case_number: identity.case_number,
+    _body: text, _body_sha: pdf ? source.sha256 : await sha256Hex(text),
+    _pdf_sha: pdf?._pdf_sha ?? null, _pages: pdf?._pages ?? null,
+    _permission_id: permission.id, _fetched_at: source.fetched_at,
   };
 }
 
@@ -114,7 +145,10 @@ export function enqueueDesignBIngest(
 ): void {
   if (!admin) return;
   const task = Promise.resolve().then(async () => {
-    const payload = designBPublicRead(source, out, options.grants ?? grants());
+    const allowed = options.grants ?? grants();
+    if (!allowed) return;
+    const payload = designBPublicRead(source, out, allowed) ??
+      await additionalRead(admin, source, out, allowed, options.html);
     if (!payload) return;
     const request = admin.rpc("design_b_store_public_read", payload);
     const { error } = await (typeof request.abortSignal === "function"

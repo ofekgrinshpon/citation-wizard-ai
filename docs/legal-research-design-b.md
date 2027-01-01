@@ -50,25 +50,55 @@ even when the URL is unchanged. Retrieval rechecks a pinned digest.
 
 ## Background reuse
 
-Shared writes are off by default. The server setting `V2_DESIGN_B_REUSE`
-accepts only explicitly approved families (`knesset_lsr` and
-`supreme_judgments`, comma separated). A family requires a separate rights
-and privacy review before enabling it. Any future writes to the shared tables
-can become discoverable by other consumers of those tables. Use a disposable
-database for isolated testing.
+Shared writes are off by default. `V2_DESIGN_B_REUSE` is a server-only
+comma-separated list of families. Each enabled source requires prior review of
+publisher authority, privacy and rights to retain, index and share a copy with
+all users of the corpus. A public URL alone establishes none of these.
 
-A successful, direct HTTP read of an eligible PDF can schedule a best-effort
-write via `EdgeRuntime.waitUntil`. The body must contain 400–199,999 characters,
-pass the document and identity checks and cover every page. Partial responses,
-redirects, detected publication restrictions, private inputs, generated
-summaries, search snippets and research queries are excluded. No extra model
-or embedding calls are scheduled. A failed write does not block the answer.
+| Family | Eligible publication | Required identity in the text |
+| --- | --- | --- |
+| `knesset_lsr` | Knesset original law PDF | Dated heading and first section |
+| `supreme_judgments` | Supreme Court published PDF | Court, unique docket and judgment |
+| `other_il_judgments` | Israeli district, magistrates’, administrative or labor court judgment | Named court, one three-part docket, judgment and closing marker |
+| `academic_articles` | Journal article | Title, journal, year, DOI, abstract and references |
+| `official_guidance` | Guidance, circular or directive | Title, issuer, year and date or number |
+| `foreign_primary` | Selected foreign judgments or legislation | Publisher, year, recognizable court citation or legislative identifier and operative text |
 
-Migration 0021 adds a service-only RPC and a partial unique index. PostgreSQL
-validates the body digest and commits `legal_documents` and
-`legal_document_chunks` atomically. A changed body creates a separate version.
-A repeated identical capture can refresh its acquisition date. Existing
-editions keep their original metadata.
+The last four families also require **one matching active permission** in
+`design_b_reuse_permissions`. Migration 0021 creates this registry empty.
+An operator records the exact HTTPS host, literal path (a trailing slash
+permits a directory), publisher as printed, family, rights, internal review
+reference and review and expiry times. Prefer an exact path wherever rights
+vary by item. A directory must contain only reviewed public works with uniform
+rights. Keep the review evidence and earlier records for audit. The service
+role can read the registry but cannot create, edit or extend approvals.
+Overlapping matches, query parameters and unknown rights prevent capture.
+The database checks scope and validity again at write time.
+
+Use `licensed` for documented permission and `public-domain` only after
+verification. For journals, `cc-by-4.0` and `cc0-1.0` additionally require an
+explicit matching notice before the abstract. Confirm attribution and other
+conditions for all downstream uses before granting reuse. Expiry stops new
+captures. Existing copies stay searchable, so only approve persistent storage.
+If a review is withdrawn, disable capture and separately review and remove
+affected copies and chunks by permission ID.
+
+A direct, successful public HTTP read can schedule a best-effort write via
+`EdgeRuntime.waitUntil`. PDFs must cover every page. For the four additional
+families, static HTML must contain a single isolated article or main work
+beginning with a title. Only the verified text span enters the corpus.
+Partial, redirected, private, scripted or restricted responses, uploads,
+generated summaries, search snippets and research queries are excluded.
+These conservative checks cover a subset of publications. They cannot verify
+all permissions or detect all sensitive content. No extra model or embedding
+calls are made. A failed write leaves the answer unaffected.
+
+The service-only RPC validates the body digest and commits `legal_documents`
+and `legal_document_chunks` atomically. A changed body creates a separate
+version. A repeated identical capture can refresh its acquisition date.
+New families support text discovery without suppressing live web searches.
+Shared writes can be visible to other consumers of these tables. Use a
+disposable database for isolated testing.
 
 ## Local checks
 
