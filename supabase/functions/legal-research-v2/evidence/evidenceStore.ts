@@ -196,7 +196,15 @@ function termWindows(text: string, terms: string[], opts: { window?: number; max
   return out;
 }
 
+/** A local row can change between searches, and two rows can share a URL.
+ * This binding belongs to the server checkpoint, never the model request. */
+export interface BodyRevision {
+  clipped: boolean;
+  local?: { document_id: string; raw_sha256: string };
+}
+
 export interface EvidenceStoreJson {
+  revisions?: Array<[string, BodyRevision]>;
   seq: number;
   sources: EvidenceSource[];
   quotes?: ServedQuote[];
@@ -230,10 +238,32 @@ export class EvidenceStore {
 
   /** Monotone even when quote retention evicts an older entry. */
   get quoteRevision(): number { return this.quoteSeq; }
+
+  /** Discard newly allocated quotes omitted from the actual tool response.
+   * Never roll back the counter, reuse an ID, or affect previous reads. */
+  discardUndelivered(sourceId: string, before: number, rows: { quote_id: string; text: string }[]): number {
+    const size = this.quotes.length;
+    this.quotes = this.quotes.filter(q => q.source_id !== sourceId ||
+      Number(q.quote_id.split("-q").pop()) <= before ||
+      rows.some(row => row.quote_id === q.quote_id && row.text === q.text));
+    return size - this.quotes.length;
+  }
   private byUrl = new Map<string, string>();
+  private revisions = new Map<string, BodyRevision>();
   private seq = 0;
 
-  /** Append a fetched document. Re-fetching the same URL returns the first entry. */
+  revision(source_id: string): BodyRevision | undefined {
+    return this.revisions.get(source_id);
+  }
+
+  findLocalRevision(document_id: string, raw_sha256: string): EvidenceSource | null {
+    for (const [id, { local }] of this.revisions) {
+      if (local?.document_id === document_id && local.raw_sha256 === raw_sha256) return this.get(id);
+    }
+    return null;
+  }
+
+  /** The legacy URL cache applies unless a version-aware read explicitly supplies a new snapshot. */
   async append(input: {
     url?: string;
     title: string;
@@ -248,8 +278,9 @@ export class EvidenceStore {
     acquisition_status?: AcquisitionStatus;
     content_type?: string;
     pdf_extraction?: PdfExtractionMeta;
+    revision?: BodyRevision;
   }): Promise<EvidenceSource> {
-    if (input.url) {
+    if (input.url && !input.revision) {
       const existing = this.byUrl.get(normalizeUrlKey(input.url));
       if (existing) return this.sources.get(existing)!;
     }
@@ -288,6 +319,7 @@ export class EvidenceStore {
       pdf_extraction: input.pdf_extraction,
     };
     this.sources.set(source_id, entry);
+    if (input.revision) this.revisions.set(source_id, input.revision);
     if (input.url) this.byUrl.set(normalizeUrlKey(input.url), source_id);
     return entry;
   }
@@ -465,6 +497,7 @@ export class EvidenceStore {
     windows: string[],
     issue?: string,
     documentFocus = false,
+    refreshExisting = false,
   ): { quotes: ServedQuote[]; new_count: number } {
     const focus = documentFocus && this.get(source_id)?.origin === "user_document";
     const served: ServedQuote[] = [];
@@ -474,8 +507,8 @@ export class EvidenceStore {
       if (text.length < 40) continue;
       const existing = this.quotes.find((q) => q.source_id === source_id && q.text === text);
       if (existing) {
-        if (focus) {
-          existing.document_focus = true;
+        if (focus || refreshExisting) {
+          if (focus) existing.document_focus = true;
           this.quotes.splice(this.quotes.indexOf(existing), 1);
           this.quotes.push(existing);
         }
@@ -524,6 +557,7 @@ export class EvidenceStore {
 
   toJSON(): EvidenceStoreJson {
     return { seq: this.seq, sources: this.all(), quotes: this.quotes, quoteSeq: this.quoteSeq,
+      ...(this.revisions.size ? { revisions: [...this.revisions] } : {}),
       ...(this.pinned.size ? { pinned_quote_ids: this.pinnedQuoteIds() } : {}) };
   }
 
@@ -546,6 +580,9 @@ export class EvidenceStore {
     for (const s of json?.sources ?? []) {
       store.sources.set(s.source_id, s);
       if (s.url) store.byUrl.set(normalizeUrlKey(s.url), s.source_id);
+    }
+    for (const [id, revision] of json?.revisions ?? []) {
+      if (store.has(id)) store.revisions.set(id, revision);
     }
     if (json?.pinned_quote_ids) store.pinQuotes(json.pinned_quote_ids);
     return store;

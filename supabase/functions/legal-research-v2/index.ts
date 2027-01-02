@@ -65,7 +65,7 @@ import {
 import { auditFinalAnswer, improvesFinalAnswer, type FinalAnswerAudit } from "./beta/finalAnswerAudit.ts";
 import { assertD4Scope, finishD4Chat, finishD4Evaluation } from "./verification/externalAudit.ts";
 import { independentAuthor, autonomousResearch, compactPilot, isResearchVariant } from "./agent/autonomy.ts";
-import { assertD4ChatScope, enrollD4Chat } from "./beta/d4Pilot.ts";
+import { assertD4ChatScope, enrollAdminResearch } from "./beta/d4Pilot.ts";
 import { buildCorrectionMessage, correctionBlocker, correctionWindow, usesAnswerReview, type BlockFeedback, type DeliveryChecks } from "./agent/answerCorrection.ts";
 import { buildCoverageRepairMessage, buildRepairMessage } from "./agent/prompt.ts";
 import { verifyMemo, type ExpectedIdentity } from "./verification/verify.ts";
@@ -2109,7 +2109,7 @@ async function handleRequest(req: Request): Promise<Response> {
   // All comparison arms share a single fixed gateway configuration.
   // Reject overrides, attachments, public requests and attempts to switch a
   // saved run. Normal launches and all resumes omit research_variant.
-  if (body.d4_chat !== undefined) return json({ error: "server_policy_only" }, 403);
+  if (body.d4_chat !== undefined || body.admin_research_engine !== undefined || body.design_b !== undefined) return json({ error: "server_policy_only" }, 403);
   const variant = body.research_variant;
   if (variant !== undefined) {
     if (!isSmoke) return json({ error: "internal_evaluation_required" }, 403);
@@ -2606,7 +2606,8 @@ async function handleRequest(req: Request): Promise<Response> {
     // Never opt a customer, a legacy request or a conversation with files into this preview.
     if (cr.admin === true && pilot && triggerMessageId && conv.turnIndex === 1 &&
         !conv.previousAttachments.length && !current.length && !submitted.length) {
-      betaIntake = enrollD4Chat(betaIntake, job, Deno.env.get("V2_D4_CHAT_ADMINS"));
+      betaIntake = enrollAdminResearch(betaIntake, job,
+        Deno.env.get("V2_ADMIN_RESEARCH_ENGINE"), Deno.env.get("V2_D4_CHAT_ADMINS"));
     }
     const { error: initError } = await admin.from("v2_eval_runs").insert({
       run_id: betaIntake.run_id,

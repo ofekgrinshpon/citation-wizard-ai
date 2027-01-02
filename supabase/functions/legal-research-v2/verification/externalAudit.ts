@@ -9,7 +9,7 @@ import type { AgentRunResult } from "../agent/researchAgent.ts";
 import type { UsageLedger } from "../shared/model.ts";
 import { ORDINARY_RESEARCH_SETTINGS } from "../shared/ordinaryResearchPolicy.ts";
 import type { D6CoveragePass } from "./d6Coverage.ts";
-import { autonomousResearch, compactPilot, efficientD4 } from "../agent/autonomy.ts";
+import { usesDesignB, autonomousResearch, compactPilot, efficientD4 } from "../agent/autonomy.ts";
 import { auditFinalAnswer } from "../beta/finalAnswerAudit.ts";
 import { gateAnswerBlocks, checkAnswerBlockCoverage, reviewVerifiedBlocks, wordCount } from "../drafting/draft.ts";
 import { verifyMemo, type ExpectedIdentity } from "./verify.ts";
@@ -124,7 +124,7 @@ async function observe(input: Input) {
   // Evidence checks are ordered internally. Request coverage only needs
   // frozen text and the question. Settle both even on a partial failure.
   const passes: D6CoveragePass[] | undefined =
-    intake.research_variant === "d6" || intake.research_variant === "d7" ? [] : undefined;
+    intake.research_variant === "d6" || intake.research_variant === "d7" || usesDesignB(intake) ? [] : undefined;
   const evidenceTask = () => checkEvidence(input, structuredClone(memo), passes).catch(() => null);
   const coverageTask = () => auditFinalAnswer({
     question: intake.question,
@@ -144,6 +144,9 @@ async function observe(input: Input) {
   // Aggregate numeric counters only, no raw traces or model-supplied names.
   const diagnostics = {
     parallel_audit: parallel,
+    ...(usesDesignB(intake) ? { design_b: {
+      ...agent.stats.design_b, local_body_reads: agent.stats.local_corpus_acquisitions,
+    } } : {}),
     ...(passes ? { d6: {
       ...authorChoices(agent),
       evidence_check: evidence?.status ?? "unavailable",
@@ -187,7 +190,7 @@ async function observe(input: Input) {
     },
     telemetry: {
       research_experiment: {
-        variant: intake.research_variant ?? "d4_chat", autonomous_at_delivery: true, audit_only: true,
+        variant: intake.research_variant ?? (usesDesignB(intake) ? "design_b" : "d4_chat"), autonomous_at_delivery: true, audit_only: true,
         ...diagnostics,
         pin_updates: agent.stats.pin_updates ?? 0, pins_retained: store.pinnedQuoteIds().length,
         submitted_at: new Date(submittedAt).toISOString(),
@@ -220,7 +223,7 @@ export async function finishD4Evaluation(input: Input) {
 }
 
 export async function finishD4Chat(input: Input) {
-  if (input.intake.d4_chat !== "v1" || !autonomousResearch(input.intake)) throw new Error("invalid_d4_chat_scope");
+  if (input.intake.d4_chat === undefined || !autonomousResearch(input.intake)) throw new Error("invalid_d4_chat_scope");
   const { result, checked, memo } = await observe(input);
   const delivery = projectD4Delivery({
     memo, store: input.store, expected: input.expected,

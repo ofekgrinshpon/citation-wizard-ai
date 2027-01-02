@@ -8,6 +8,7 @@
  * document check and authority corroboration before it may bind.
  */
 
+import { publicCandidateUrl } from "./corpusHandle.ts";
 import { normalizeDocketText, type SupabaseClient } from "../shared/primitives.ts";
 
 /** How a local row was matched to the requested authority. Telemetry + trust. */
@@ -76,12 +77,13 @@ export function localAttemptKey(documentId: string): string {
 export async function loadLocalDocument(
   admin: SupabaseClient | undefined | null,
   documentId: string,
+  includePublicAlternatives = false,
 ): Promise<LocalDocumentRow | null> {
   if (!admin || !documentId) return null;
   try {
     const { data } = await admin
       .from("legal_documents")
-      .select("id,title,content,source_url,citation,case_number")
+      .select("id,title,content,source_url,citation,case_number" + (includePublicAlternatives ? ",docx_url,pdf_url" : ""))
       .eq("id", documentId)
       .maybeSingle();
     if (!data) return null;
@@ -90,11 +92,16 @@ export async function loadLocalDocument(
       id: String(row.id ?? documentId),
       title: String(row.title ?? ""),
       content: typeof row.content === "string" ? row.content : "",
-      source_url: (row.source_url as string | null) ?? null,
+      source_url: includePublicAlternatives ? localPublicLink(row) : (row.source_url as string | null) ?? null,
       citation: (row.citation as string | null) ?? null,
       case_number: (row.case_number as string | null) ?? null,
     };
   } catch {
     return null;
   }
+}
+
+/** The discovery and subsequent read must project the same public URL. */
+export function localPublicLink(row: Record<string, unknown>): string | undefined {
+  return publicCandidateUrl(row.source_url) ?? publicCandidateUrl(row.docx_url) ?? publicCandidateUrl(row.pdf_url);
 }

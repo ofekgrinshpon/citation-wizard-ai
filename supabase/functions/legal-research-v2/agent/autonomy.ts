@@ -6,8 +6,13 @@ import { hasPrivateInputs } from "./planTools.ts";
 
 export const isResearchVariant = (value: unknown): value is ResearchVariant =>
   RESEARCH_VARIANTS.some(variant => variant === value);
+// A chat job must never be treated as an internal experiment by launch,
+// billing or delivery. Only the author, reader and audit share this policy.
+export const usesDesignB = (i: Intake) =>
+  i.d4_chat === "design_b" ? i.research_variant === undefined :
+    i.d4_chat === undefined && i.research_variant === "design_b";
 export const compactPilot = (i: Intake) =>
-  i.research_variant === "d5" || i.research_variant === "d6" || i.research_variant === "d7";
+  i.research_variant === "d5" || i.research_variant === "d6" || i.research_variant === "d7" || usesDesignB(i);
 export const efficientD4 = (i: Intake) => i.research_variant === "d4_fast" || compactPilot(i) || i.d4_chat === "v1";
 export const independentAuthor = (i: Intake) => i.research_variant === "d4" || efficientD4(i);
 
@@ -15,7 +20,7 @@ export const independentAuthor = (i: Intake) => i.research_variant === "d4" || e
 // Only internal launches may choose an experiment. Nothing in a user question,
 // model tool call, document, or resume request can select an experiment arm.
 export function autonomousResearch(intake: Intake): boolean {
-  if (intake.d4_chat !== undefined) return intake.d4_chat === "v1" && eligibleD4Chat(intake);
+  if (intake.d4_chat !== undefined) return (intake.d4_chat === "v1" || usesDesignB(intake)) && eligibleD4Chat(intake);
   return (intake.research_variant === "d3" || independentAuthor(intake)) &&
     !!intake.agent_authored_answer &&
     !intake.task_plan && !intake.agent_direct_provider && !intake.agent_transport &&
