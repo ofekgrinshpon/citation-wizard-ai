@@ -1,4 +1,4 @@
-import { enrollD4Chat } from "../../supabase/functions/legal-research-v2/beta/d4Pilot.ts";
+import { enrollAdminResearch } from "../../supabase/functions/legal-research-v2/beta/d4Pilot.ts";
 import { compactPilot, isResearchVariant } from "../../supabase/functions/legal-research-v2/agent/autonomy.ts";
 import { assertD4Scope } from "../../supabase/functions/legal-research-v2/verification/externalAudit.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -43,7 +43,7 @@ const baseDeps = {
   assistantAccess, ownedAttachments, ORDINARY_RESEARCH_SETTINGS, buildIntake, resolveOrdinaryTransport: () => undefined, ORDINARY_RESEARCH_MODEL,
 };
 const classifierResult = { ok: true, http_status: 200, terminal: false, content: '{"action":"research","model":"astra"}', tool_calls: [], finish_reason: "stop", prompt_tokens: 2, completion_tokens: 1 };
-function fixture(options: { chatPilot?: string; charged?: boolean; insertFails?: boolean; conversation?: boolean; academicEnabled?: boolean; saved?: { intake: Intake; resume: unknown }; classifierFailure?: boolean } = {}) {
+function fixture(options: { direct?: boolean; chatPilot?: string; engine?: string; ordinaryUser?: boolean; nextTurn?: boolean; charged?: boolean; insertFails?: boolean; conversation?: boolean; academicEnabled?: boolean; saved?: { intake: Intake; resume: unknown }; classifierFailure?: boolean } = {}) {
   const runs: Array<{ intake: Intake; resume: unknown }> = [];
   const charges: unknown[] = [];
   const classifier = vi.fn(async () => { if (options.classifierFailure) throw new Error("classifier unavailable"); return classifierResult; });
@@ -51,7 +51,7 @@ function fixture(options: { chatPilot?: string; charged?: boolean; insertFails?:
     let inserted = false;
     const filters = new Map<string, unknown>();
     const candidate = () => {
-      if (table === "user_roles") return { user_id: "owner", role: "admin" };
+      if (table === "user_roles") return { user_id: "owner", role: options.ordinaryUser ? "member" : "admin" };
       if (table === "legal_research_jobs" && inserted) return { id: "job" };
       if (table === "v2_eval_runs" && options.saved) return {
         id: "row", run_id: options.saved.intake.run_id, status: "paused",
@@ -75,8 +75,10 @@ function fixture(options: { chatPilot?: string; charged?: boolean; insertFails?:
   } };
   const userClient = { auth: { getUser: async () => ({ data: { user: { id: "owner" } } }) }, rpc: async (name: string, args: unknown) => { charges.push({ name, args }); return { data: { ok: true, admin: options.chatPilot && !options.charged ? true : undefined }, error: null }; } };
   const handler = loadFunction<(req: Request) => Promise<Response>>("handleRequest", {
-    ...baseDeps, enrollD4Chat,
+    ...baseDeps, enrollAdminResearch,
+    resolveOrdinaryTransport: () => options.direct ? 'openai_direct' : undefined,
     Deno: { env: { get: (k: string) => k === "V2_D4_CHAT_ADMINS" ? options.chatPilot :
+      k === "V2_ADMIN_RESEARCH_ENGINE" ? options.engine :
       k === "V2_TASK_PLANNER_USERS" && options.chatPilot ? "owner" : env[k] } },
     planTurn: async () => ({ turn: { action: "research", attachments: [], plan: {
       kind: "answer", version: 1, external_search: true, document_scope: "none", target_words: 300,
@@ -87,7 +89,7 @@ function fixture(options: { chatPilot?: string; charged?: boolean; insertFails?:
     academicWritingEnabled: () => options.academicEnabled ?? true,
     RESEARCH_CREDIT_COST: 10, SOURCE_SEARCH_CREDIT_COST: 3, ACADEMIC_CHAPTER_CREDIT_COST: 20,
     resolveOwnedProjectId: async () => null, setCostCorrelation: () => {},
-    loadOwnedConversationContext: async () => ({ conversationId: options.conversation === false ? null : "conversation", context: options.chatPilot ? null : "context", turnIndex: 1, previousAttachments: [], triggerAttachments: [] }),
+    loadOwnedConversationContext: async () => ({ conversationId: options.conversation === false ? null : "conversation", context: options.chatPilot ? null : "context", turnIndex: options.nextTurn ? 2 : 1, previousAttachments: [], triggerAttachments: [] }),
     routeModel: (input: Parameters<typeof routeModel>[0]) => routeModel(input, { chat: classifier as never }),
     acquireOperationLock: async () => ({ ok: true, bypass: true }),
     driveRun: async (_admin: unknown, intake: Intake, resume: unknown) => { runs.push({ intake, resume }); },
@@ -104,7 +106,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("isolated research comparison through the request handler", () => {
   const experiment = { research_variant: "d3", background: true };
 
-  it.each(["control", "d3", "d4", "d4_fast", "d5", "d6", "d7"] as const)("pins %s with identical settings and a server run id", async variant => {
+  it.each(["control", "d3", "d4", "d4_fast", "d5", "d6", "d7", "design_b"] as const)("pins %s with identical settings and a server run id", async variant => {
     const f = fixture();
     const response = await f.invoke({ ...experiment, research_variant: variant }, true);
     expect(response.status).toBe(202);
@@ -115,7 +117,7 @@ describe("isolated research comparison through the request handler", () => {
       budgets: DEFAULT_BUDGETS, agent_authored_answer: true, output_mode: "answer", attachments: [] });
     expect(f.runs[0].intake.agent_transport).toBeUndefined();
     expect(f.runs[0].intake.agent_direct_provider).toBeUndefined();
-    expect(compactPilot(f.runs[0].intake)).toBe(["d5", "d6", "d7"].includes(variant));
+    expect(compactPilot(f.runs[0].intake)).toBe(["d5", "d6", "d7", "design_b"].includes(variant));
     expect(f.charges).toHaveLength(0);
     expect(f.classifier).not.toHaveBeenCalled();
   });
@@ -150,6 +152,45 @@ describe("isolated research comparison through the request handler", () => {
     expect(f.runs[0].intake.d4_chat).toBe(value);
     expect(f.runs[0].intake.task_plan?.target_words).toBe(300);
     expect(f.runs[0].intake.research_variant).toBeUndefined();
+  });
+
+  it.each([
+    [undefined, false, false, "design_b"], ["design_b", false, false, "design_b"],
+    ["v2", false, false, undefined], ["typo", false, false, undefined],
+    ["design_b", true, false, undefined], ["design_b", false, true, undefined],
+  ] as const)("selects the admin engine for eligible new jobs only (%s, charged=%s, followup=%s)", async (engine, charged, nextTurn, value) => {
+    const f = fixture({ chatPilot: " ", engine, charged, nextTurn });
+    const response = await f.invoke({ trigger_message_id: "message" });
+    expect(response.status).toBe(202);
+    expect(f.runs[0].intake.d4_chat).toBe(value);
+    expect(f.runs[0].intake.research_variant).toBeUndefined();
+    expect(f.charges).toHaveLength(1);
+  });
+
+  it.each([
+    [undefined, false, false, "design_b"], ["design_b", false, false, "design_b"],
+    ["v2", false, false, undefined], ["design_b", true, false, undefined],
+    ["design_b", false, true, undefined],
+  ] as const)("pins B's gateway only on new eligible jobs under ordinary direct policy (%s, %s, %s)", async (engine, charged, nextTurn, value) => {
+    const f = fixture({ direct: true, chatPilot: " ", engine, charged, nextTurn });
+    expect((await f.invoke({ trigger_message_id: "message" })).status).toBe(202);
+    expect(f.runs).toHaveLength(1);
+    expect(f.runs[0].intake.d4_chat).toBe(value);
+    expect(f.runs[0].intake.agent_transport).toBe(value ? undefined : "openai_direct");
+  });
+
+  it("blocks non-admins and client overrides before a launch or charge", async () => {
+    const f = fixture({ chatPilot: " ", ordinaryUser: true });
+    expect((await f.invoke({ trigger_message_id: "message" })).status).toBe(403);
+    const admin = fixture({ chatPilot: " " });
+    for (const extra of [{ d4_chat: "design_b" }, { design_b: true }, { admin_research_engine: "design_b" },
+        { research_variant: "design_b", background: true }]) {
+      expect((await admin.invoke(extra)).status).toBe(403);
+    }
+    for (const f2 of [f, admin]) {
+      expect(f2.charges).toHaveLength(0);
+      expect(f2.runs).toHaveLength(0);
+    }
   });
 
   it("keeps an authenticated app user out of experiments before charging", async () => {

@@ -21,13 +21,13 @@ const fields = new Set(["same_turn_result", "query", "locator", "want"]);
 // caller still checks the declared tool, plan, step limit and cached budget.
 export function resolveTurnRead(
   args: Args, messages: readonly ChatMessage[], assistantIndex: number,
-  discovered: ReadonlyMap<string, SearchResult>, store: EvidenceStore,
+  discovered: ReadonlyMap<string, SearchResult>, store: EvidenceStore, allowPassages = false,
 ): Args | null {
   const key = args.same_turn_result;
   if (typeof key !== "string" || !/^R[0-9]+$/.test(key) || discovered.get(key)?.result_id !== key ||
-      Object.keys(args).some(k => !fields.has(k)) ||
+      Object.keys(args).some(k => !fields.has(k) && !(allowPassages && k === "passages")) ||
       (args.want !== undefined && args.want !== "relevant_section") ||
-      (args.locator === undefined && args.query === undefined) ||
+      (args.locator === undefined && args.query === undefined && !(allowPassages && args.passages !== undefined)) ||
       [args.query, args.locator].some(x => x !== undefined && (typeof x !== "string" || !x.trim()))) return null;
 
   const msg = messages[assistantIndex];

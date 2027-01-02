@@ -32,10 +32,31 @@ export function enrollD4Chat(intake: Intake, job: BetaJob, users: string | undef
   return { ...intake, d4_chat: "v1" };
 }
 
+/** Server configuration applies to new jobs only. An explicitly configured
+ * legacy cohort retains its original behavior until an engine is chosen.
+ * Any unknown override, including "v2", goes to the ordinary V2 path. */
+export function enrollAdminResearch(
+  intake: Intake, job: BetaJob, engine: string | undefined, oldCohort: string | undefined,
+): Intake {
+  if (intake.d4_chat !== undefined || intake.research_variant !== undefined) {
+    throw new Error("unexpected_preselected_engine");
+  }
+  if (engine === undefined && oldCohort?.trim()) return enrollD4Chat(intake, job, oldCohort);
+  if (engine !== undefined && engine !== "design_b") return intake;
+  // B has its own fixed gateway transport. Resolve this before the first
+  // research attempt. Ordinary jobs and existing checkpoints keep their route.
+  if (!matchesJob(intake, job) || (intake.agent_transport !== undefined &&
+      intake.agent_transport !== "openai_direct")) return intake;
+  const candidate = { ...intake };
+  delete candidate.agent_transport;
+  if (!eligibleD4Chat(candidate)) return intake;
+  return { ...candidate, d4_chat: "design_b" };
+}
+
 export function assertD4ChatScope(
   intake: Intake, chunked: boolean | undefined, job: BetaJob | null | undefined, hasUploads: boolean,
 ) {
-  if (intake.d4_chat !== "v1" || !chunked || hasUploads || !matchesJob(intake, job) || !eligibleD4Chat(intake)) {
+  if ((intake.d4_chat !== "v1" && intake.d4_chat !== "design_b") || !chunked || hasUploads || !matchesJob(intake, job) || !eligibleD4Chat(intake)) {
     throw new Error("invalid_d4_chat_scope");
   }
 }

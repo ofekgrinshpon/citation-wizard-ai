@@ -57,7 +57,7 @@ export interface StatuteObligation {
 }
 
 /** Private evaluation arms. Public and enrolled chat never select a variant. */
-export const RESEARCH_VARIANTS = ["control", "d3", "d4", "d4_fast", "d5", "d6", "d7"] as const;
+export const RESEARCH_VARIANTS = ["control", "d3", "d4", "d4_fast", "d5", "d6", "d7", "design_b"] as const;
 export type ResearchVariant = typeof RESEARCH_VARIANTS[number];
 
 // Research depth is decided by the Research Agent itself — no deterministic
@@ -66,8 +66,9 @@ export type ResearchVariant = typeof RESEARCH_VARIANTS[number];
 export interface Intake {
   /** Authenticated text-only experiment, pinned at creation. */
   research_variant?: ResearchVariant;
-  /** Pinned only after authenticated admin, server cohort and zero-delta debit checks. */
-  d4_chat?: "v1";
+  /** Server policy pinned after admin + owner + zero-delta checks. Keep the
+   * original key and v1 value for D4 checkpoints. No client may select it. */
+  d4_chat?: "v1" | "design_b";
   run_id: string;
   question: string;
   normalized_question: string;
@@ -199,6 +200,8 @@ export interface SearchResult {
    * candidate metadata only — the model can never supply or override it.
    */
   local_document_id?: string;
+  /** Server-only revision pin. Never accepted from tool arguments. */
+  local_body_sha256?: string;
   local_match_basis?: "case_number_exact" | "citation_docket" | "title_ilike";
   /** Broad-web discovery metadata (raw_web_search only). Never evidence. */
   domain?: string;
@@ -218,6 +221,8 @@ export interface LookupCandidate {
   url?: string;
   origin: string;
   local_document_id?: string;
+  /** Server-only revision pin. Never accepted from tool arguments. */
+  local_body_sha256?: string;
   local_match_basis?: "case_number_exact" | "citation_docket" | "title_ilike";
   note?: string;
   authority_key?: string;

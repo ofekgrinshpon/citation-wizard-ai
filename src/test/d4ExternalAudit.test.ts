@@ -86,7 +86,7 @@ describe("D4 external validation", () => {
     expect(result.telemetry.research_experiment.author_ms).toBe(2000);
   });
 
-  it.each(["d4", "d4_fast", "d5", "d6", "d7"] as const)("only overlaps independent checks on efficient arms (%s)", async variant => {
+  it.each(["d4", "d4_fast", "d5", "d6", "d7", "design_b"] as const)("only overlaps independent checks on efficient arms (%s)", async variant => {
     const f = fixture();
     f.intake.research_variant = variant;
     let rejectEvidence!: (reason: Error) => void;
@@ -100,15 +100,17 @@ describe("D4 external validation", () => {
     expect(result.external_audit.coverage?.status).toBe("ok");
     expect(result.answer_markdown).toBe(text);
     expect(result.telemetry.research_experiment.parallel_audit).toBe(variant !== "d4");
-    expect(vi.mocked(verifyMemo).mock.calls[0][0].d5Question).toBe((variant === "d5" || variant === "d6" || variant === "d7") ? f.intake.question : undefined);
-    expect("overlapping_search_pairs" in result.telemetry.research_experiment).toBe(variant === "d5" || variant === "d6" || variant === "d7");
-    expect("d6" in result.telemetry.research_experiment).toBe(variant === "d6" || variant === "d7");
+    expect(vi.mocked(verifyMemo).mock.calls[0][0].d5Question).toBe((variant === "d5" || variant === "d6" || variant === "d7" || variant === "design_b") ? f.intake.question : undefined);
+    expect("overlapping_search_pairs" in result.telemetry.research_experiment).toBe(variant === "d5" || variant === "d6" || variant === "d7" || variant === "design_b");
+    expect("d6" in result.telemetry.research_experiment).toBe(variant === "d6" || variant === "d7" || variant === "design_b");
     expect("d7" in result.telemetry.research_experiment).toBe(variant === "d7");
   });
 
-  it.each(["d6", "d7"] as const)("observes failed %s coverage on the frozen copy, with aggregate choices only", async variant => {
+  it.each(["d6", "d7", "design_b"] as const)("observes failed %s coverage on the frozen copy, with aggregate choices only", async variant => {
     const f = fixture();
     f.intake.research_variant = variant;
+    f.agent.stats.design_b = { local_checks: 5, local_only_hits: 1, passage_requests: 4,
+      passages_with_quote: 3, refused_citations: 1 };
     f.agent.stats.d7_bundled_pins = 3;
     f.agent.stats.d7_repeat_quotes = 8;
     f.agent.stats.d7_section_misses = 2;
@@ -138,6 +140,8 @@ describe("D4 external validation", () => {
       evidence_check: "partial", request_check: "ok", same_turn_reads: 1, coverage_passes: [{ pass: "initial", rejected: 1, reasons: { missing_finding: 1 } }],
     });
     expect(JSON.stringify(out.telemetry.research_experiment)).not.toContain("private");
+    if (variant === "design_b") expect(out.telemetry.research_experiment.design_b).toMatchObject(f.agent.stats.design_b);
+    else expect(out.telemetry.research_experiment.design_b).toBeUndefined();
     if (variant === "d7") expect(out.telemetry.research_experiment.d7).toMatchObject({
       bundled_pin_updates: 3, rejected_pin_updates: 0, reads_only_known_quotes: 8, section_misses: 2,
     });
@@ -160,7 +164,7 @@ describe("D4 external validation", () => {
     expect(result.answer_markdown).toBe(text);
   });
 
-  it("renders an enrolled chat without private review data or an edited paragraph", async () => {
+  it.each(["v1", "design_b"] as const)("renders %s chat without private review data or edited text", async engine => {
     const f = fixture();
     const quote = "נמצא שהבקשה הוגשה לאחר פרסום ההודעה ובסמוך למסירת המכתב.";
     const source = await f.store.append({
@@ -172,7 +176,7 @@ describe("D4 external validation", () => {
     memo.answer_blocks![0].text = prose;
     memo.claims[0].evidence = [{ source_id: source.source_id, quoted_span: quote, reason: "private_only" }];
     delete f.intake.research_variant;
-    f.intake.d4_chat = "v1";
+    f.intake.d4_chat = engine;
     f.intake.attachment_owner_id = "admin";
     f.intake.model_route = { action: "research", model: "sol", model_id: "fixture", reason: "",
       source: "router", router_model: "test", router_ms: 22, router_prompt_tokens: 2, router_completion_tokens: 1, router_error: null };
@@ -184,7 +188,7 @@ describe("D4 external validation", () => {
     expect(result.footnotes).toHaveLength(1);
     expect(result.completeness_status).toBe("partial");
     expect(result.gaps.join(" ")).toContain("מילים");
-    expect(result.telemetry.d4_chat).toMatchObject({ parallel_audit: true, audit_only: true, planner_ms: 22 });
+    expect(result.telemetry.d4_chat).toMatchObject({ variant: engine === "design_b" ? "design_b" : "d4_chat", parallel_audit: true, audit_only: true, planner_ms: 22 });
     expect(JSON.stringify(result)).not.toMatch(/private_only|changed by validator|external_audit|unverified_experiment|unsupported/);
     expect(verifyMemo).toHaveBeenCalledTimes(1);
     expect(auditFinalAnswer).toHaveBeenCalledWith(expect.objectContaining({ text: prose, requirements: ["required part"] }));

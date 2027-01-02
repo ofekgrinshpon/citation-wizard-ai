@@ -23,9 +23,11 @@ import {
   normalizeDocketText,
   type SupabaseClient,
 } from "../shared/primitives.ts";
+import { localVersion } from "./designBSearch.ts";
+import { isCorpusId } from "./corpusHandle.ts";
 import { authorityKeyOf } from "./acquisitionLedger.ts";
 import { nextResultId } from "./resultIds.ts";
-import { docketVariants, type LocalMatchBasis } from "./localCorpusBody.ts";
+import { docketVariants, localPublicLink, type LocalMatchBasis } from "./localCorpusBody.ts";
 
 export interface LookupInput {
   kind: "case" | "statute";
@@ -75,13 +77,14 @@ function officialSearchUrls(kind: "case" | "statute", term: string): string[] {
 async function localRecords(
   admin: SupabaseClient,
   kind: "case" | "statute",
-  opts: { docket?: string; term: string },
+  opts: { docket?: string; term: string; designB?: boolean },
 ): Promise<LookupCandidate[]> {
   const rows: Array<{ row: Record<string, unknown>; basis: LocalMatchBasis }> = [];
   const seen = new Set<string>();
   const push = (data: unknown, basis: LocalMatchBasis) => {
     for (const row of (Array.isArray(data) ? data : []) as Array<Record<string, unknown>>) {
       const id = String(row.id ?? "");
+      if (opts.designB && !isCorpusId(id)) continue;
       if (id && !seen.has(id)) {
         seen.add(id);
         rows.push({ row, basis });
@@ -89,7 +92,8 @@ async function localRecords(
     }
   };
 
-  const select = "id,title,source_url,docx_url,pdf_url,source_type,case_number,citation";
+  const select = "id,title,source_url,docx_url,pdf_url,source_type,case_number,citation" +
+    (opts.designB ? ",metadata" : "");
   const { variants } = opts.docket ? docketVariants(opts.docket) : { variants: [] as string[] };
   if (variants.length) {
     try {
@@ -124,19 +128,21 @@ async function localRecords(
   }
 
   return rows.map(({ row, basis }) => {
+    const version = opts.designB ? localVersion(row.metadata) : undefined;
     const url = [row.source_url, row.docx_url, row.pdf_url]
       .find((u) => typeof u === "string" && /^https?:\/\//i.test(u)) as string | undefined;
     return {
       label: String(row.title ?? opts.term),
       kind,
-      url,
+      url: opts.designB ? localPublicLink(row) : url,
+      ...(version?.sha ? { local_body_sha256: version.sha } : {}),
       origin: "local_corpus",
       local_document_id: String(row.id ?? ""),
       local_match_basis: basis,
       candidate_kind: "local_document" as CandidateKind,
       note: `local_match=${basis} source_type=${String(row.source_type ?? "unknown")}${
         row.case_number ? ` case_number=${String(row.case_number)}` : ""
-      }`,
+      }${version ? " " + version.note : ""}`,
     };
   });
 }
@@ -144,6 +150,7 @@ async function localRecords(
 export async function runLookupAuthority(
   admin: SupabaseClient,
   input: LookupInput,
+  options?: { designB?: boolean },
 ): Promise<LookupOutput> {
   const kind = input.kind === "statute" ? "statute" : "case";
   // The expected identity must keep the FULL case identity — proceeding type,
@@ -182,6 +189,7 @@ export async function runLookupAuthority(
     ...await localRecords(admin, kind, {
       docket: docketNumber,
       term: docketNumber || statute || hint,
+      designB: options?.designB,
     }),
   );
 

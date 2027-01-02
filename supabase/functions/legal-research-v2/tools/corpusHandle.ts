@@ -1,3 +1,5 @@
+import { isSafeFetchUrl } from "../shared/urlSafety.ts";
+import { isDiscoveryEndpointUrl } from "../shared/bibliographic.ts";
 import type { EvidenceSource, SearchResult } from "../types.ts";
 
 export const isCorpusId = (value: unknown): value is string =>
@@ -25,4 +27,14 @@ export function isCorpusRead(
       source.fetch_status === "ok" && source.is_actual_document;
   }
   return false;
+}
+
+export function publicCandidateUrl(value: unknown): string | undefined {
+  if (typeof value !== "string" || !isSafeFetchUrl(value)) return;
+  const u = new URL(value);
+  if (u.username || u.password || isDiscoveryEndpointUrl(value)) return;
+  for (const key of u.searchParams.keys()) {
+    if (/^(?:access[-_]?token|token|sig(?:nature)?|key|api[-_]?key|auth(?:orization)?|session(?:id)?|x-(?:amz|goog)-.+)$/i.test(key)) return;
+  }
+  return value;
 }

@@ -184,7 +184,7 @@ function dense(s: string): string {
 
 // Route explicit paragraph requests separately from statute section numbers.
 // Accept both the displayed locator and common short forms like פס׳ כ"ד.
-function paragraphRequest(locator?: string) {
+export function paragraphRequest(locator?: string) {
   const s = locator?.trim();
   if (!s) return;
   const match = /^(?:(?:פסקה|פסקת|פס[׳']?)\s+)?\(?([א-ת\d׳'״"“”]{1,5})[.)]?(?:\s+(.+))?$/u.exec(s);
@@ -206,7 +206,7 @@ export function judgmentLocatorKey(locator?: string): string | undefined {
   if (p) return "paragraph:" + p.paragraph + "|" + dense(p.judge || "");
 }
 
-function judgeMatches(name: string | undefined, requested: string) {
+export function judgeMatches(name: string | undefined, requested: string) {
   // "לוי" is a surname, not the suffix of "הלוי".
   const words = (name ?? "").split(/\s+/u);
   return words.some((_, i) => dense(words.slice(i).join(" ")) === dense(requested));
